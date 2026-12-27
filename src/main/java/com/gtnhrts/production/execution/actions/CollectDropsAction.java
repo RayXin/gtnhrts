@@ -67,7 +67,7 @@ public final class CollectDropsAction implements IExecutionStep {
         for (Object obj : mc.theWorld.getEntitiesWithinAABB(EntityItem.class, bounds)) {
             var drop = (EntityItem) obj;
             if (drop.isDead || ignored.contains(drop.getEntityId()) || drop.delayBeforeCanPickup > 40
-                    || drop.posY < feet.y - 1 || drop.posY > feet.y + (mine ? 4.5 : 2.5)
+                    || drop.posY < feet.y - (mine ? 1 : 3) || drop.posY > feet.y + (mine ? 4.5 : 2.5)
                     || drop.isInWater() || drop.isBurning()) continue;
             var owner = drop.func_145798_i();
             if (owner != null && !owner.equals(player.getCommandSenderName())) continue;
@@ -115,7 +115,7 @@ public final class CollectDropsAction implements IExecutionStep {
             var goals = new ArrayList<Goal>();
             for (int dy = 0; dy >= -2; dy--) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
                 var stand = at.offset(dx, dy, dz);
-                if (stand.y < feet.y - 1 || stand.equals(feet)
+                if (stand.y < feet.y - (mine ? 1 : 3) || stand.equals(feet)
                         || !InputOverrideHandler.isStandableTile(mc.theWorld, stand.x, stand.y, stand.z)) continue;
                 if (reach.getOffsetBoundingBox(stand.x + .5 - player.posX, stand.y - player.boundingBox.minY,
                         stand.z + .5 - player.posZ).intersectsWith(closest.boundingBox)) goals.add(Goals.block(stand));

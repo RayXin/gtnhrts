@@ -32,6 +32,7 @@ public final class RtsConfig {
     public static boolean allowPathPlaceBlocks = false;
     public static boolean allowSprint = true;
     public static boolean continueMiningWhenFull = false;
+    public static boolean autoSleep;
     public static boolean autoEat = true;
     public static boolean fullAccess = false;
     public static int eatAt = 16;
@@ -177,6 +178,7 @@ public final class RtsConfig {
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
             allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may place scaffold blocks.");
+            autoSleep = cfg.getBoolean("autoSleep", "survival", false, "Use a nearby bed at night when idle in the Overworld.");
             autoEat = cfg.getBoolean("autoEat", "survival", true, "Eat safe food when hungry.");
             fullAccess = cfg.getBoolean("fullAccess", "agent", false, "Automatically approve layouts, tool materials, quest submissions, checkboxes and fixed item rewards.");
             eatAt = cfg.getInt("eatAt", "survival", 16, 1, 19, "Eat at or below this many food points out of 20.");
@@ -311,6 +313,7 @@ public final class RtsConfig {
             cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get(NAVIGATION, "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
             cfg.get(NAVIGATION, "allowSprint", true).set(allowSprint);
+            cfg.get("survival", "autoSleep", false).set(autoSleep);
             cfg.get("survival", "autoEat", true).set(autoEat);
             cfg.get("agent", "fullAccess", false).set(fullAccess);
             cfg.get("survival", "eatAt", 16).set(eatAt);

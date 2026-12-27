@@ -153,6 +153,30 @@ public final class VeinSurvey {
         return List.copyOf(deposits);
     }
 
+    /** 永久标记只认矿脉中心区块内同一组上下矿层，边缘和重叠矿点留作本地显示。 */
+    static String confirmedType(List<Layer> rows, List<VeinDef> types, boolean heightLimits) {
+        if (rows.size() < 4) return null;
+        Layer seed = rows.stream().max(Comparator.comparingInt(Layer::count)).orElseThrow();
+        for (Band band : classify(seed, rows, types, heightLimits)) {
+            var v = band.definition;
+            if (v == null || v.internalName.isBlank()) return null;
+            int upper = 0, lower = 0, matched = 0, unrelated = 0;
+            for (var row : rows) {
+                // 同一区块常有零散绿宝石、钴或下界石英，不能把它们并入矿脉。
+                if (!band.contains(row)) {
+                    unrelated += row.count;
+                    continue;
+                }
+                matched += row.count;
+                int y = row.point.y - band.bottom;
+                if (y >= 5 && row.ore.id == v.primaryId) upper += row.count;
+                if (y <= 3 && row.ore.id == v.secondaryId) lower += row.count;
+            }
+            if (upper >= 4 && lower >= 4 && matched >= 4 * unrelated) return v.internalName;
+        }
+        return null;
+    }
+
     private static List<Cell> adjacent(Cell cell) {
         var cells = new ArrayList<Cell>(9);
         for (int x = cell.x - 1; x <= cell.x + 1; x++)

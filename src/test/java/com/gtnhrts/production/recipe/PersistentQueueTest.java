@@ -12,6 +12,28 @@ import static org.junit.jupiter.api.Assertions.*;
 class PersistentQueueTest {
     @TempDir Path folder;
 
+    @Test void retryRestoresTheRequestedRecipeAfterCancellationWithoutReplayingProgress() {
+        var queue = new ProductionQueue();
+        var world = folder.resolve("one.json").toFile();
+        queue.useQueueWorld(world);
+        var key = ItemKey.of("test:part");
+        queue.addNewEntryWithPinnedRecipe(key, null, 12, "specific");
+        var order = queue.getSelectedEntry();
+        queue.recordStart(order);
+        assertEquals(0, queue.retryOrder(order.entryId));
+        assertEquals(1, queue.size());
+        queue.clear();
+        queue.useQueueWorld(folder.resolve("two.json").toFile());
+        assertTrue(queue.recentOrders().isEmpty());
+        queue.useQueueWorld(world);
+        assertEquals(0, queue.retryOrder(order.entryId));
+        var retry = queue.getSelectedEntry();
+        assertNotEquals(order.entryId, retry.entryId);
+        assertEquals("specific", retry.getPinnedRecipeOverride());
+        assertEquals(12, retry.getCount());
+        assertNull(retry.getLastPlan());
+    }
+
     @Test void retainsEntryIdentityAndRouteWithoutMergingOrReplayingPlans() {
         var queue = new ProductionQueue();
         var world = folder.resolve("one.json").toFile();

@@ -347,6 +347,20 @@ public final class RecipeStep {
     // 仅在为已选站点创建的副本上记录。全局配方索引、手选签名保留真实的完整输入。
     private java.util.Map<ItemKey, Integer> supplied = java.util.Map.of();
     private RecipeStep physical;
+    // GT 单方块只生成前 N 个输出槽的物品。钉选仍按 NEI 完整配方识别。
+    private int[] splitYield;
+
+    RecipeStep withSplitYield(int[] counts) {
+        splitYield = counts;
+        return this;
+    }
+
+    int yieldAt(com.gtnhrts.world.WorldStation station) {
+        int slots = station.getItemOutputSlots();
+        return splitYield == null || slots >= splitYield.length ? primaryOutputCount
+                : slots <= 0 ? 0 : splitYield[slots - 1];
+    }
+
     public java.util.Map<ItemKey, Integer> supplied() { return supplied; }
     public RecipeStep physical() { return physical == null ? this : physical; }
 
@@ -365,7 +379,9 @@ public final class RecipeStep {
         boolean table = kind == Kind.TIC_CASTING_TABLE && station.type == com.gtnhrts.world.StationType.TIC_CASTING_TABLE;
         if (!isMachineRecipe() && !table) return this;
         var filters = station.setup.filters();
-        if (station.setup.supplies().isEmpty() && !filters.restrictsInputs()) return this;
+        int yield = yieldAt(station);
+        if (yield <= 0) return null;
+        if (yield == primaryOutputCount && station.setup.supplies().isEmpty() && !filters.restrictsInputs()) return this;
         var external = new java.util.LinkedHashMap<ItemKey, Integer>();
         var carried = new java.util.ArrayList<IngredientSpec>();
         boolean narrowed = false;
@@ -386,11 +402,11 @@ public final class RecipeStep {
                 }
             }
         }
-        if (external.isEmpty() && !narrowed) return this;
+        if (external.isEmpty() && !narrowed && yield == primaryOutputCount) return this;
         // 没有可由订单控制的投入时必须使用持续生产出口，不能构造无限零成本配方。
         if (carried.stream().noneMatch(i -> !i.nonConsumed && !i.isProgrammedCircuit
                 && i != inventoryOnlyContainer() && i.count > 0)) return null;
-        var copy = withPinnedInputs(carried, craftingGrid);
+        var copy = copyWith(carried, craftingGrid, yield);
         copy.physical = this;
         copy.supplied = java.util.Collections.unmodifiableMap(external);
         return copy;
@@ -472,10 +488,15 @@ public final class RecipeStep {
 
     /** 手动指定矿辞材料只收窄本次取料。成功记录仍需能识别配方表里的原始配方。 */
     RecipeStep withPinnedInputs(List<IngredientSpec> narrowedInputs, List<IngredientSpec> narrowedGrid) {
+        return copyWith(narrowedInputs, narrowedGrid, primaryOutputCount);
+    }
+
+    private RecipeStep copyWith(List<IngredientSpec> narrowedInputs, List<IngredientSpec> narrowedGrid, int count) {
         RecipeStep copy = new RecipeStep(recipeId, kind, machineId, minTier, requiredCircuit,
                 requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
                 primaryOutputSlotIndex, durationTicks, narrowedInputs, narrowedGrid, shaped,
-                primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
+                primaryOutput, count, extraOutputs, toolQualityScore);
+        copy.splitYield = splitYield;
         copy.successfulRouteSignature = successfulRouteSignature();
         copy.enderIo = enderIo;
         copy.baseEUt = baseEUt;

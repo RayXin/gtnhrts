@@ -1,5 +1,6 @@
 package com.gtnhrts.features.survival;
 
+import com.gtnhrts.production.execution.AreaHarvest;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -199,7 +200,10 @@ public final class CultivationAction implements FieldAction {
             if (!canopy(w, at) || !contained(w)) return fail(zhEn("树木结构已改变 ", "Tree changed at ") + at);
             int missing = roots.size() - FieldMaterials.count(mc, seed);
             if (missing > 0) return fetch(mc, missing);
-            return start(Phase.FELL, new MineBlockAction(at, false, false).preserveTerrain()
+            return start(Phase.FELL, new MineBlockAction(at, false, true).preserveTerrain()
+                    .inArea(new AreaHarvest.Scope(AreaHarvest.Tool.LUMBER_AXE, p ->
+                            area.includesColumn(p) && p.y >= at.y && p.y <= at.y + 32 && trunk(w, p)
+                                    && (p.y > at.y || roots.contains(p))))
                     .withTool(WorkSupplies.FORESTRY.requiredTool(tool, null, mc.thePlayer.inventory.mainInventory), tool));
         }
         if (current == Blocks.air && seed != null) {

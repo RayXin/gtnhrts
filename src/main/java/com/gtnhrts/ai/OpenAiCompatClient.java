@@ -219,6 +219,7 @@ public final class OpenAiCompatClient {
                         executed);
             }
 
+            if (parsed.truncated) return continueReply(parsed, endpoint, effKey, model, messages, executed, isCancelled);
             if (!parsed.hasToolCalls()) {
                 String finalText = parsed.content.trim();
                 if (finalText.isEmpty() && !executed.isEmpty()) {
@@ -281,6 +282,7 @@ public final class OpenAiCompatClient {
         if (finalHttp.ok) {
             try {
                 AiToolSchema.ParsedAssistantMessage p = AiToolSchema.parseAssistantResponse(finalHttp.body);
+                if (p.truncated) return continueReply(p, endpoint, effKey, model, messages, executed, isCancelled);
                 if (!p.content.trim().isEmpty()) {
                     return new ChatOutcome(true, p.content.trim(), "", executed);
                 }
@@ -289,6 +291,36 @@ public final class OpenAiCompatClient {
         return new ChatOutcome(true,
                 RtsI18n.zhEn("已完成 " + executed.size() + " 项工具调用。", "Completed " + executed.size() + " tool calls."),
                 "", executed);
+    }
+
+    /** 长文本只续写一次。截断的工具参数不能执行，续写也不再开放操作。 */
+    private static ChatOutcome continueReply(AiToolSchema.ParsedAssistantMessage part, String endpoint, String key,
+                                             String model, List<JsonObject> messages, List<ExecutedTool> executed,
+                                             BooleanSupplier cancelled) {
+        String reply = part.content;
+        if (cancelled != null && cancelled.getAsBoolean())
+            return new ChatOutcome(false, "", RtsI18n.zhEn("请求已取消", "Request cancelled"), executed);
+        if (!reply.isBlank() && !part.rawAssistantMessage.has("tool_calls")) {
+            messages.add(AiToolSchema.messageObj("assistant", reply));
+            messages.add(AiToolSchema.messageObj("user", RtsI18n.zhEn("从中断处继续回答，不要重复前文或执行操作。",
+                    "Continue where the answer stopped. Do not repeat the text or perform actions.")));
+            var more = postJson(endpoint, key, AiToolSchema.buildChatCompletionsRequest(model, messages, false).toString());
+            if (cancelled != null && cancelled.getAsBoolean())
+                return new ChatOutcome(false, "", RtsI18n.zhEn("请求已取消", "Request cancelled"), executed);
+            if (more.ok) {
+                try {
+                    var next = AiToolSchema.parseAssistantResponse(more.body);
+                    if (!next.hasToolCalls() && !next.content.isBlank()) {
+                        reply += next.content;
+                        if (!next.truncated) return new ChatOutcome(true, reply.trim(), "", executed);
+                    }
+                } catch (RuntimeException invalid) {
+                    com.gtnhrts.GtnhRtsMod.LOG.debug("Could not read the continued reply", invalid);
+                }
+            }
+        }
+        return new ChatOutcome(true, (reply + "\n" + RtsI18n.zhEn("回复达到长度上限，可发送“继续”查看后文。",
+                "The reply reached its length limit. Ask to continue.")).trim(), "", executed);
     }
 
     /** 接管成功后由客户端给出回执，不再请求模型轮询、总结或继续执行同批指令。 */

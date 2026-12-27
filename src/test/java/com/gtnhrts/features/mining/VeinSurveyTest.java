@@ -22,6 +22,20 @@ class VeinSurveyTest {
                 35, "铜", 0xEA9C48, 32, "铁", 0xCBCBCB, third, "夹层", 0, -1, "", 0);
     }
 
+    @Test void permanentDiscoveryRequiresUnambiguousPrimaryAndSecondaryLayers() {
+        var c = new Column();
+        var mix = type("ore.mix.copper", 54);
+        for (int i = 0; i < 8; i++) c.add(COPPER, i, 26 + i % 2, 7);
+        assertNull(VeinSurvey.confirmedType(c.finish(), List.of(mix), true));
+        for (int i = 0; i < 8; i++) c.add(IRON, i, 20 + i % 2, 7);
+        assertEquals(mix.internalName, VeinSurvey.confirmedType(c.finish(), List.of(mix), true));
+        assertNull(VeinSurvey.confirmedType(c.finish(), List.of(mix, type("other", 23)), true));
+        c.add(SILVER, 1, 55, 1);
+        assertEquals(mix.internalName, VeinSurvey.confirmedType(c.finish(), List.of(mix), true));
+        for (int i = 0; i < 8; i++) c.add(SILVER, i, 56, 1);
+        assertNull(VeinSurvey.confirmedType(c.finish(), List.of(mix), true));
+    }
+
     @Test void includesTheOddCornerAtTheTopAndKeepsEachChunksOwnPeak() {
         var west = new Column();
         west.add(IRON, -16, 20, -1);

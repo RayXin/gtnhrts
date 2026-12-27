@@ -197,6 +197,8 @@ public final class ProductionLineAction implements IExecutionStep {
                 ? Mode.LOAD_ONLY : mode;
     }
 
+    ActiveMachineRun activeRun() { return run; }
+
     public boolean checksBeforeDirectLoad() { return mode == Mode.CHECK_OUTPUTS; }
 
     private boolean needsOutputBaseline() {

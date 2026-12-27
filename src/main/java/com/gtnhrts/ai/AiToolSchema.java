@@ -56,8 +56,10 @@ public final class AiToolSchema {
         public final String content;
         public final List<ParsedToolCall> toolCalls;
         public final JsonObject rawAssistantMessage;
+        public final boolean truncated;
 
-        public ParsedAssistantMessage(String content, List<ParsedToolCall> toolCalls, JsonObject rawAssistantMessage) {
+        public ParsedAssistantMessage(String content, List<ParsedToolCall> toolCalls, JsonObject rawAssistantMessage, boolean truncated) {
+            this.truncated = truncated;
             this.content = content != null ? content : "";
             this.toolCalls = toolCalls != null ? toolCalls : Collections.emptyList();
             this.rawAssistantMessage = rawAssistantMessage;
@@ -460,23 +462,36 @@ public final class AiToolSchema {
     /** 解析兼容 OpenAI 的 {@code /chat/completions} JSON 响应（带 Markdown 代码块 JSON 工具调用回退解析）。 */
     public static ParsedAssistantMessage parseAssistantResponse(String responseBody) {
         if (responseBody == null || responseBody.trim().isEmpty()) {
-            return new ParsedAssistantMessage("", Collections.emptyList(), null);
+            return new ParsedAssistantMessage("", Collections.emptyList(), null, false);
         }
         JsonElement rootEl = new JsonParser().parse(responseBody);
         if (!rootEl.isJsonObject()) {
-            return new ParsedAssistantMessage("", Collections.emptyList(), null);
+            return new ParsedAssistantMessage("", Collections.emptyList(), null, false);
         }
         JsonObject root = rootEl.getAsJsonObject();
         if (!root.has("choices") || !root.get("choices").isJsonArray() || root.getAsJsonArray("choices").size() == 0) {
-            return new ParsedAssistantMessage("", Collections.emptyList(), null);
+            return new ParsedAssistantMessage("", Collections.emptyList(), null, false);
         }
         JsonObject choice = root.getAsJsonArray("choices").get(0).getAsJsonObject();
         JsonObject msg = choice.has("message") && choice.get("message").isJsonObject()
                 ? choice.getAsJsonObject("message") : new JsonObject();
 
         String content = "";
-        if (msg.has("content") && !msg.get("content").isJsonNull()) {
-            content = msg.get("content").getAsString();
+        JsonElement body = msg.get("content");
+        if (body != null && body.isJsonPrimitive()) content = body.getAsString();
+        if (body != null && body.isJsonArray()) {
+            var text = new StringBuilder();
+            for (var element : body.getAsJsonArray()) {
+                if (!element.isJsonObject()) continue;
+                var part = element.getAsJsonObject();
+                if (part.has("type") && !"text".equals(part.get("type").getAsString())) continue;
+                if (part.has("text") && part.get("text").isJsonPrimitive()) text.append(part.get("text").getAsString());
+            }
+            content = text.toString();
+        }
+        if (choice.has("finish_reason") && choice.get("finish_reason").isJsonPrimitive()
+                && "length".equals(choice.get("finish_reason").getAsString())) {
+            return new ParsedAssistantMessage(content, List.of(), msg, true);
         }
 
         List<ParsedToolCall> calls = new ArrayList<>();
@@ -531,7 +546,7 @@ public final class AiToolSchema {
             }
         }
 
-        return new ParsedAssistantMessage(content, calls, msg);
+        return new ParsedAssistantMessage(content, calls, msg, false);
     }
 
     /**

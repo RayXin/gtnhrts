@@ -110,6 +110,10 @@ final class SettingsServices {
             RtsConfig.fullAccess = v;
             RtsConfig.save();
         });
+        r.toggle(AUTO_SLEEP,false,() -> RtsConfig.autoSleep,v -> {
+            RtsConfig.autoSleep = v;
+            RtsConfig.save();
+        });
         r.toggle(AUTO_EAT,true,() -> RtsConfig.autoEat,v -> {
             RtsConfig.autoEat = v;
             RtsConfig.save();

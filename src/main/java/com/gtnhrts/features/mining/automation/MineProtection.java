@@ -8,6 +8,7 @@ import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockFalling;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.world.EnumSkyBlock;
@@ -56,6 +57,11 @@ public final class MineProtection implements IExecutionStep {
     public int blocksNeeded() { return lighting ? 0 : cells.size(); }
     public void protectSeal(Set<BlockPos3> reserved) {
         if (!lighting) reserved.addAll(cells);
+    }
+
+    public static boolean supportsLoad(World world, BlockPos3 pos) {
+        return world.getBlock(pos.x, pos.y + 1, pos.z) instanceof BlockFalling
+                || world.getTileEntity(pos.x, pos.y + 1, pos.z) != null;
     }
 
     public static boolean liquidRisk(World world, BlockPos3 pos) {

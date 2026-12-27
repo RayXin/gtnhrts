@@ -224,13 +224,6 @@ final class CraftTerminal {
         dividers.backpack(k, layout);
         var searchBox = layout.search();
         int unit = searchBox.h();
-        if (!RtsConfig.uiCombinedTerminal) {
-            int width = searchBox.w() >= 290 ? Math.min(92, searchBox.w() - unit - 188) : unit;
-            k.button(searchBox.right(width), zhEn("合成队列", "Queue"), RtsIcons.Icon.LIST, Style.OUTLINE,
-                    zhEn("在合成页查看队列", "Open the queue in Crafting"),
-                    () -> host.openCraftingSubTab("queue"));
-            searchBox = searchBox.before(width + 4);
-        }
         k.content(searchBox.before(unit + 4), (x, y, w, h, mx, my) ->
                 ui.drawTextInputWithIcon(input, x, y, w, h, RtsIcons.Icon.SEARCH));
         k.hit(searchBox.right(unit), (w, h, over) -> {

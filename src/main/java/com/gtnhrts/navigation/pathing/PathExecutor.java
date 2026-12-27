@@ -2,7 +2,6 @@ package com.gtnhrts.navigation.pathing;
 
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.building.projection.ProjectionManager;
-import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.features.mining.automation.LavaSafetyPlugger;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler.Input;
@@ -937,8 +936,8 @@ public final class PathExecutor {
                 }
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p);
                 if (aim != null) {
-                    boolean miningArea = MiningManager.get().getMiner().isActive();
-                    int slot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z, miningArea);
+                    // 寻路只授权清除当前障碍，不能把采区工具的范围带到通道里。
+                    int slot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z, true);
                     if (slot < 0) {
                         failed = blockedWalkingStep = true;
                         input.clearLookTarget();

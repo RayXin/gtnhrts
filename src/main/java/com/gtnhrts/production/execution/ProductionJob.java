@@ -18,6 +18,7 @@ import com.gtnhrts.production.execution.actions.FluidDisposeAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.StandingSupplyCheck;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.actions.OrderReturns;
 import com.gtnhrts.production.execution.actions.MultiblockProcessAction;
 import com.gtnhrts.production.execution.actions.NasaWorkbenchAction;
 import com.gtnhrts.production.execution.actions.ProductionLineAction;
@@ -91,6 +92,7 @@ public final class ProductionJob {
 
     private ProductionPlan plan;
     private final SolidifierSurplus solidifierSurplus = new SolidifierSurplus();
+    private final OrderReturns returns;
     private final ManualBusPickup manualPickup = new ManualBusPickup();
     private int lastSurplusCheck;
     private final boolean[] completedStages;
@@ -388,6 +390,7 @@ public final class ProductionJob {
         this.confirmedRecipes.putAll(previouslyConfirmed);
         this.completedStages = new boolean[plan.stages.size()];
         this.timing = new JobTiming(plan.stages.size());
+        this.returns = new OrderReturns(plan);
         useExecutionPlan(plan);
         this.dispatch = new MachineDispatch(plan, completedStages, runningStages);
         if (!plan.success) {
@@ -848,6 +851,11 @@ public final class ProductionJob {
                 closeOpenCraftingStationIfAny(mc);
                 if (tryRecycleCells(mc,
                         InputOverrideHandler.getPlayerFeet(mc.thePlayer), true)) return;
+                var deposit = returns.next(mc);
+                if (deposit != null) {
+                    startStep(deposit.action(), -1, false, false, deposit.pos());
+                    return;
+                }
                 highlightedTarget = null;
                 state = State.COMPLETED;
                 return;
@@ -1339,6 +1347,7 @@ public final class ProductionJob {
                     && (fetched.hasPendingTransfer() || mc.thePlayer.inventory.getItemStack() != null))
                 throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("补给空容器的取物回执尚未确认");
         }
+        returns.finish(mc, finished);
         updateRecyclableCells(mc, idx);
         if (finished instanceof IExecutionStep.FluidCollector collector && collector.getRun().drainSupply.pending()
                 && (pendingTransfer(finished) || mc.thePlayer.inventory.getItemStack() != null
@@ -3530,6 +3539,7 @@ public final class ProductionJob {
     }
 
     private void startStep(IExecutionStep step, int stageIdx, boolean isLoad, boolean isCollect, BlockPos3 highlight) {
+        returns.begin(Minecraft.getMinecraft(), step);
         if (step instanceof TinkersSmelteryAction cast && stageIdx >= 0 && cast.getCastFluidName() != null)
             cast.reserveOtherWork(dispatch.reservedRunPorts(), reservations.playerReservationsExcluding(stageIdx));
         if (step instanceof ProductionLineAction line && stageIdx >= 0)
@@ -3839,7 +3849,11 @@ public final class ProductionJob {
                 run.stage.expectedOutputCount, run.collectedOutput);
         if (left < StagePriority.LONG_OPERATION) return 0;
         var stock = reservations.playerStockForStage(mc, run.stage);
-        return hasCarriedTopUpPayloadForRun(stock, run) ? left : 0;
+        if (hasCarriedTopUpPayloadForRun(stock, run)) return left;
+        if (run.waitingForCellsVisits > 0 || run.stage.recipe.producesFluid()
+                || FluidContainers.stageConsumesFluid(run.stage)) return 0;
+        return StagePriority.solidRefillReady(reservations.availableStock(mc), StageSupplies.topUpRequirements(run))
+                ? left : 0;
     }
 
     private record PendingChoice(ProductionPlan.PlannedStage stage, StagePriority priority) {}
@@ -3991,7 +4005,9 @@ public final class ProductionJob {
             boolean urgentSupply = isBoot || lowOnEmptyCells && consumesFluid;
             int layer = urgentSupply || isSticky || usesOpenCraft ? -1 : plan.dependencyLayer(i);
             boolean canStart = alreadyInHand || s.runsIndependently() && estTicks >= StagePriority.LONG_OPERATION
-                    && canStreamCarriedWaveNow(mc, playerInv, s, null);
+                    && (canStreamCarriedWaveNow(mc, playerInv, s, null)
+                        || !consumesFluid && !s.recipe.producesFluid() && !s.consumedInputs.isEmpty()
+                        && s.consumedInputs.keySet().stream().noneMatch(ItemKey::isSmelteryFluid));
             var priority = StagePriority.pending(plan, s, estTicks, canStart, bucketPriority, urgentSupply, layer, score);
             if (priority.before(best == null ? null : best.priority)) best = new PendingChoice(s, priority);
         }
@@ -4484,7 +4500,17 @@ public final class ProductionJob {
         var required = requirements(stage, Scope.FETCH);
         var deficits = StageSupplies.deficits(inv, required, stage);
         FluidContainers.addStartContainers(mc, stage, required.keySet().stream().anyMatch(ItemKey::isFluid), deficits);
-        supplies.addStationSupplies(mc, stage, deficits);
+        var furnaces = new LinkedHashMap<BlockPos3, ProductionPlan.PlannedStage>();
+        if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
+            for (var peer : plan.stages) {
+                if (peer.station == null || peer.station.type != StationType.VANILLA_FURNACE
+                        || peer.station.pos.equals(stage.station.pos) || completedStages[peer.stageIndex]
+                        || runningStages.containsKey(peer.stageIndex) || !areDependenciesComplete(peer)
+                        || isAnyToolLocked(peer.requiredTools)) continue;
+                furnaces.putIfAbsent(peer.station.pos, peer);
+            }
+        }
+        supplies.addStationSupplies(mc, stage, deficits, furnaces.values());
         return buildBatchFetchFromDeficits(mc, inv, deficits, stage.stageIndex);
     }
 

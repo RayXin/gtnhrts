@@ -1,5 +1,9 @@
 package com.gtnhrts.features.mining.automation;
 
+import com.gtnhrts.production.execution.AreaHarvest;
+import com.gtnhrts.production.execution.actions.MineBlockAction;
+import com.gtnhrts.production.execution.actions.IExecutionStep;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.FailureLog;
 import com.gtnhrts.RtsConfig;
@@ -468,6 +472,20 @@ public final class OreMiningController {
     private final Set<Long> visitedVeinCenters = new HashSet<>();
 
     private BlockPos3 miningTarget;
+    private MineBlockAction harvest;
+    private final java.util.Set<BlockPos3> sealed = new java.util.HashSet<>();
+    private java.util.List<BlockPos3> cleared = java.util.List.of();
+
+    public java.util.List<BlockPos3> clearedArea(World world) {
+        return harvest == null ? cleared : harvest.clearedArea(world);
+    }
+
+    public void preserve(MineProtection protection) { protection.protectSeal(sealed); }
+
+    private void cancelHarvest(Minecraft mc) {
+        if (harvest != null) harvest.cancel(mc);
+        harvest = null;
+    }
     private BlockPos3 dropTarget;
     private final TargetProgress layerProgress = new TargetProgress();
     private EntityItem pickupItem;
@@ -606,6 +624,7 @@ public final class OreMiningController {
     public void pauseForSupplies(Minecraft mc) {
         if (!isActive()) return;
         NavigationEngine.get().cancel();
+        cancelHarvest(mc);
         mc.playerController.resetBlockRemoving();
         miningTarget = activePrimaryTarget = dropTarget = null;
         pickupItem = null;
@@ -615,6 +634,9 @@ public final class OreMiningController {
     }
 
     public void stop(boolean notify) {
+        cancelHarvest(Minecraft.getMinecraft());
+        sealed.clear();
+        cleared = java.util.List.of();
         boolean wasActive = (state != State.IDLE);
         NavigationEngine.get().input().setMiningFreeLook(false);
         state = State.IDLE;
@@ -1057,6 +1079,10 @@ public final class OreMiningController {
             boolean loaded = GtnhOreSimulator.isSurveyChunkLoaded(world, pos.x, pos.z);
             boolean matches = loaded && isRegularVeinOre(world, pos.x, pos.y, pos.z);
             boolean sameTarget = pos.equals(activePrimaryTarget);
+            if (matches && MineProtection.supportsLoad(world, pos)) {
+                deferLayerBlock(RtsI18n.zhEn("上方有设备或落沙", "Supports equipment or falling blocks"));
+                return;
+            }
             if (matches && MineProtection.liquidRisk(world, pos)) {
                 deferLayerBlock(RtsI18n.zhEn("紧邻液体或未知区块", "adjacent liquid or unloaded chunk"));
                 return;
@@ -1104,7 +1130,7 @@ public final class OreMiningController {
                 || block == Blocks.end_stone || block == Blocks.dirt || block == Blocks.gravel) return false;
         // GT 还注册了 BW、GT++ 和统一矿石适配器，不能按方块类名提前排除。
         try (OreInfo<IOreMaterial> info = OreManager.getOreInfo(block, world.getBlockMetadata(x, y, z))) {
-            if (info == null || info.material == null || info.isSmall) return false;
+            if (info == null || info.material == null || info.isSmall || !info.isNatural) return false;
             int id = info.material.getId();
             return id == activeVein.vein.primaryId || id == activeVein.vein.secondaryId
                     || id == activeVein.vein.betweenId || id == activeVein.vein.sporadicId;
@@ -1123,6 +1149,7 @@ public final class OreMiningController {
     }
 
     private void deferLayerBlock(String reason) {
+        cancelHarvest(Minecraft.getMinecraft());
         NavigationEngine.get().cancel();
         BlockPos3 blocked = layers.current();
         FailureLog.event("暂缓开采 " + blocked + " " + reason);
@@ -1179,6 +1206,15 @@ public final class OreMiningController {
             layers.advance(true);
             manager.getTracker().markResolved(dimId, pos.x, pos.y, pos.z);
             minedCount++;
+            if (harvest != null) {
+                cleared = harvest.clearedArea(world);
+                for (var n : harvest.targets()) {
+                    if (n.equals(pos) || !world.isAirBlock(n.x, n.y, n.z)) continue;
+                    manager.getTracker().markResolved(dimId, n.x, n.y, n.z);
+                    minedCount++;
+                }
+                cancelHarvest(mc);
+            }
             miningTarget = null;
             miningTicks = 0;
             NavigationEngine.get().input().clearAllKeys();
@@ -1198,10 +1234,16 @@ public final class OreMiningController {
             miningTicks++;
         }
         if (!isRegularVeinOre(world, pos.x, pos.y, pos.z)) {
+            cancelHarvest(mc);
             NavigationEngine.get().input().stopAll(mc);
             layers.advance(false);
             miningTarget = activePrimaryTarget = null;
             state = State.PATHING_TO_ORE;
+            return;
+        }
+        if (sealed.contains(pos) || MineProtection.supportsLoad(world, pos)
+                || !StorageAccessConfig.get().allowsFieldChange(pos)) {
+            deferLayerBlock(RtsI18n.zhEn("采区保护", "Protected block"));
             return;
         }
         if (miningTicks > MAX_MINING_TICKS_PER_BLOCK || MineProtection.liquidRisk(world, pos)) {
@@ -1211,10 +1253,10 @@ public final class OreMiningController {
         }
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        boolean unsafeFloor = feet.x == pos.x && feet.z == pos.z && feet.y == pos.y + 1
-                && !isSafeSolidSupport(world, pos.x, pos.y - 1, pos.z);
+        boolean unsafeFloor = feet.down().equals(pos);
         AimHit aim = unsafeFloor || unsafeUnderFallingColumn(world, feet, pos) ? null : InputOverrideHandler.findReachableBlockHit(mc, pos);
         if (aim == null) {
+            cancelHarvest(mc);
             // 失去视线或超出触及距离 -> 发起紧凑寻路以挖开矿石的正交侧面
             miningTarget = null;
             miningTicks = 0;
@@ -1225,6 +1267,21 @@ public final class OreMiningController {
             return;
         }
 
+        if (harvest == null && miningTicks <= 1) {
+            var scope = new AreaHarvest.Scope(AreaHarvest.Tool.HAMMER, p -> area.contains(p.x, p.y, p.z)
+                    && !sealed.contains(p) && (isRegularVeinOre(world, p.x, p.y, p.z)
+                    || ObservedVeinAction.hostRock(world, p)),
+                    p -> isRegularVeinOre(world, p.x, p.y, p.z), Integer.MAX_VALUE);
+            for (var tool : mc.thePlayer.inventory.mainInventory) {
+                if (AreaHarvest.check(mc, pos, aim, tool, scope) == null) continue;
+                harvest = new MineBlockAction(pos, false, true).preserveTerrain().requireMatchedTool().inArea(scope);
+                break;
+            }
+        }
+        if (harvest != null) {
+            if (harvest.tick(mc) == IExecutionStep.Status.FAILED) deferLayerBlock(harvest.getFailureReason());
+            return;
+        }
         int bestSlot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z, true);
         if (bestSlot < 0) {
             logFailure("缺少可采收的单格工具 " + pos);

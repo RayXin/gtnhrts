@@ -1,6 +1,10 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlan;
+
+import java.util.List;
+import java.util.Map;
 
 /** Compared only after the upstream, station, tool, power and stock checks passed. */
 record StagePriority(int bucketOrder, boolean essential, int readyTicks, int branchTicks, int layer, double cost) {
@@ -23,6 +27,11 @@ record StagePriority(int bucketOrder, boolean essential, int readyTicks, int bra
         if (branchTicks != other.branchTicks) return branchTicks > other.branchTicks;
         if (layer != other.layer) return layer < other.layer;
         return cost < other.cost;
+    }
+
+    static boolean solidRefillReady(Map<ItemKey, Integer> available, Map<ItemKey, Integer> missing) {
+        return !missing.isEmpty() && missing.keySet().stream().noneMatch(key -> key.isFluid() || key.isSmelteryFluid())
+                && StageSupplies.deficits(available, missing, List.of(), 0).isEmpty();
     }
 
     static int remainingTicks(int duration, int parallel, int expected, int received) {

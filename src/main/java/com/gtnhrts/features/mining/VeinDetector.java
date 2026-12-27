@@ -2,6 +2,8 @@ package com.gtnhrts.features.mining;
 
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.JourneyMapMarkers;
+import com.gtnhrts.compat.VisualProspectingBridge;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.VeinSurvey.Cell;
 import com.gtnhrts.features.mining.VeinSurvey.Column;
 import com.gtnhrts.features.mining.VeinSurvey.Deposit;
@@ -162,7 +164,7 @@ public final class VeinDetector {
         if (moved || tick % 10 == 0) refresh(mc);
         long deadline = System.nanoTime() + 1_250_000L;
         for (int i = 0; i < 32; i++) {
-            if (!scanSection(history) || System.nanoTime() >= deadline) break;
+            if (!scanSection(history, dimensionName) || System.nanoTime() >= deadline) break;
         }
 
         if (pending != null && pending.isDone()) {
@@ -217,7 +219,7 @@ public final class VeinDetector {
         queue.addAll(repeat);
     }
 
-    private boolean scanSection(WorldFeatureScanner history) {
+    private boolean scanSection(WorldFeatureScanner history, String dimensionName) {
         if (scanning == null) {
             scanning = queue.poll();
             if (scanning == null) return false;
@@ -254,7 +256,14 @@ public final class VeinDetector {
         if (data.isEmpty()) {
             changed |= samples.remove(cell) != null;
             changed |= history.rememberPeak(cell, null);
-        } else changed |= !data.equals(samples.put(cell, data));
+        } else {
+            changed |= !data.equals(samples.put(cell, data));
+            if (GtnhOreSimMath.isOreChunk(cell.x(), cell.z(), GtnhOreSimulator.getActiveOregenMode())) {
+                var pool = GtnhOreSimulator.getDimensionPool(world, dimensionName);
+                String name = VeinSurvey.confirmedType(data, pool.veins, pool.respectsHeights);
+                if (name != null) VisualProspectingBridge.discover(world, cell.x(), cell.z(), name);
+            }
+        }
         scanning.scanned = tick;
         scanning = null;
         column = null;

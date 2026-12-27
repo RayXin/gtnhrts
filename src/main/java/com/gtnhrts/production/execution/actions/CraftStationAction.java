@@ -787,9 +787,12 @@ public final class CraftStationAction implements IExecutionStep {
         int cap = Math.min(remaining, grid.toolUses());
         for (int i = 0; i < grid.pattern().length; i++) {
             IngredientSpec spec = grid.pattern()[i];
-            // GT 工具可能回到背包、损坏或切换模式。每次只取一批，下一次重新读格子实物。
-            if (spec != null && spec.nonConsumed && ToolSet1710.hasGtWear(slots.craftGridSlots.get(i).getStack()))
-                single = true;
+            // 只在能完整归还工具时批量取出。最后一次可能损坏或切换电动工具模式，单独核对。
+            if (spec != null && spec.nonConsumed) {
+                ItemStack tool = slots.craftGridSlots.get(i).getStack();
+                if (ToolSet1710.hasGtWear(tool) && (tool.getItemDamage() >= 100
+                        || grid.craftable() >= ToolSet1710.remainingCraftUses(tool))) single = true;
+            }
             if (spec != null && !spec.nonConsumed && slots.craftGridSlots.get(i).getStack().stackSize > cap)
                 single = true;
         }

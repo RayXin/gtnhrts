@@ -301,9 +301,16 @@ public final class ActiveMachineRun {
             collectedOutput = Math.addExact(collectedOutput, received);
             return;
         }
-        for (var key : expectedSolidByproducts().keySet()) {
+        creditByproduct(item, received);
+    }
+
+    public void creditByproduct(ItemKey item, int received) {
+        if (item == null || received <= 0) return;
+        for (var extra : expectedSolidByproducts().entrySet()) {
+            var key = extra.getKey();
             if (item.matches(key)) {
-                receivedByproducts.merge(key, received, Math::addExact);
+                int left = extra.getValue() - receivedByproducts.getOrDefault(key, 0);
+                if (left > 0) receivedByproducts.merge(key, Math.min(left, received), Math::addExact);
                 return;
             }
         }
@@ -356,6 +363,19 @@ public final class ActiveMachineRun {
         String key = name.toLowerCase(java.util.Locale.ROOT);
         return (getInitialStandingInputFluidMb(key) == 0 || reusedRemainders.contains(key))
                 && !sharedFluidDemand.contains(key) && sharedFluidDemandMb.getOrDefault(key, 0) == 0;
+    }
+
+    /** 原有液体已全额抵扣本单时，完工后恰好多出的部分才能认作本次倒入的余量。 */
+    public boolean canReturnExcess(String name, int need, boolean privateInput) {
+        int initial = getInitialStandingInputFluidMb(name);
+        if (initial == 0) return true;
+        if (!privateInput || parallel != null || stage.recipe.piped(name) || need <= 0) return false;
+        for (var entry : stage.consumedInputs.entrySet()) {
+            if (entry.getKey().isFluid() && name.equalsIgnoreCase(entry.getKey().getFluidName())) {
+                return (long) initial + getPouredInputFluidMb(name) + need == entry.getValue();
+            }
+        }
+        return false;
     }
 
     /** 只有已被槽位与背包回执证实的数量才可冲减需求、建立退液义务。 */

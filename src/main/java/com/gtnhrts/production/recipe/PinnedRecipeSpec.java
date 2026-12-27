@@ -157,7 +157,7 @@ public final class PinnedRecipeSpec {
         Collections.sort(locks);
         String sig = SELECTED_INPUTS + "C" + step.requiredCircuit + ";" + String.join(";", locks);
         return encode(step.machineId, step.recipeId, buildSummaryHint(step), sig)
-                + SEP + step.successfulRouteSignature() + "/" + step.primaryOutputCount;
+                + SEP + step.successfulRouteSignature() + "/" + step.physical().primaryOutputCount;
     }
 
     /** 编号随配方表的加载顺序而变。记录编号方便显示，重新匹配时只认可配方内容。 */
@@ -275,7 +275,7 @@ public final class PinnedRecipeSpec {
         // 有序配方的多个可替换格可能都接受相同的两种物品，按物品名排序会对调玩家选定的格子。
         boolean ordered = step.shaped && step.inputs.stream().filter(PinnedRecipeSpec::selectable).limit(2).count() == 2;
         return encode(step.machineId, step.recipeId, buildSummaryHint(focused), inputSignature(focused, ordered))
-                + SEP + step.successfulRouteSignature() + "/" + step.primaryOutputCount;
+                + SEP + step.successfulRouteSignature() + "/" + step.physical().primaryOutputCount;
     }
 
     private static RecipeStep narrowStepToCardSlots(RecipeStep step, List<SlotInput> cardSlots) {
@@ -675,11 +675,11 @@ public final class PinnedRecipeSpec {
             String identity = trimmed.substring(identityStart + SEP.length());
             if (!identity.startsWith(SUCCESSFUL_SIGNATURE)) return true; // 带原料签名的旧钉选
             if (mid.equals(step.machineId)) {
-                String suffix = "/" + step.primaryOutputCount;
+                String suffix = "/" + step.physical().primaryOutputCount;
                 return identity.endsWith(suffix) && step.matchesIdentity(identity.substring(0, identity.length() - suffix.length()));
             }
             // 原版熔炉和 GT 电炉允许执行相同输入、相同产量的烧炼配方。
-            return identity.endsWith("/" + step.primaryOutputCount);
+            return identity.endsWith("/" + step.physical().primaryOutputCount);
         }
         if (!rid.isEmpty()) {
             if (stableRecipeId(rid).equals(rid)

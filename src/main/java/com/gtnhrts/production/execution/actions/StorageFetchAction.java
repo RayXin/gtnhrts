@@ -634,6 +634,10 @@ public final class StorageFetchAction implements IExecutionStep {
                 nextTargetHint);
     }
 
+    Map<ItemKey, Integer> outstanding() {
+        return Map.copyOf(remainingToTake);
+    }
+
     public BlockPos3 getChestPos() {
         return chestPos;
     }

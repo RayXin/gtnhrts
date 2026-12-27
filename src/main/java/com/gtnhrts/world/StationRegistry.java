@@ -3027,6 +3027,9 @@ public final class StationRegistry {
         public static BlockPos3 selectBestFetch(List<FetchCandidate> candidates, BlockPos3 playerFeet) {
             if (candidates == null || candidates.isEmpty()) return null;
 
+            var priority = candidates.stream().filter(c -> c != null && c.mandatoryMatches > 0
+                    && StorageAccessConfig.get().preferred(c.pos)).toList();
+            if (!priority.isEmpty()) candidates = priority;
             // Tier 0：零走位随身虚拟存储（AE2 无线终端 + 位于 y=-1100 的随身/穿戴背包）
             FetchCandidate bestZeroWalk = null;
             for (FetchCandidate c : candidates) {
@@ -3122,6 +3125,9 @@ public final class StationRegistry {
                                                   BlockPos3 playerFeet,
                                                   int preferredMinFreeSlots) {
             if (candidates == null || candidates.isEmpty()) return null;
+            var priority = candidates.stream().filter(c -> c != null && c.freeSlots > 0
+                    && StorageAccessConfig.get().preferred(c.pos)).toList();
+            if (!priority.isEmpty()) candidates = priority;
             List<DepositCandidate> ample = new ArrayList<>();
             List<DepositCandidate> fallback = new ArrayList<>();
             int minAmple = Math.max(1, preferredMinFreeSlots);

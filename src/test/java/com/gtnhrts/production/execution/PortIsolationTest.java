@@ -106,6 +106,11 @@ class PortIsolationTest {
         run.creditCleanup(EXTRA, 3);
         assertFalse(run.mayClearRemainder(out, EXTRA, 2));
         assertTrue(run.mayClearRemainder(out, EXTRA, 1));
+        run.creditByproduct(INPUT, 10);
+        run.creditByproduct(OUTPUT, 5);
+        run.creditByproduct(EXTRA, 5);
+        assertEquals(Map.of(EXTRA, 4), run.receivedByproducts);
+        assertEquals(12, run.collectedOutput);
     }
 
     @Test void repeatedPrimaryOutputSlotsAndRetriesShareOnePhysicalLimit() {

@@ -12,14 +12,14 @@ class CommanderLayoutTest {
     @Test
     void switchingLayoutMovesPatternsAndQueueWithoutCoveringContent() {
         var pages = LiquidCommanderScreen.Route.PRIMARY;
-        assertEquals(java.util.List.of("总览", "库存", "合成", "工作区", "工具"),
+        assertEquals(java.util.List.of("总览", "库存", "合成", "合成队列", "工作区", "工具"),
                 pages.stream().map(page -> page.label).toList());
         assertEquals(java.util.List.of("Overview", "Inventory", "Craft queue", "Workspace", "Tools"),
                 LiquidCommanderScreen.Route.COMBINED.stream().map(page -> page.labelEn).toList());
         var terminal = LiquidCommanderScreen.Route.INVENTORY;
         var patterns = LiquidCommanderScreen.Route.CRAFTING;
         var queue = LiquidCommanderScreen.Route.QUEUE;
-        assertEquals(patterns, queue.tab(false));
+        assertEquals(queue, queue.tab(false));
         assertEquals(patterns, patterns.tab(false));
         assertEquals(terminal, patterns.tab(true));
         assertEquals(queue, queue.tab(true));
@@ -30,7 +30,10 @@ class CommanderLayoutTest {
                 var content = window.below(window.headerHeight()).inset(window.pad());
                 assertTrue(header.bottom() <= content.y());
                 assertTrue(content.right() < width && content.bottom() < height);
-                var nav = header.before(6 * (Math.min(34, width / 14) + Math.max(1, window.pad() / 3)) + window.pad());
+                var controls = LiquidCommanderScreen.navigation(header, window.pad(), true);
+                var nav = controls.tabs();
+                assertTrue(nav.right() < controls.task().x());
+                assertTrue(controls.task().right() < controls.search().x());
                 assertTrue(nav.w() / pages.size() >= 30);
                 for (int index = 1; index < pages.size(); index++)
                     assertTrue(nav.cell(index - 1, pages.size(), 0).right() <= nav.cell(index, pages.size(), 0).x());

@@ -25,6 +25,19 @@ class FluidDeliveryTest {
         return new PlannedStage(0, step, machine, batches, batches, Map.of(RUBBER, batches * 18), List.of(mold), Set.of());
     }
 
+    @Test void topUpOfFiftyTwoOnlyReturnsTheExcessAfterCreditingAllInitialFluid() {
+        var run = new ActiveMachineRun(stage(4), 0);
+        run.recordInitialStandingInputFluid("molten.rubber", 20);
+        assertFalse(run.canReturnExcess("molten.rubber", 51, true));
+        assertFalse(run.canReturnExcess("molten.rubber", 52, false));
+        assertTrue(run.canReturnExcess("molten.rubber", 52, true));
+        run.remainingFluidsToLoad.put(RUBBER, 52);
+        assertEquals(52, run.confirmFluidInput(A, RUBBER, 1000, ItemKey.of("test:cell"), true));
+        assertEquals(948, run.borrowedMb);
+        run.confirmReturn(948);
+        assertFalse(run.hasFluidReturns());
+    }
+
     @Test void pouringRequiresASafeUseForTheRemainderAndCannotStartAnExtraBatch() {
         var quote = FluidDelivery.forInput(stage(1), RUBBER.getFluidName());
         assertFalse(quote.solidLimited());

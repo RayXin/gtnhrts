@@ -88,7 +88,7 @@ final class RecipeSearch {
     private final BooleanSupplier cancelled;
     private final Map<ItemKey, List<RecipeStep>> recipesByTarget = new HashMap<>();
     private record StationChoice(RecipeStep recipe, WorldStation station) {}
-    private record StationInputs(Map<ItemKey, Integer> supplied,
+    private record StationInputs(int yield, Map<ItemKey, Integer> supplied,
                                  com.gtnhrts.production.lines.ProductionLine.Filters filters) {}
     private final Map<RecipeStep, List<StationChoice>> staticStationChoices = new IdentityHashMap<>();
     private final Map<RecipeStep, Set<IngredientSpec>> siblingProducts = new IdentityHashMap<>();
@@ -4667,7 +4667,7 @@ final class RecipeSearch {
                 if (best == null || isBetterStation(s, best, step)) best = s;
             } else {
                 if (supplied == null) supplied = new LinkedHashMap<>();
-                var key = new StationInputs(local.supplied(), s.setup.filters());
+                var key = new StationInputs(local.primaryOutputCount, local.supplied(), s.setup.filters());
                 var previous = supplied.get(key);
                 if (previous == null || isBetterStation(s, previous.station(), step))
                     supplied.put(key, new StationChoice(local, s));

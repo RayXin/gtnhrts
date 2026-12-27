@@ -131,6 +131,37 @@ public final class ProductionQueue {
 
     private final List<QueueEntry> entries = new ArrayList<>();
     private File queueFile;
+    private static final int HISTORY_LIMIT = 12;
+    private final List<SavedEntry> history = new ArrayList<>();
+
+    public void recordStart(QueueEntry entry) {
+        if (entry.isToolUpgrade()) return;
+        history.removeIf(row -> row.id.equals(entry.entryId));
+        history.add(0, new SavedEntry(entry));
+        if (history.size() > HISTORY_LIMIT) history.remove(history.size() - 1);
+    }
+
+    public List<QueueEntry> recentOrders() {
+        return history.stream().map(SavedEntry::restore).toList();
+    }
+
+    public int retryOrder(String entryId) {
+        for (var saved : history) {
+            if (!saved.id.equals(entryId)) continue;
+            var existing = findByEntryId(entryId);
+            if (existing != null && executing.test(existing)) return -1;
+            if (existing != null && QUEUE_JSON.toJsonTree(new SavedEntry(existing)).equals(QUEUE_JSON.toJsonTree(saved))) {
+                selectedIndex = entries.indexOf(existing);
+                return selectedIndex;
+            }
+            var copy = new SavedEntry(saved.restore());
+            copy.id = java.util.UUID.randomUUID().toString();
+            entries.add(copy.restore());
+            selectedIndex = entries.size() - 1;
+            return selectedIndex;
+        }
+        return -1;
+    }
     private com.google.gson.JsonElement lastSavedQueue;
     private static final com.google.gson.Gson QUEUE_JSON = new com.google.gson.Gson();
 
@@ -138,7 +169,7 @@ public final class ProductionQueue {
     private static final class SavedQueue {
         int version = 1;
         int selected;
-        List<SavedEntry> rows = new ArrayList<>();
+        List<SavedEntry> rows = new ArrayList<>(), history = new ArrayList<>();
     }
 
     private static final class SavedEntry {
@@ -193,6 +224,7 @@ public final class ProductionQueue {
         flushQueue();
         queueFile = null;
         clear();
+        history.clear();
         queueFile = file;
         lastSavedQueue = null;
         if (file == null || !file.isFile()) return;
@@ -210,6 +242,15 @@ public final class ProductionQueue {
                     com.gtnhrts.GtnhRtsMod.LOG.warn("Skipped invalid production queue row in {}", file, invalidRow);
                 }
             }
+            if (saved.history != null) for (var row : saved.history) {
+                if (history.size() >= HISTORY_LIMIT) break;
+                try {
+                    var restored = row.restore();
+                    if (restored != null && !restored.isToolUpgrade()) history.add(row);
+                } catch (RuntimeException invalidRow) {
+                    com.gtnhrts.GtnhRtsMod.LOG.warn("Skipped invalid craft history entry in {}", file, invalidRow);
+                }
+            }
             setSelectedIndex(saved.selected);
             lastSavedQueue = snapshotQueue();
         } catch (java.io.IOException | RuntimeException invalid) {
@@ -222,12 +263,13 @@ public final class ProductionQueue {
     private com.google.gson.JsonElement snapshotQueue() {
         var snapshot = new SavedQueue();
         snapshot.selected = selectedIndex;
+        snapshot.history.addAll(history);
         for (var row : entries) snapshot.rows.add(new SavedEntry(row));
         return QUEUE_JSON.toJsonTree(snapshot);
     }
 
     public void flushQueue() {
-        if (queueFile == null || (lastSavedQueue == null && entries.isEmpty())) return;
+        if (queueFile == null || (lastSavedQueue == null && entries.isEmpty() && history.isEmpty())) return;
         var current = snapshotQueue();
         if (!current.equals(lastSavedQueue)
                 && SuccessfulRecipeRoutes.writeJson(queueFile, current, com.google.gson.JsonElement.class)) {

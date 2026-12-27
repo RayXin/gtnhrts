@@ -1,5 +1,6 @@
 package com.gtnhrts.features.survival;
 
+import com.gtnhrts.production.execution.AreaHarvest;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.GtnhToolMatcher;
@@ -58,7 +59,8 @@ public enum WorkSupplies {
         if (this == RESIN) return id.equals("ic2:itemtreetap");
         if (this == FORESTRY)
             return id.contains("lumberaxe") || GtnhToolMatcher.collectToolClasses(stack).contains("axe");
-        return !GtnhToolMatcher.isAreaOfEffectTool(stack) && (id.contains("pickaxe")
+        return AreaHarvest.kind(stack) == AreaHarvest.Tool.HAMMER
+                || !GtnhToolMatcher.isAreaOfEffectTool(stack) && (id.contains("pickaxe")
                 || GtnhToolMatcher.collectToolClasses(stack).contains("pickaxe"));
     }
 
@@ -67,7 +69,8 @@ public enum WorkSupplies {
         if (this == EARTHWORK) {
             if (block == null) return null;
             if ("shovel".equals(block.requiredToolClass)) {
-                Predicate<ItemStack> shovel = s -> s != null && !GtnhToolMatcher.isAreaOfEffectTool(s)
+                Predicate<ItemStack> shovel = s -> AreaHarvest.kind(s) == AreaHarvest.Tool.EXCAVATOR
+                        || s != null && !GtnhToolMatcher.isAreaOfEffectTool(s)
                         && GtnhToolMatcher.collectToolClasses(s).contains("shovel");
                 return block.requiresToolToDrop || find(bag, shovel) >= 0 ? shovel : null;
             }

@@ -143,6 +143,8 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private Slot pickupSource;
     private ItemStack pickupStack;
     private int pickupBefore, pickupWait;
+    private MachineProcessAction.WindowRecovery windows;
+    private boolean reopening;
 
     static int received(int sourceBefore, int sourceNow, int inventoryBefore, int inventoryNow) {
         int gained = inventoryNow - inventoryBefore;
@@ -326,6 +328,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     }
                     if (te != null) {
                         currentPos = cand;
+                        windows = new MachineProcessAction.WindowRecovery();
                         openCurrentMachine(mc);
                         drainAttempts = 0;
                         drainSupply.resetAttempts();
@@ -353,7 +356,12 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (st == Status.DONE) {
-                    recoveryWindow = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    Container opened = HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (reopening && (mc.getNetHandler() != recoveryConnection || recoveryTile == null
+                            || recoveryTile.isInvalid() || recoveryTile != mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z)
+                            || opened == null || opened.getClass() != recoveryWindow.getClass()))
+                        return blocked("原机器或连接已改变，请核对库存", "Machine or connection changed", currentPos);
+                    recoveryWindow = opened;
                     recoveryConnection = mc.getNetHandler();
                     recoveryWindowId = recoveryWindow == null ? -1 : recoveryWindow.windowId;
                     recoveryTile = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
@@ -379,13 +387,41 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             case CLEAN_OPEN_GUI: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null) {
-                    if (harvestOutputsOnlyIfWorking || pickupSource != null) return blocked("回收时界面关闭", "Window closed", currentPos);
+                    if (harvestOutputsOnlyIfWorking || pickupSource != null) {
+                        if (recoveryWindow == null || recoveryDrain != null || pendingDrainTank != null
+                                || ClickReceipts.live().unsettled() || mc.thePlayer.inventory.getItemStack() != null
+                                || HeadlessContainerHelper.isPlayerOwnedWindow(mc) || !windows.tryReopen())
+                            return blocked("回收窗口关闭，请核对机器和背包", "Check machine and inventory", currentPos);
+                        // 未派发的 Shift 只存在于旧窗口队列。已派发的必须在新窗口按原数量核账。
+                        if (pickupSource != null && clicker.hasQueuedOps()) {
+                            pickupSource = null;
+                            pickupStack = null;
+                            pickingTarget = false;
+                        }
+                        clicker.clear();
+                        reopening = true;
+                        openCurrentMachine(mc);
+                        return Status.RUNNING;
+                    }
                     phase = Phase.NEXT_TARGET;
                     return Status.RUNNING;
                 }
                 if (!windowMatches(mc, open)) return blocked("回收窗口已更换", "Recovery window changed", currentPos);
                 if (++openTicks < 5 || HeadlessContainerHelper.isAsyncSlotSyncPending(open, openTicks))
                     return Status.RUNNING;
+                if (reopening) {
+                    if (pickupSource != null) {
+                        int id = pickupSource.slotNumber;
+                        Slot fresh = id < 0 || id >= open.inventorySlots.size() ? null : open.getSlot(id);
+                        if (fresh == null || fresh.getSlotIndex() != pickupSource.getSlotIndex()
+                                || fresh.getClass() != pickupSource.getClass() || ContainerSlotAdapter.isPlayerInventorySlot(fresh))
+                            return blocked("回收槽位已变化，请核对库存", "Recovery slot changed", currentPos);
+                        pickupSource = fresh;
+                        pickupWait = 0;
+                    }
+                    reopening = false;
+                }
+                windows.onSyncedTick();
                 if (advancePendingDrain(mc, open)) {
                     return Status.RUNNING;
                 }
@@ -404,6 +440,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                         if (++pickupWait < 40) return Status.RUNNING;
                         return blocked("收货槽与背包增量不符，请核对", "Unconfirmed recovery transfer", currentPos);
                     }
+                    windows.onProgress();
                     itemsExtracted += moved;
                     if (pickingTarget) receivedTarget += moved;
                     pickingTarget = false;

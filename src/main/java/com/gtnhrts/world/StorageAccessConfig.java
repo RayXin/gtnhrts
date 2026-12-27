@@ -63,7 +63,7 @@ public final class StorageAccessConfig {
     }
 
     public enum AreaScope { MACHINES, STORAGE, BOTH }
-    public record WorkArea(PassiveBlacklistStore.Region region, AreaScope scope, boolean enabled) {}
+    public record WorkArea(PassiveBlacklistStore.Region region, AreaScope scope, boolean enabled, boolean noFlight) {}
 
     /** 旧存档默认沿用原先的共同名单。切成独立模式后，仓储的标记不再改变机器权限。 */
     public enum MachineMode { LINKED, BLACKLIST, WHITELIST }
@@ -95,6 +95,7 @@ public final class StorageAccessConfig {
     private final Map<BlockPos3, BlockPos3> chestPartners = new HashMap<>();
     private final Set<BlockPos3> noFetch = new LinkedHashSet<>();
     private BlockPos3 disposalTank;
+    private final Set<BlockPos3> preferred = new LinkedHashSet<>();
     private final Set<BlockPos3> noDeposit = new LinkedHashSet<>();
 
     private StorageFilterMode filterMode = StorageFilterMode.BLACKLIST;
@@ -172,6 +173,7 @@ public final class StorageAccessConfig {
         chestPartners.clear();
         noFetch.clear();
         noDeposit.clear();
+        preferred.clear();
         disposalTank = null;
         whitelist.clear();
         blacklist.clear();
@@ -213,7 +215,7 @@ public final class StorageAccessConfig {
         String label = name == null || name.isBlank() ? RtsI18n.zhEn("工作区", "Work area") : name.trim();
         var box = new PassiveBlacklistStore.Region(label, first.x, first.y, first.z, last.x, last.y, last.z);
         if (duplicateArea(box, scope, null)) return false;
-        workAreas.add(new WorkArea(box, scope, true));
+        workAreas.add(new WorkArea(box, scope, true, false));
         saveCurrent();
         return true;
     }
@@ -233,9 +235,23 @@ public final class StorageAccessConfig {
         ensureLoadedCurrent();
         int index = workAreas.indexOf(original);
         if (index < 0 || scope == null || duplicateArea(original.region, scope, original)) return false;
-        workAreas.set(index, new WorkArea(original.region, scope, enabled));
+        workAreas.set(index, new WorkArea(original.region, scope, enabled, original.noFlight));
         saveCurrent();
         return true;
+    }
+
+    public synchronized boolean toggleNoFlight(WorkArea area) {
+        ensureLoadedCurrent();
+        int index = workAreas.indexOf(area);
+        if (index < 0) return false;
+        workAreas.set(index, new WorkArea(area.region, area.scope, area.enabled, !area.noFlight));
+        saveCurrent();
+        return true;
+    }
+
+    public synchronized boolean noFlightAt(BlockPos3 pos) {
+        for (var area : workAreas) if (area.enabled && area.noFlight && area.region.contains(pos)) return true;
+        return false;
     }
 
     public synchronized boolean removeWorkArea(WorkArea original) {
@@ -1061,6 +1077,24 @@ public final class StorageAccessConfig {
         return !restrictions.isEmpty() && (restrictions.contains(pos) || restrictions.contains(chestPartners.get(pos)));
     }
 
+    public synchronized boolean preferred(BlockPos3 pos) {
+        return pos != null && restricted(preferred, pos);
+    }
+
+    public synchronized void setPreferred(BlockPos3 pos, boolean value) {
+        if (pos == null || WorldStation.isZeroWalkVirtualStorage(pos)) return;
+        ensureLoadedCurrent();
+        var partner = chestPartners.get(pos);
+        if (value) {
+            preferred.add(pos);
+            if (partner != null) preferred.add(partner);
+        } else {
+            preferred.remove(pos);
+            preferred.remove(partner);
+        }
+        saveCurrent();
+    }
+
     public synchronized TransferMode transferMode(BlockPos3 pos) {
         boolean fetchBlocked = restricted(noFetch, pos);
         boolean depositBlocked = restricted(noDeposit, pos);
@@ -1448,6 +1482,7 @@ public final class StorageAccessConfig {
             WorkArea area = workAreas.get(i);
             p.setProperty("workArea." + i + ".scope", area.scope.name());
             p.setProperty("workArea." + i + ".enabled", Boolean.toString(area.enabled));
+            if (area.noFlight) p.setProperty("workArea." + i + ".noFlight", "true");
         }
         p.setProperty("radius", Integer.toString(storageScanRadius));
         p.setProperty("verticalRadius", Integer.toString(storageScanVerticalRadius));
@@ -1459,6 +1494,7 @@ public final class StorageAccessConfig {
         saveMarks(p, "blacklist", "blacklistBlocks", blacklist);
         p.setProperty("noFetch", serializePositions(noFetch));
         if (disposalTank != null) p.setProperty("disposalTank", serializePositions(Set.of(disposalTank)));
+        if (!preferred.isEmpty()) p.setProperty("preferred", serializePositions(preferred));
         p.setProperty("noDeposit", serializePositions(noDeposit));
 
         try {
@@ -1514,7 +1550,8 @@ public final class StorageAccessConfig {
                 } catch (IllegalArgumentException invalid) {
                     scope = AreaScope.BOTH;
                 }
-                workAreas.add(new WorkArea(region, scope, Boolean.parseBoolean(p.getProperty(prefix + ".enabled", "true"))));
+                workAreas.add(new WorkArea(region, scope, Boolean.parseBoolean(p.getProperty(prefix + ".enabled", "true")),
+                        Boolean.parseBoolean(p.getProperty(prefix + ".noFlight"))));
             }
             storageScanRadius = Math.max(4, Math.min(256,
                     parseInt(p.getProperty("radius"), RtsConfig.storageScanRadius)));
@@ -1529,7 +1566,9 @@ public final class StorageAccessConfig {
             loadMarks(p, "blacklist", "blacklistBlocks", blacklist, RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone"));
             noFetch.clear();
             noDeposit.clear();
+            preferred.clear();
             parsePositions(p.getProperty("noFetch", ""), noFetch);
+            parsePositions(p.getProperty("preferred", ""), preferred);
             parsePositions(p.getProperty("noDeposit", ""), noDeposit);
             Set<BlockPos3> bound = new LinkedHashSet<>();
             parsePositions(p.getProperty("disposalTank", ""), bound);

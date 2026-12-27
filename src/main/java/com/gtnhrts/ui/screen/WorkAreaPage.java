@@ -845,7 +845,7 @@ final class WorkAreaPage {
         int scopeWidth = Math.min(108, width / 4);
         var p = k.colors;
         String name = StorageListRow.areaName(area.region(), index);
-        String detail = areaCounts.get(index) + "    " + StorageListRow.bounds(area.region());
+        String detail = (area.noFlight() ? zhEn("禁飞  ", "No flight  ") : "") + areaCounts.get(index) + "    " + StorageListRow.bounds(area.region());
         row.child(k.action(width - 97 - scopeWidth, height, (w,h,over) -> {
             strong(name, 5,2,w - 10,22,13,area.enabled() ? p.ink : p.muted);
             text(detail,5,24,w - 10,21,11,p.muted);
@@ -861,6 +861,10 @@ final class WorkAreaPage {
             var names = scopes();
             for (var scope : AreaScope.values()) options.add(LiquidWidgets.MenuOption.item(names[scope.ordinal()],
                     scope == area.scope(), inThisWorld(() -> editArea(area, scope, area.enabled()))));
+            options.add(LiquidWidgets.MenuOption.item(zhEn("区内禁止自动飞行", "Disable flight in this area"),
+                    area.noFlight(), inThisWorld(() -> {
+                        if (rules.toggleNoFlight(area)) changed(zhEn("工作区已更新", "Area updated"));
+                    })));
             popup(name, options);
         }));
         row.child(k.action(63,height,(w,h,over) -> {
@@ -1700,6 +1704,11 @@ final class WorkAreaPage {
         if (st.pos.equals(rules.disposalTank()))
             options.add(action(zhEn("解除废液罐绑定", "Unbind waste tank"), () -> rules.setDisposalTank(null)));
         if (box) {
+            if (!WorldStation.isZeroWalkVirtualStorage(st.pos)) {
+                boolean preferred = rules.preferred(st.pos);
+                options.add(action(preferred ? zhEn("恢复普通优先级", "Use normal priority") : zhEn("优先存取", "Prefer this storage"),
+                        () -> { rules.setPreferred(st.pos, !preferred); refresh(); }));
+            }
             if (row.fetch()) options.add(action(zhEn("查看库存", "Show observed stock"), () -> showDevice(st)));
             if (canUseOutput(row)) {
                 options.add(action(zhEn("设为产线输出", "Use as line output"), () -> editor.startAtOutput(st.pos)));

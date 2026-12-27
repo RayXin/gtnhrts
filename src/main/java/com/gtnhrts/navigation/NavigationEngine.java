@@ -8,6 +8,7 @@ import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.navigation.api.Goal;
 import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.pathing.AStarPathFinder;
 import com.gtnhrts.navigation.pathing.FlightMotion;
@@ -46,6 +47,20 @@ public final class NavigationEngine {
 
     private final InputOverrideHandler input = new InputOverrideHandler();
     private AStarPathFinder.WalkArea walkArea;
+
+    private AStarPathFinder.WalkArea routeWalkArea() {
+        if (!flightRoute) return walkArea;
+        var regions = StorageAccessConfig.get().getWorkAreas().stream()
+                .filter(a -> a.enabled() && a.noFlight()).map(StorageAccessConfig.WorkArea::region).toList();
+        if (regions.isEmpty()) return walkArea;
+        var walking = walkArea;
+        return (x, y, z) -> {
+            if (walking != null && walking.contains(x, y, z)) return true;
+            var pos = new BlockPos3(x, y, z);
+            for (var region : regions) if (region.contains(pos)) return true;
+            return false;
+        };
+    }
 
     public void setWalkArea(AStarPathFinder.WalkArea area) {
         walkArea = area;
@@ -193,6 +208,11 @@ public final class NavigationEngine {
             return;
         }
         updateWalkingMode(mc);
+        var access = StorageAccessConfig.get();
+        if (access.noFlightAt(feet) || Goals.targets(goal, access::noFlightAt, feet.y)) {
+            allowTakeoff = false;
+            requestLanding = true;
+        }
         if (allowTakeoffForGoal == allowTakeoff && this.requestLanding == requestLanding
                 && Goals.shouldKeepActiveSearch(
                 this.activeGoal, this.allowBreakForGoal, this.allowPlaceForGoal,
@@ -229,6 +249,7 @@ public final class NavigationEngine {
     /** 开箱或放置前，先检查本次移动是否有机会到达没有底板的视线位置。 */
     public boolean canUseFlightVantages(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || input.walkOnly()) return false;
+        if (StorageAccessConfig.get().noFlightAt(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) return false;
         return isActuallyFlying(mc) || flightTracker.pending() || takeoffTicks > 0 || canTakeOff(mc);
     }
 
@@ -239,7 +260,8 @@ public final class NavigationEngine {
 
     private boolean canTakeOff(Minecraft mc) {
         EntityPlayerSP player = mc.thePlayer;
-        if (input.walkOnly() || !RtsConfig.autoTakeoff || !player.onGround
+        if (input.walkOnly() || StorageAccessConfig.get().noFlightAt(InputOverrideHandler.getPlayerFeet(player))
+                || !RtsConfig.autoTakeoff || !player.onGround
                 || player.ridingEntity != null || player.isOnLadder() || player.isInWater()
                 || player.handleLavaMovement() || AutoInputGuard.manualProductionMovement(mc)) return false;
         if (lastLaunch != null && player.ticksExisted - takeoffStartTick < 40) return false;
@@ -419,7 +441,7 @@ public final class NavigationEngine {
 
         if (exec != null) {
             int previousIndex = exec.getIndex();
-            exec.tick(mc, input, walkArea);
+            exec.tick(mc, input, routeWalkArea());
             if (exec.getIndex() > previousIndex) recovery.reachedWaypoint(feet);
             if (exec.isFinished()) {
                 currentExecutor = null;
@@ -534,7 +556,7 @@ public final class NavigationEngine {
         MinecraftWorldView worldView = MinecraftWorldView.capture(
                 mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, flightRoute);
         worldView.setMiningBounds(MiningManager.get().getMiner().pathBreakBounds(start));
-        AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, walkArea);
+        AStarPathFinder finder = new AStarPathFinder(start, goal, worldView, routeWalkArea());
         inProgress = finder;
         state = State.CALCULATING;
 

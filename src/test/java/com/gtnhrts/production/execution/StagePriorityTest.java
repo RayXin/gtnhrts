@@ -15,6 +15,16 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StagePriorityTest {
+    @Test void eachFurnaceKeepsItsOwnRemainderAndCarriedFuelIsOnlySpentOnce() {
+        int[] ticks = {400, 400, 400, 400, 400, 400, 400, 400};
+        assertEquals(2, StageSupplies.allocateFuel(ticks, 1600, 2));
+        assertEquals(6, StageSupplies.allocateFuel(ticks, 1600, 64));
+        assertArrayEquals(new int[8], ticks);
+        int[] partlyLoaded = {0, 1700, 300};
+        assertEquals(3, StageSupplies.allocateFuel(partlyLoaded, 1600, 32));
+        assertArrayEquals(new int[3], partlyLoaded);
+    }
+
     private final ItemKey sand = ItemKey.of("minecraft:sand");
     private final ItemKey glass = ItemKey.of("minecraft:glass");
 
@@ -32,6 +42,15 @@ class StagePriorityTest {
         var step = plan.stages.get(index);
         return StagePriority.pending(plan, step, step.estimatedDurationTicks(), carried, bucket, supply,
                 plan.dependencyLayer(index), index * 10000);
+    }
+
+    @Test void idleMachineCanGetItsNextLoadFromStockBeforeOtherCollections() {
+        var need = Map.of(sand, 8, glass, 2);
+        assertFalse(StagePriority.solidRefillReady(Map.of(sand, 16, glass, 1), need));
+        assertFalse(StagePriority.solidRefillReady(need, Map.of()));
+        assertTrue(StagePriority.solidRefillReady(need, need));
+        var fluid = Map.of(ItemKey.smelteryFluid("molten.polyethylene"), 52);
+        assertFalse(StagePriority.solidRefillReady(fluid, fluid));
     }
 
     @Test void fortyMinutesOfReadyWorkBeatsAnEarlierShallowerTwentyMinuteStage() {

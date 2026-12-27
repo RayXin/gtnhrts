@@ -1254,7 +1254,8 @@ public final class GtMachineInspector {
             String type = adjTe.getClass().getName().toLowerCase(java.util.Locale.ROOT);
             if (!(adjTe instanceof net.minecraft.tileentity.TileEntityChest)
                     && (type.startsWith("appeng.") || type.contains("enderchest")
-                    || !(type.contains("chest") || type.contains("crate")))) return null;
+                    || !(type.contains("chest") || type.contains("crate")
+                        || type.equals("ganymedes01.etfuturum.tileentities.tileentitybarrel")))) return null;
             return adj;
         } catch (Throwable ignored) {
             return null;

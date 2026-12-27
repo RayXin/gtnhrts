@@ -1,5 +1,6 @@
 package com.gtnhrts.features.survival;
 
+import com.gtnhrts.production.execution.AreaHarvest;
 import com.gtnhrts.features.mining.automation.MineProtection;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -9,7 +10,6 @@ import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.block.Block;
-import net.minecraft.block.BlockFalling;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
@@ -26,6 +26,7 @@ public final class EarthworkAction implements FieldAction {
     private final Deque<BlockPos3> remaining = new ArrayDeque<>();
     private final ItemStack filler;
     private final int floor;
+    private final WorkArea area;
     private ItemStack product;
     private Block resource;
     private int lastHeld, acquired, amount;
@@ -35,11 +36,18 @@ public final class EarthworkAction implements FieldAction {
 
     public EarthworkAction(WorkArea area, int floor, ItemStack filler) {
         this.floor = floor;
+        this.area = area;
         this.filler = filler;
         int layers = floor - area.origin().y + 1;
         if (layers < 0 || layers > area.height() || layers > 0 && !WorkSupplies.filler(filler))
             throw new IllegalArgumentException("floor");
-        for (int i = area.height() - 1; i >= layers; i--) remaining.addAll(area.layer(i));
+        for (int i = area.height() - 1; i >= layers; i--) {
+            var layer = area.layer(i);
+            // 先瞄准每个 3×3 的中心，边角由单格工具清理。
+            layer.sort(java.util.Comparator.comparing(p -> (p.x - area.origin().x) % 3 != 1
+                    || (p.z - area.origin().z) % 3 != 1));
+            remaining.addAll(layer);
+        }
         for (int i = 0; i < layers; i++) remaining.addAll(area.layer(i));
     }
 
@@ -103,11 +111,17 @@ public final class EarthworkAction implements FieldAction {
         if (!fill && block != Blocks.air && (!terrain(block) || product != null && !yields(block, w.getBlockMetadata(p.x, p.y, p.z))
                 || MineProtection.liquidRisk(w, p)
                 || p.equals(InputOverrideHandler.getPlayerFeet(mc.thePlayer).down())
-                || w.getBlock(p.x, p.y + 1, p.z) instanceof BlockFalling || w.getTileEntity(p.x, p.y + 1, p.z) != null))
+                || MineProtection.supportsLoad(w, p)))
             return blocked(p);
         if (step == null) {
             if (!fill) {
-                step = new MineBlockAction(p, true, true).preserveTerrain();
+                var kind = block == Blocks.stone || block == Blocks.sandstone || block == Blocks.netherrack
+                        || block == Blocks.end_stone ? AreaHarvest.Tool.HAMMER : AreaHarvest.Tool.EXCAVATOR;
+                step = new MineBlockAction(p, true, true).preserveTerrain().inArea(new AreaHarvest.Scope(kind, n -> {
+                    if (!area.includesColumn(n) || n.y <= floor || n.y > p.y) return false;
+                    var other = w.getBlock(n.x, n.y, n.z);
+                    return terrain(other) && (product == null || yields(other, w.getBlockMetadata(n.x, n.y, n.z)));
+                }));
             } else if (block != Blocks.air || MineProtection.liquidRisk(w, p)) {
                 return blocked(p);
             } else if (FieldMaterials.count(mc, filler) == 0) {
@@ -128,7 +142,10 @@ public final class EarthworkAction implements FieldAction {
         if (result == Status.DONE) {
             if (!(step instanceof StorageFetchAction)) {
                 if (fill ? !w.getBlock(p.x, p.y, p.z).isNormalCube() : !w.isAirBlock(p.x, p.y, p.z)) return blocked(p);
-                if (fill) filled++; else excavated++;
+                if (fill) filled++;
+                else if (step instanceof MineBlockAction mine) {
+                    for (var n : mine.targets()) if (w.isAirBlock(n.x, n.y, n.z)) excavated++;
+                }
                 remaining.remove();
             }
             step = null;

@@ -92,13 +92,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         WORLD(RtsIcons.Icon.WORLD, "建造与导航", "Build & Navigate", true),
         TOOLS(RtsIcons.Icon.TOOLBOX, "工具", "Tools", false);
 
-        static final List<Route> PRIMARY = List.of(HOME, INVENTORY, CRAFTING, STORAGE, TOOLS);
+        static final List<Route> PRIMARY = List.of(HOME, INVENTORY, CRAFTING, QUEUE, STORAGE, TOOLS);
         static final List<Route> COMBINED = List.of(HOME, INVENTORY, QUEUE, STORAGE, TOOLS);
 
         // 保留导航意图，设置改变时队列和样板跟随各自的新位置。
         Route tab(boolean combined) {
             if (combined && this == CRAFTING) return INVENTORY;
-            if (!combined && this == QUEUE) return CRAFTING;
             return this;
         }
 
@@ -343,8 +342,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (next != route) navigate(next);
             else if (wasTree && !"tree".equals(subTab)) recipes.commit();
             terminal.cancelReview();
-            if (!wasTree && "queue".equals(subTab) && RtsConfig.uiCombinedTerminal) board.showQueueDetails();
-            else if (next == Route.CRAFTING || !wasTree && "queue".equals(subTab)) board.back();
+            if (!wasTree && "queue".equals(subTab)) board.showQueueDetails();
+            else if (next == Route.CRAFTING) board.back();
             this.craftSubTab = subTab;
             this.stageScroll = 0;
             if ("tree".equals(subTab)) {
@@ -386,8 +385,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         lastSnapshotMs = now;
         cachedGlobalStatus = RtsUiApi.get().getGlobalStatus();
         cachedQueueEntries = RtsUiApi.crafting().getQueueEntries();
-        if (route == Route.QUEUE || route == Route.CRAFTING && !RtsConfig.uiCombinedTerminal
-                || (route == Route.HOME && !cachedQueueEntries.isEmpty())) {
+        if (route == Route.QUEUE || (route == Route.HOME && !cachedQueueEntries.isEmpty())) {
             RtsUiApi.crafting().observeQueuePreview();
         }
         cachedActiveJob = RtsUiApi.crafting().getActiveJob();
@@ -1300,11 +1298,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private boolean inTree() { return route == Route.QUEUE && "tree".equals(craftSubTab); }
 
     private boolean queuePage() {
-        return route == Route.QUEUE && RtsConfig.uiCombinedTerminal && !inTree();
+        return route == Route.QUEUE && !inTree();
     }
 
     private boolean craftingDesk() {
-        return route == Route.INVENTORY || route == Route.CRAFTING || route == Route.QUEUE && !inTree() && !queuePage();
+        return route == Route.INVENTORY || route == Route.CRAFTING;
     }
 
     void focusQueue() {
@@ -1329,8 +1327,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private Object prepareCrafting(CraftingLayout layout) {
         // The inventory is a real container. Hold the other column still during a pick/place sequence.
         if (recipesVisible && (craftingSide == null || !holdingTerminalStack()))
-            craftingSide = RtsConfig.uiCombinedTerminal ? terminal.patterns().prepare()
-                    : List.of(board.queueLayoutKey(), terminal.patterns().prepare());
+            craftingSide = terminal.patterns().prepare();
         Object left = inventoryVisible ? terminal.prepare(inCraftSearch, isModalOpen(), layout.inventory()) : false;
         Object right = terminal.reviewing() ? terminal.prepareReview() : recipesVisible ? craftingSide : false;
         return List.of(layout, left, right, RtsConfig.uiQueueRows, inventoryVisible ? board.inventoryKey() : false);
@@ -1345,8 +1342,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (inventoryVisible) terminal.build(k, inCraftSearch, dividers, board);
         if (layout.divider() != null) dividers.columns(k, layout);
         if (terminal.reviewing()) terminal.buildReview(k, layout.sideBySide() ? layout.recipes() : k.body);
-        else if (recipesVisible && RtsConfig.uiCombinedTerminal) terminal.patterns().build(k, layout.recipes(), true);
-        else if (recipesVisible) board.build(k, layout.recipes(), terminal.patterns(), dividers);
+        else if (recipesVisible) terminal.patterns().build(k, layout.recipes(), true);
     }
 
     private void renderCommander(int mx, int my, float partial) {
@@ -1369,7 +1365,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         Object page = switch (route) {
             case INVENTORY, CRAFTING -> prepareCrafting(layout);
             case QUEUE -> inTree() ? recipes.view(treeMissingOnly, showTreeGraph, collapsedTreePaths)
-                    : queuePage() ? board.queueLayoutKey() : prepareCrafting(layout);
+                    : board.queueLayoutKey();
             case STORAGE, LINES -> workAreaPage.prepare(mx, my, bounds.w() - 2 * bounds.pad());
             case HOME -> List.of(board.layoutKey(), dashboard.layoutKey(cachedGlobalStatus.hasRecoverableJob,
                     cachedGlobalStatus.recoverableSummary));
@@ -1386,7 +1382,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 openStorageSubTab("machines");
                 navigate(Route.STORAGE);
             }, () -> homeQuickControls(pointerX, pointerY, true));
-            else if (queuePage()) board.build(k, k.body, null, dividers);
+            else if (queuePage()) board.build(k, k.body, dividers);
             else if (layout != null) buildCrafting(k, layout);
             else if (route == Route.STORAGE || route == Route.LINES) workAreaPage.build(k);
             else if (page instanceof RecipeWorkspace.View tree) buildRecipeWorkspace(k, tree);
@@ -1494,10 +1490,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         ui.openContextMenu("tree_options", pointerX, pointerY, zhEn("合成树", "Recipe tree"), actions);
     }
 
-    private void buildNavigation(CommanderWidgets k, boolean search, boolean active) {
-        var header = k.header.inset(k.pad, 0);
+    record Navigation(CommanderBounds tabs, CommanderBounds task, CommanderBounds search,
+                      CommanderBounds lock, CommanderBounds settings, CommanderBounds close) {}
+
+    static Navigation navigation(CommanderBounds header, int pad, boolean active) {
         int size = Math.min(34, Math.min(header.h(), Math.max(20, header.w() / 14)));
-        int gap = Math.max(1, k.pad / 3);
+        int gap = Math.max(1, pad / 3);
         int control = size + gap;
         var close = header.right(size).inset(0, (header.h() - size) / 2);
         var settings = close.move(-control, 0);
@@ -1506,6 +1504,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
         var searchBtn = new CommanderBounds(lock.x() - gap - searchWidth, lock.y(), searchWidth, lock.h());
         int taskWidth = header.w() >= 540 ? 74 : size;
         var taskBtn = new CommanderBounds(searchBtn.x() - gap - taskWidth, lock.y(), taskWidth, lock.h());
+        var tabs = header.left((active ? taskBtn : searchBtn).x() - header.x() - gap);
+        return new Navigation(tabs, taskBtn, searchBtn, lock, settings, close);
+    }
+
+    private void buildNavigation(CommanderWidgets k, boolean search, boolean active) {
+        var header = k.header.inset(k.pad, 0);
+        var bounds = navigation(header, k.pad, active);
+        var close = bounds.close();
+        var settings = bounds.settings();
+        var lock = bounds.lock();
+        var searchBtn = bounds.search();
+        var taskBtn = bounds.task();
         boolean locked = RtsConfig.uiLayoutLocked;
         k.icon(lock, locked ? RtsIcons.Icon.LOCK : RtsIcons.Icon.UNLOCK,
                 locked ? zhEn("解锁布局", "Unlock layout") : zhEn("锁定布局 · 拖动分隔线调整，双击还原",
@@ -1516,7 +1526,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 });
         k.icon(close, RtsIcons.Icon.CLOSE, zhEn("关闭", "Close"), this::requestAnimatedClose);
         k.icon(settings, RtsIcons.Icon.SETTINGS, zhEn("设置", "Settings") + " · " + RtsUiApi.get().getModVersion(), this::openSettingsModal);
-        k.button(searchBtn, searchWidth > size ? zhEn("全局", "Global") : "", RtsIcons.Icon.SEARCH_GLOBAL,
+        k.button(searchBtn, searchBtn.w() > close.w() ? zhEn("全局", "Global") : "", RtsIcons.Icon.SEARCH_GLOBAL,
                 CommanderWidgets.Style.TEXT, zhEn("搜索页面、设备、物品、矿脉", "Search pages, devices, items and veins"),
                 () -> ui.setFocusedInputId(inGlobalSearch.id));
         if (active) k.hit(taskBtn, (w,h,over) -> {
@@ -1537,7 +1547,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }, mouse -> {
             if (mouse == 0) taskControls(k.window.x() + taskBtn.x(), k.window.y() + taskBtn.bottom());
         });
-        var left = header.left((active ? taskBtn : searchBtn).x() - header.x() - gap);
+        var left = bounds.tabs();
         if (search) {
             k.content(left.inset(0, 3), (x, y, w, height, mx, my) -> drawGlobalSearchBox(x, y, w, height));
             return;
@@ -1928,6 +1938,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private void saveOutputsOnStart(List<ProductionQueue.QueueEntry> entries) {
         if (RtsConfig.autoSaveManualTreePatternOnStart && !ProductionQueue.get().saveChosenOutputsOnStart(entries)) {
             showToast(zhEn("已开始合成，成品配方未保存", "Crafting started. Could not save the output recipe."));
+        }
+    }
+
+    void retryOrder(String entryId) {
+        int index = ProductionQueue.get().retryOrder(entryId);
+        if (index >= 0) {
+            var entry = ProductionQueue.get().getEntries().get(index);
+            var result = RtsUiApi.crafting().startQueueEntry(index);
+            showResult(result);
+            if (result != null && result.ok) saveOutputsOnStart(List.of(entry));
+            refreshView();
         }
     }
 
@@ -3222,7 +3243,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (keyCode == Keyboard.KEY_ESCAPE && queuePage() && board.back()) return;
             if (keyCode == Keyboard.KEY_ESCAPE && craftingDesk()) {
                 if (terminal.cancelReview()) return;
-                if (recipesVisible && (!RtsConfig.uiCombinedTerminal && board.back() || terminal.patterns().back())) return;
+                if (recipesVisible && terminal.patterns().back()) return;
                 if (isPatternEditor()) { openCraftingSubTab("patterns"); return; }
             }
             if (keyCode == Keyboard.KEY_ESCAPE && inTree()) {

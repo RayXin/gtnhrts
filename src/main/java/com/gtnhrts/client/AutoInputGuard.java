@@ -423,6 +423,10 @@ public final class AutoInputGuard {
     public static boolean manualProductionMovement(Minecraft mc) {
         if (mc.currentScreen != null || !mc.inGameHasFocus || mc.gameSettings == null || watchLocked
                 || !TaskManager.get().isProductionControlActive()) return false;
+        return movementKeysDown(mc);
+    }
+
+    public static boolean movementKeysDown(Minecraft mc) {
         net.minecraft.client.settings.GameSettings keys = mc.gameSettings;
         return physicalBindingDown(keys.keyBindForward) || physicalBindingDown(keys.keyBindBack)
                 || physicalBindingDown(keys.keyBindLeft) || physicalBindingDown(keys.keyBindRight)

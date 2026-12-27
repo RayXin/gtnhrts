@@ -13,6 +13,20 @@ import java.util.Set;
 public final class Goals {
     private Goals() {}
 
+    public static boolean targets(Goal goal, java.util.function.Predicate<BlockPos3> inside, int currentY) {
+        if (goal instanceof VisibleStand g) return inside.test(g.target);
+        if (goal instanceof GoalBlock g) return inside.test(new BlockPos3(g.x, g.y, g.z));
+        if (goal instanceof GoalNear g) return inside.test(new BlockPos3(g.x, g.y, g.z));
+        if (goal instanceof GoalGetToBlock g) return inside.test(new BlockPos3(g.x, g.y, g.z));
+        if (goal instanceof GoalAdjacentBlock g) return inside.test(new BlockPos3(g.x, g.y, g.z));
+        if (goal instanceof GoalPlaceBlock g) return inside.test(new BlockPos3(g.x, g.y, g.z));
+        if (goal instanceof GoalXZ g) return inside.test(new BlockPos3(g.x, currentY, g.z));
+        if (goal instanceof GoalComposite group) {
+            for (var part : group.goals) if (targets(part, inside, currentY)) return true;
+        }
+        return false;
+    }
+
     public static Goal block(BlockPos3 pos) {
         return new GoalBlock(pos);
     }

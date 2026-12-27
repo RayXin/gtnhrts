@@ -364,6 +364,22 @@ final class OrderBoard {
                 index + 1 >= visible.size() ? null : () -> select(visible.get(index + 1)));
     }
 
+    private void history(CommanderWidgets k, CommanderBounds area) {
+        var rows = ProductionQueue.get().recentOrders();
+        if (rows.isEmpty()) return;
+        k.icon(area, Icon.CLOCK, zhEn("合成记录", "Recent orders"), () -> {
+            var options = new ArrayList<LiquidWidgets.MenuOption>();
+            for (var row : rows) {
+                var existing = ProductionQueue.get().findByEntryId(row.entryId);
+                boolean busy = existing != null && tasks.isQuantityLocked(existing);
+                String label = row.target.displayName + " × " + row.getCount() + (row.target.isFluid() ? " L" : "");
+                options.add(new LiquidWidgets.MenuOption(label, busy ? zhEn("进行中", "Active") : zhEn("再做一次", "Retry"),
+                        Icon.PLAY, false, false, false, busy ? null : () -> host.retryOrder(row.entryId)));
+            }
+            k.ui.openContextMenu("craft_history", host.pointerX(), host.pointerY(), zhEn("合成记录", "Recent orders"), options);
+        });
+    }
+
     private void queueActions(CommanderWidgets k, CommanderBounds bar) {
         int unit = bar.w() < 340 ? 24 : 28;
         k.icon(bar.right(unit), Icon.MORE, zhEn("其他队列操作", "More queue actions"), () -> {
@@ -420,62 +436,31 @@ final class OrderBoard {
         host.refreshView();
     }
 
-    void build(CommanderWidgets k, CommanderBounds area, PatternEditor editor, TerminalDividers dividers) {
-        boolean standalone = editor == null;
-        if (standalone && orders.isEmpty()) {
+    void build(CommanderWidgets k, CommanderBounds area, TerminalDividers dividers) {
+        if (orders.isEmpty()) {
             empty(k, area);
             return;
         }
-        if (orders.isEmpty()) {
-            var bar = area.top(CraftingLayout.HEADER);
-            k.title(bar.left(124), zhEn("合成队列", "Queue"), Icon.LIST);
-            k.paint(bar.after(126), (w, h, over) -> text(
-                    zhEn("暂无任务 · 中键点击下方物品开始合成", "No orders yet · Middle-click an item below to craft"),
-                    0, 0, w, h, 12, k.colors.muted));
-            area = area.below(CraftingLayout.SEPARATION);
-        }
         var current = current();
-        if (!orders.isEmpty()) {
-            var items = visible();
-            int height = standalone && current == null ? area.h()
-                    : dividers.orders(k, area, Math.max(items.size(), 1));
-            queueActions(k, area.top(CraftingLayout.HEADER));
-            var cells = area.top(height - CommanderBounds.GAP).below(CraftingLayout.SEPARATION);
-            if (!items.isEmpty()) grid(k, cells, items, current);
-            else k.paint(cells, (w,h,over) -> center(zhEn("没有异常任务", "No issues"), 0,0,w,h,12,k.colors.muted));
-            if (standalone && current == null) return;
-            area = area.below(height);
-        }
+        var items = visible();
+        int height = current == null ? area.h() : dividers.orders(k, area, Math.max(items.size(), 1));
+        var header = area.top(CraftingLayout.HEADER);
+        queueActions(k, header.before(28));
+        history(k, header.right(26));
+        var cells = area.top(height - CommanderBounds.GAP).below(CraftingLayout.SEPARATION);
+        if (!items.isEmpty()) grid(k, cells, items, current);
+        else k.paint(cells, (w,h,over) -> center(zhEn("没有异常任务", "No issues"), 0,0,w,h,12,k.colors.muted));
+        if (current == null) return;
+        area = area.below(height);
         k.section(area);
-        if (current != null) {
-            stepOrder(k, area.top(26), visible(), current);
-            area = selectedBar(k, area.below(28), current);
-            if (preview != null && preview.plan != null && (preview.tree() || !preview.plan.stages.isEmpty())) {
-                int height = standalone ? area.h() : previewHeight(area, preview);
-                if (height >= 64) {
-                    preview(k, area.top(height), current, preview);
-                    area = area.below(height + CommanderBounds.TOOL_GAP);
-                }
-            }
-        }
-        if (!standalone) editor.build(k, area, current == null);
-    }
-
-    private int previewHeight(CommanderBounds area, Preview view) {
-        // Even a one-step order keeps the remaining recipes within reach.
-        int reserve = 2 * host.slotPitch() + CraftingLayout.SEPARATION + CommanderBounds.TOOL_GAP;
-        int limit = Math.max(0, area.h() - reserve);
-        if (limit < 100) limit = Math.max(0, area.h() - CraftingLayout.SEPARATION - CommanderBounds.TOOL_GAP);
-        if (!view.tree() || detail != Detail.TREE) {
-            int count = detail == Detail.MATERIALS ? materials.size() : view.plan.stages.size();
-            return Math.min(limit, 30 + Math.max(1, Math.min(6, count)) * UiDensity.current().line);
-        }
-        int branches = view.plan.rootTree.children.size();
-        if (view.plan.stages.size() > 2 || branches > 3) return Math.min(limit, 276);
-        return Math.min(limit, 30 + Math.max(88, 40 * branches) + Math.min(2, materials.size()) * UiDensity.current().line);
+        stepOrder(k, area.top(26), items, current);
+        area = selectedBar(k, area.below(28), current);
+        if (area.h() >= 64 && preview != null && preview.plan != null && (preview.tree() || !preview.plan.stages.isEmpty()))
+            preview(k, area, current, preview);
     }
 
     void empty(CommanderWidgets k, CommanderBounds space) {
+        history(k, space.top(28).right(28));
         var message = space.top(space.h() / 2).bottom(36);
         k.illustration(space.top(message.y() - space.y() - 6), com.gtnhrts.ui.glass.RtsPixelIcons.PixelIcon.EMPTY_QUEUE);
         k.paint(message, (w, h, over) -> center(zhEn("还没有合成任务", "No orders yet"), 0, 0, w, h, 14, k.colors.muted));

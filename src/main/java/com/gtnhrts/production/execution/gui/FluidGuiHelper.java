@@ -599,7 +599,7 @@ public final class FluidGuiHelper {
                         boolean split = run.parallel != null && run.parallel.hatches.size() > 1;
                         boolean shared = split && fitsHatchDemand(run, fluidName, needMb, room, fs.amount, totalPourableFluidMb);
                         boolean safe = tank.canDrainSlot() && (privateInput && run.canKeepInput(fluidName)
-                                || run.getInitialStandingInputFluidMb(fluidName) == 0
+                                || run.canReturnExcess(fluidName, needMb, privateInput)
                                 && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank));
                         if (!delivery.accepts(needMb, transfer, safe, !split || shared)) continue;
                     }
@@ -634,6 +634,26 @@ public final class FluidGuiHelper {
         return spare != null && ItemKeyAdapter.isEmptyFluidContainer(spare.source().getStack())
                 && (long) spare.unitMb() * spare.room() >= surplus
                 && (surplus % spare.unitMb() == 0 || ItemKeyAdapter.isPartialFluidContainer(spare.source().getStack()));
+    }
+
+    public static FluidStack recoverySupply(ContainerSlotAdapter slots, String name, int need,
+                                             ActiveMachineRun run, FluidSlotSyncHandler tank) {
+        if (!tank.canDrainSlot() || !tank.canFillSlot() || run.parallel != null
+                || !run.canReturnExcess(name, need, true)) return null;
+        var delivery = FluidDelivery.forInput(run.stage, name);
+        int room = tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount();
+        for (var slot : slots.playerSlots) {
+            ItemStack stack = slot.getStack();
+            if (stack == null || !ItemKeyAdapter.canSupplyMachineFluid(stack)) continue;
+            var held = ItemKeyAdapter.getContainedFluid(stack);
+            if (held == null || held.getFluid() == null || !name.equalsIgnoreCase(held.getFluid().getName())) continue;
+            int transfer = Math.min(held.amount, room);
+            if (transfer <= need || !delivery.withinBatch(need, transfer)) continue;
+            var rest = held.copy();
+            rest.amount = transfer - need;
+            return rest;
+        }
+        return null;
     }
 
     public static String excessMessage(ItemKey key, int need, com.gtnhrts.production.recipe.ProductionPlan.PlannedStage stage,

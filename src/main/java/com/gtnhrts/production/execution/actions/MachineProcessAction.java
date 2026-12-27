@@ -1585,8 +1585,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 }
                             }
                             if (missingFluidSyncTicks++ < FLUID_SYNC_TICKS) return Status.RUNNING;
-                        fluidSupplyDetail = com.gtnhrts.FailureLog.describe(() -> supplyDetail(slots, fluidKey.getFluidName()));
+                            fluidSupplyDetail = com.gtnhrts.FailureLog.describe(() -> supplyDetail(slots, fluidKey.getFluidName()));
                             if (FluidGuiHelper.onlyOversized(slots, fluidKey.getFluidName(), needMb, tank)) {
+                                if (station.type == StationType.GT_SINGLEBLOCK && !run.drainSupply.stalled()) {
+                                    var rest = FluidGuiHelper.recoverySupply(slots, fluidKey.getFluidName(), needMb, run, tank);
+                                    if (rest != null) return requestDrainSupplies(rest, false, 0);
+                                }
                                 failureReason = FluidGuiHelper.excessMessage(fluidKey, needMb, stage, station.pos);
                                 phase = Phase.CLOSING;
                                 return Status.RUNNING;
@@ -2821,7 +2825,19 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 if (localRefresh != null) return true;
             }
         }
-        if (solid.wait <= (solid.kind == Kind.OUTPUT ? FLUID_SYNC_TICKS : RECEIPT_TIMEOUT)) return true;
+        if (solid.wait <= RECEIPT_TIMEOUT) return true;
+        // 多炉连续收货时，S32 和空输出格有时先于背包同步。只重新读一次原机器，保留同一笔收货凭证。
+        if (solid.kind == Kind.OUTPUT && !slot.getHasStack() && solid.witnessedTransfer(solid.machineBefore)
+                && mc.thePlayer.inventory.getItemStack() == null && !ClickReceipts.live().unsettled()
+                && sameMachine(mc) && windowRecovery.tryReopen()) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            if (HeadlessContainerHelper.getOpenServerContainer(mc) == open) throw unresolved("无法刷新收货窗口");
+            refreshingRemote = true;
+            resumePhase = phase;
+            walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+            phase = Phase.WALK_AND_OPEN;
+            return true;
+        }
         // 只有原版整笔接受、派发当刻与同步后两端均未移动的 Shift 才允许走原精确回退。
         if (solid.kind == Kind.OUTPUT && outputShiftAttempts <= 2 && solid.confirmedNoOp(mc, slot)) {
             solid = null;
@@ -2859,9 +2875,12 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                                 (int) Math.min(Integer.MAX_VALUE, (long) amount * held.amount));
                     }
                 }
-                if (move.kind == Kind.OVEN_FILLED || !stage.recipe.primaryOutput.isFluid()) {
-                    recordCollection(computeTargetUnitsContainedInInputStack(
-                            move.sample, stage.recipe.primaryOutput, amount));
+                int units = move.kind == Kind.OVEN_FILLED || !stage.recipe.primaryOutput.isFluid()
+                        ? computeTargetUnitsContainedInInputStack(move.sample, stage.recipe.primaryOutput, amount) : 0;
+                if (units > 0) {
+                    recordCollection(units);
+                } else if (move.kind == Kind.OUTPUT) {
+                    run.creditByproduct(ItemKeyAdapter.fromStack(move.sample), amount);
                 }
             }
             default -> { }

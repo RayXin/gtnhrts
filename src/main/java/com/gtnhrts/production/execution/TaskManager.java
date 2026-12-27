@@ -1476,6 +1476,7 @@ public final class TaskManager {
             resetOrderRetries();
             return beginRecovery(mc, saved);
         }
+        ProductionQueue.get().recordStart(entry);
         pendingPlan = new PendingQueuePlan(mc, entry, null, null, 0, allowAutoIndexFallback);
         ClientWarmupManager.get().requestStationScan(mc);
         setNotice(RtsI18n.zhEn("正在扫描工作站并规划合成 ", "Scanning stations and planning ") + pendingPlan.entry.target.displayName);
@@ -2173,6 +2174,11 @@ public final class TaskManager {
         StationRegistry.get().ensureDiskCacheLoaded(mc);
         StationRegistry.get().flushStorageCacheIfNeeded(false);
         GoalRunner.tick(mc);
+        if (RtsConfig.autoSleep && !GoalRunner.active() && !terminalBusy() && pendingResumeSnapshot == null
+                && !MiningManager.get().getMiner().isActive() && !hasWorkspaceOperations()) {
+            var sleep = com.gtnhrts.features.survival.AutoSleep.nearby(mc);
+            if (sleep != null) startOperation(sleep.getStatusText(), sleep);
+        }
         if (!hasWorkspaceOperations() && com.gtnhrts.production.lines.ProductionLineStore.get().pendingCount() > 0) {
             applyLineEdits();
         }

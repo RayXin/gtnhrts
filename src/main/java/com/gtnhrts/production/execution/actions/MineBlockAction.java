@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.production.execution.AreaHarvest;
+import com.gtnhrts.features.mining.automation.MineProtection;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.building.projection.DemolitionManager;
@@ -92,6 +94,23 @@ public final class MineBlockAction implements IExecutionStep {
         this.enforceExactToolAndNoAoE = enforceExactToolAndNoAoE;
     }
 
+    private AreaHarvest.Scope scope;
+    private AreaHarvest.Strike strike;
+
+    public MineBlockAction inArea(AreaHarvest.Scope area) {
+        scope = area;
+        return this;
+    }
+
+    public java.util.List<BlockPos3> clearedArea(net.minecraft.world.World world) {
+        if (strike == null) return java.util.List.of();
+        return strike.blocks().stream().filter(p -> world.isAirBlock(p.x, p.y, p.z)).toList();
+    }
+
+    public java.util.List<BlockPos3> targets() {
+        return strike == null ? java.util.List.of(pos) : strike.targets();
+    }
+
     private boolean requireMatchedTool;
     private Predicate<ItemStack> selectedKind;
     private String toolLabel;
@@ -119,9 +138,13 @@ public final class MineBlockAction implements IExecutionStep {
                 && manager.getTarget(original.dimensionId, pos) == original)) && original.validIn(mc.theWorld);
     }
 
-    private boolean handStillSafe(Minecraft mc) {
+    private boolean handStillSafe(Minecraft mc, InputOverrideHandler.AimHit aim) {
+        if (scope != null && (MineProtection.supportsLoad(mc.theWorld, pos)
+                || MineProtection.liquidRisk(mc.theWorld, pos))) return false;
         var held = mc.thePlayer.getCurrentEquippedItem();
-        if ((enforceExactToolAndNoAoE || (original != null && RtsConfig.avoidAoEToolsForDemolition))
+        if (strike != null) {
+            if (!strike.equals(AreaHarvest.check(mc, pos, aim, held, scope))) return false;
+        } else if ((enforceExactToolAndNoAoE || (original != null && RtsConfig.avoidAoEToolsForDemolition))
                 && GtnhToolMatcher.isAreaOfEffectTool(held)) return false;
         if (selectedTool == null) return held == null;
         return held != null && held.getItem() == selectedTool.getItem()
@@ -315,7 +338,7 @@ public final class MineBlockAction implements IExecutionStep {
                                         aim.rotation.yaw, aim.rotation.pitch, mc.thePlayer.onGround));
                             }
                             if (!targetStillValid(mc)) return unsafe(mc);
-                            if (!handStillSafe(mc)) return changedHand(mc);
+                            if (!handStillSafe(mc, aim)) return changedHand(mc);
                             ((MixinPlayerControllerMP) mc.playerController).gtnhrts$syncCurrentPlayItem();
                             mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
                             mc.thePlayer.swingItem();
@@ -334,7 +357,7 @@ public final class MineBlockAction implements IExecutionStep {
                     if (!walkToCollectDrops) {
                         return Status.DONE;
                     }
-                    pickup = new CollectDropsAction(pos, 2);
+                    pickup = new CollectDropsAction(pos, strike == null ? 2 : 4);
                     phase = Phase.COLLECT_WAIT;
                 }
                 return Status.RUNNING;
@@ -403,7 +426,7 @@ public final class MineBlockAction implements IExecutionStep {
         }
 
         if (!targetStillValid(mc)) return unsafe(mc);
-        if (!handStillSafe(mc)) return changedHand(mc);
+        if (!handStillSafe(mc, aim)) return changedHand(mc);
         // 实时超速 / 秒破风险分级处理：
         // 1) 真正的 1-tick 瞬间秒破（liveRel >= 1.0F，例如金刚杵、效率 V + 急迫 II 挖软方块）：
         //    严禁按下 CLICK_LEFT！仅发送唯一一个锁定目标坐标的 clickBlock(pos) 并转入 WAIT_INSTANT_SETTLE，
@@ -444,7 +467,7 @@ public final class MineBlockAction implements IExecutionStep {
                 mc.renderViewEntity != player,
                 mc.inGameHasFocus,
                 in.keepsPlayerView());
-        if (directControllerMode || original != null) {
+        if (directControllerMode || original != null || strike != null) {
             in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
             // 置位持续挖掘守卫标志以阻止失焦/GUI 状态下原版 resetBlockRemoving() 每 tick 清零破损进度，并在挖掘状态丢失时重发 clickBlock
             NavigationInputBridge.setBreakingBlock(
@@ -493,7 +516,7 @@ public final class MineBlockAction implements IExecutionStep {
         if (!walkToCollectDrops) {
             return Status.DONE;
         }
-        pickup = new CollectDropsAction(pos, 2);
+        pickup = new CollectDropsAction(pos, strike == null ? 2 : 4);
         phase = Phase.COLLECT_WAIT;
         return Status.RUNNING;
     }
@@ -512,10 +535,23 @@ public final class MineBlockAction implements IExecutionStep {
 
     private Status prepareToolAndStartMining(Minecraft mc) {
         EntityPlayerSP player = mc.thePlayer;
+        strike = null;
+        if (scope != null) {
+            var aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
+            var bag = player.inventory.mainInventory;
+            for (int i = 0; i < com.gtnhrts.production.execution.ProductionInventory.limit(bag); i++) {
+                if (AreaHarvest.kind(bag[i]) != scope.tool() || selectedKind != null && !selectedKind.test(bag[i])) continue;
+                strike = AreaHarvest.check(mc, pos, aim, bag[i], scope);
+                if (strike != null) {
+                    GtnhRtsMod.LOG.debug("[MineBlock] {} @{} face={} checked={}", scope.tool(), pos, strike.side(), strike.blocks());
+                    return equip(mc, i);
+                }
+            }
+        }
         if (selectedKind != null) {
             for (int i = 0; i < com.gtnhrts.production.execution.ProductionInventory.limit(player.inventory.mainInventory); i++) {
                 var tool = player.inventory.mainInventory[i];
-                if (tool != null && selectedKind.test(tool) && !ToolSet1710.isBrokenOrNearBreaking(tool)) return equip(mc, i);
+                if (tool != null && !GtnhToolMatcher.isAreaOfEffectTool(tool) && selectedKind.test(tool) && !ToolSet1710.isBrokenOrNearBreaking(tool)) return equip(mc, i);
             }
             failureReason = RtsI18n.zhEn("缺少可用工具 ", "Missing usable tool ") + toolLabel;
             return Status.FAILED;

@@ -1,6 +1,7 @@
 package com.gtnhrts.features.mining.automation;
 
-import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.production.execution.AreaHarvest;
+import gregtech.common.ores.OreManager;
 import com.gtnhrts.features.survival.FieldAction;
 import com.gtnhrts.features.survival.WorkSupplies;
 import com.gtnhrts.navigation.NavigationEngine;
@@ -11,7 +12,6 @@ import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.block.Block;
-import net.minecraft.block.BlockFalling;
 import net.minecraft.block.BlockOre;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
@@ -33,6 +33,11 @@ public final class ObservedVeinAction implements FieldAction {
     private final Set<BlockPos3> sealed = new java.util.HashSet<>();
     private BlockPos3 target;
     private MineBlockAction breaking;
+    private java.util.List<BlockPos3> cleared = java.util.List.of();
+
+    public java.util.List<BlockPos3> clearedArea(World world) {
+        return breaking == null ? cleared : breaking.clearedArea(world);
+    }
     private boolean headroom;
     private CollectDropsAction pickup;
     private BlockPos3 dropSource;
@@ -55,8 +60,11 @@ public final class ObservedVeinAction implements FieldAction {
     private static boolean ore(World world, BlockPos3 pos) {
         if (!world.blockExists(pos.x, pos.y, pos.z)) return false;
         var block = world.getBlock(pos.x, pos.y, pos.z);
-        return block instanceof BlockOre || block == Blocks.redstone_ore || block == Blocks.lit_redstone_ore
-                || block == Blocks.quartz_ore || GtnhOreSimulator.isActualGtOre(world, pos.x, pos.y, pos.z);
+        if (block instanceof BlockOre || block == Blocks.redstone_ore || block == Blocks.lit_redstone_ore
+                || block == Blocks.quartz_ore) return true;
+        try (var info = OreManager.getOreInfo(world, pos.x, pos.y, pos.z)) {
+            return info != null && info.material != null && info.isNatural;
+        }
     }
 
     private static boolean exposed(World world, BlockPos3 pos) {
@@ -109,12 +117,16 @@ public final class ObservedVeinAction implements FieldAction {
         return feet.down().equals(pos) || MineProtection.liquidRisk(world, pos)
                 || !StorageAccessConfig.get().allowsFieldChange(pos)
                 || pos.y < feet.y - 1 || pos.y < feet.y && !world.getBlock(pos.x, pos.y - 1, pos.z).isNormalCube()
-                || world.getBlock(pos.x, pos.y + 1, pos.z) instanceof BlockFalling;
+                || MineProtection.supportsLoad(world, pos);
     }
 
     private boolean rock(World w, BlockPos3 p) {
+        return !sealed.contains(p) && hostRock(w, p);
+    }
+
+    static boolean hostRock(World w, BlockPos3 p) {
         var b = w.getBlock(p.x, p.y, p.z);
-        if (sealed.contains(p) || w.getTileEntity(p.x, p.y, p.z) != null) return false;
+        if (w.getTileEntity(p.x, p.y, p.z) != null) return false;
         if (b == Blocks.stone || b == Blocks.netherrack || b == Blocks.end_stone) return true;
         String id = Block.blockRegistry.getNameForObject(b);
         return w.getBlockMetadata(p.x, p.y, p.z) == 0
@@ -273,16 +285,28 @@ public final class ObservedVeinAction implements FieldAction {
         target = step.pos();
         headroom = step.headroom();
         breaking = new MineBlockAction(target, false, true).preserveTerrain().requireMatchedTool();
+        if (!headroom) {
+            var mc = Minecraft.getMinecraft();
+            World world = mc.theWorld;
+            breaking.inArea(new AreaHarvest.Scope(AreaHarvest.Tool.HAMMER, p ->
+                    start.distSq(p) <= 64 * 64 && !sealed.contains(p)
+                            && !unsafe(world, InputOverrideHandler.getPlayerFeet(mc.thePlayer), p)
+                            && (ore(world, p) || rock(world, p)), p -> ore(world, p), limit - mined));
+        }
         ticks = 0;
     }
 
     private void complete(World world) {
+        cleared = breaking.clearedArea(world);
         if (!headroom) {
             dropSource = target;
             clearances = 0;
-            pending.remove(target);
-            expand(world, target);
-            mined++;
+            for (BlockPos3 p : breaking.targets()) {
+                if (!world.isAirBlock(p.x, p.y, p.z)) continue;
+                pending.remove(p);
+                expand(world, p);
+                mined++;
+            }
         }
         waitingDrop = null;
         if (dropSource != null) pickup = CollectDropsAction.atMine(dropSource, finalSweep ? 5 : 2);

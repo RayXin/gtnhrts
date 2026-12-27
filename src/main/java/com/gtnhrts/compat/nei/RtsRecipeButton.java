@@ -5,6 +5,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.GtOutputStacks;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionQueue;
@@ -557,7 +558,15 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             java.util.Set<Integer> yields = new java.util.HashSet<>();
             if (gt != null) {
                 if (gt.mOutputs != null) {
-                    for (ItemStack stack : gt.mOutputs) addMatchingYield(yields, stack, primaryTarget);
+                    for (int i = 0; i < gt.mOutputs.length; i++) {
+                        ItemStack stack = gt.mOutputs[i];
+                        if (primaryTarget.isFluid() || primaryTarget.isSmelteryFluid()) {
+                            addMatchingYield(yields, stack, primaryTarget);
+                        } else if (stack != null && ItemKeyAdapter.stackMatchesRecipeOutput(stack, primaryTarget)) {
+                            int count = GtOutputStacks.yieldAt(gt.mOutputs, gt.mOutputChances, i);
+                            if (count > 0) yields.add(count);
+                        }
+                    }
                 }
                 if (gt.mFluidOutputs != null) {
                     for (FluidStack fluid : gt.mFluidOutputs) {

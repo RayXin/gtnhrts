@@ -30,6 +30,32 @@ class WorkAreaPermissionsTest {
     private final StationRegistry registry = StationRegistry.get();
     private final StorageAccessConfig access = StorageAccessConfig.get();
 
+    @Test void preferredChestsAndWalkingAreasSurviveReloadWithoutOverridingAccess(@TempDir Path folder) {
+        var file = folder.resolve("area.properties").toFile();
+        var config = StorageAccessConfig.createIsolatedForTest(file);
+        config.addWorkArea("shop", AreaScope.BOTH, a, b);
+        assertTrue(config.toggleNoFlight(config.getWorkAreas().get(0)));
+        config.setPreferred(a, true);
+        config.setTransferMode(a, TransferMode.FETCH_ONLY);
+        var saved = StorageAccessConfig.createIsolatedForTest(file);
+        assertTrue(saved.preferred(a));
+        assertFalse(saved.canPutDirectly(a));
+        assertTrue(saved.noFlightAt(b));
+        assertFalse(saved.noFlightAt(c));
+        saved.updateWorkArea(saved.getWorkAreas().get(0), AreaScope.BOTH, false);
+        assertFalse(saved.noFlightAt(b));
+    }
+
+    @Test void prefersAnEligibleStorageForFetchingAndDepositEvenWhenAnotherIsCloser() {
+        access.setPreferred(c, true);
+        var near = new StationRegistry.StorageSelector.FetchCandidate(a, 1, 0, true, 2);
+        var high = new StationRegistry.StorageSelector.FetchCandidate(c, 1, 0, true, 2);
+        assertEquals(c, StationRegistry.StorageSelector.selectBestFetch(List.of(near, high), a));
+        assertEquals(c, StationRegistry.StorageSelector.selectBestDeposit(List.of(
+                new StationRegistry.StorageSelector.DepositCandidate(a, 10),
+                new StationRegistry.StorageSelector.DepositCandidate(c, 10)), a, 1));
+    }
+
     @BeforeEach
     @AfterEach
     void reset() {

@@ -66,8 +66,13 @@ public final class FieldCare {
             nextInspection = 3;
             var next = NavigationEngine.get().getNextWaypoint();
             if (next == null) next = focus;
+            // 刚打出的 3×3 工作面仍要进入拾取掉落物，不能把自己挖开的通道当成天然洞口封住。
+            if (work instanceof ObservedVeinAction vein) trail.addAll(vein.clearedArea(mc.theWorld));
+            else if (work == null) trail.addAll(miner.clearedArea(mc.theWorld));
+            while (trail.size() > 128) trail.remove(trail.iterator().next());
             var protection = MineProtection.inspect(mc, next, focus, trail);
             if (protection != null && work instanceof ObservedVeinAction vein) vein.preserve(protection);
+            if (protection != null && work == null) miner.preserve(protection);
             active = protection;
             if (protection != null && protection.blocksNeeded() > WorkSupplies.blocks(p.inventory.mainInventory))
                 active = SupplyTrip.restockBlocks(mc, required, protection.blocksNeeded());

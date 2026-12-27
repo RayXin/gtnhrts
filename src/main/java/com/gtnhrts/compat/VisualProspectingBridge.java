@@ -1,13 +1,15 @@
 package com.gtnhrts.compat;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.util.List;
 import java.lang.reflect.Method;
 
 import com.gtnhrts.GtnhRtsMod;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.World;
 
-/** 只读已探明的矿点。未安装 VisualProspecting 时仍可使用种子和本地地形。 */
+/** 在当前客户端世界读取、登记已探明的矿点。未安装 VisualProspecting 时仍可使用种子和本地地形。 */
 public final class VisualProspectingBridge {
     private VisualProspectingBridge() {}
 
@@ -32,6 +34,43 @@ public final class VisualProspectingBridge {
             return name == null || name.isEmpty() ? null : new Observation(name, (boolean) API.depleted.invoke(entry));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             // 切换世界时客户端缓存可能还未初始化，下一次刷新会重新查询。
+            return null;
+        }
+    }
+
+    private static final Writer WRITER = writer();
+
+    /** 只接受中心区块。空指针、未加载和已有的 NO_VEIN 都不能当作未探明。 */
+    public static void discover(World world, int cx, int cz, String internalName) {
+        if (WRITER == null || world == null || !world.isRemote || world.provider == null) return;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld != world || !mc.func_152345_ab()) return;
+        int dim = world.provider.dimensionId;
+        try {
+            if (API.lookup.invoke(null, dim, cx * 16 + 8, cz * 16 + 8) != API.empty) return;
+            Object type = WRITER.byName.invoke(null, internalName);
+            if (type == null || type == API.noVein || !internalName.equals(API.name.get(type))) return;
+            var entry = WRITER.position.newInstance(dim, cx, cz, type, false, WRITER.source);
+            if (API.x.getInt(entry) != cx || API.z.getInt(entry) != cz) return;
+            WRITER.put.invoke(null, List.of(entry), List.of());
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            GtnhRtsMod.LOG.debug("VisualProspecting discovery failed for {} @ {},{}", internalName, cx, cz, e);
+        }
+    }
+
+    private record Writer(Method byName, Constructor<?> position, Object source, Method put) {}
+
+    private static Writer writer() {
+        if (API == null) return null;
+        try {
+            Class<?> source = Class.forName("com.sinthoras.visualprospecting.database.VeinSource");
+            Class<?> types = Class.forName("com.sinthoras.visualprospecting.database.veintypes.VeinTypeCaching");
+            return new Writer(types.getMethod("getVeinType", String.class),
+                    API.lookup.getReturnType().getConstructor(int.class, int.class, int.class,
+                            API.type.getType(), boolean.class, source), source.getField("API").get(null),
+                    API.lookup.getDeclaringClass().getMethod("putProspectionResults", List.class, List.class));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            GtnhRtsMod.LOG.debug("VisualProspecting discovery API unavailable", e);
             return null;
         }
     }

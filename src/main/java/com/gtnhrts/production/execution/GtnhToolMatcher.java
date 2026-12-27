@@ -477,7 +477,9 @@ public final class GtnhToolMatcher {
                 out.add("axe");
             }
         } else if (reg.startsWith("tconstruct:")) {
-            if (reg.contains("pickaxe")) out.add("pickaxe");
+            if (reg.contains("pickaxe") || AreaHarvest.kind(st) == AreaHarvest.Tool.HAMMER) out.add("pickaxe");
+            if (AreaHarvest.kind(st) == AreaHarvest.Tool.EXCAVATOR) out.add("shovel");
+            if (AreaHarvest.kind(st) == AreaHarvest.Tool.LUMBER_AXE) out.add("axe");
             if (reg.contains("shovel") || reg.contains("mattock")) out.add("shovel");
             if (reg.contains("hatchet") || reg.contains("mattock")) out.add("axe");
         }
@@ -487,6 +489,7 @@ public final class GtnhToolMatcher {
     /** 检测多方块 AoE 工具（匠魂大锤/开掘铲/伐木斧/镰刀、GT 3x3 电钻模式、龙研 AoE、泰拉之刃/粉碎者）。 */
     public static boolean isAreaOfEffectTool(ItemStack st) {
         if (st == null || st.getItem() == null) return false;
+        if (AreaHarvest.kind(st) != null) return true;
         ensureWailaInit();
         String reg = String.valueOf(GameData.getItemRegistry().getNameForObject(st.getItem()));
         String cls = st.getItem().getClass().getName();

@@ -129,7 +129,7 @@ public final class StageMetrics {
     /** 初选、并行拆分和执行改派共用物理槽位约束。满单元直灌只有液体输出，副产物另计。 */
     public record MachineSlots(int fluidIn, int fluidOut, int itemIn, int itemOut, boolean fluidPrimary) {
         public boolean fits(WorldStation station, RecipeStep step) {
-            if (!fitsPhysical(station, step)) return false;
+            if (!fitsPhysical(station, step) || step.physical().yieldAt(station) != step.primaryOutputCount) return false;
             var filters = station.setup.filters();
             if (step.physical() == step && station.setup.supplies().isEmpty() && !filters.restrictsInputs()) return true;
             var variant = step.physical().atStation(station);
@@ -150,7 +150,8 @@ public final class StageMetrics {
                     && !InGameRecipeSource.WaterContainer.canFillAtTank(step, station)) return null;
             if (!fitsPhysical(station, step)) return null;
             var local = step.physical().atStation(station);
-            if (local == null || step.physical() != step && !local.supplied().equals(step.supplied())) return null;
+            if (local == null || step.physical() != step && (local.primaryOutputCount != step.primaryOutputCount
+                    || !local.supplied().equals(step.supplied()))) return null;
             return local;
         }
 
