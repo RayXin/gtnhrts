@@ -37,6 +37,45 @@ class WaterBucketOrderTest {
     }
 
     @Test
+    void reusesAvailableBucketRatherThanCraftingAnotherMaterial() {
+        var ironBucket = ItemKey.of("minecraft:bucket");
+        var waterBucket = ItemKey.of("minecraft:water_bucket");
+        var iron = ItemKey.of("minecraft:iron_ingot");
+        var recipes = new java.util.ArrayList<RecipeStep>();
+        recipes.add(fill);
+        recipes.add(new RecipeStep("water:bucket", RecipeStep.Kind.WATER_FILL, "gtnhrts:water_source", 0, -1, 1,
+                List.of(IngredientSpec.consumed(ironBucket, 1)), List.of(), false, waterBucket, 1, List.of()));
+        recipes.add(new RecipeStep("craft:bucket", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                List.of(IngredientSpec.consumed(iron, 3)), List.of(), false, ironBucket, 1, List.of()));
+        for (var bucket : List.of(waterBucket, full)) {
+            recipes.add(new RecipeStep("craft:" + bucket.registryId, RecipeStep.Kind.CRAFTING_3X3,
+                    "vanilla:crafting_table", 0, -1, 1, List.of(IngredientSpec.consumed(pulp, 8),
+                    IngredientSpec.consumed(bucket, 1)), List.of(), false, paper, 2,
+                    List.of(new RecipeStep.ItemAmount(bucket == full ? empty : ironBucket, 1))));
+        }
+        var stations = List.of(WorldStation.craftingStation(new BlockPos3(0, 64, 0), "工作台"),
+                WorldStation.waterSource(new BlockPos3(2, 64, 0)));
+        var source = new IRecipeSource() {
+            public List<RecipeStep> findRecipesProducing(ItemKey key) {
+                return recipes.stream().filter(r -> r.primaryOutput.equals(key)).toList();
+            }
+
+            public ReachabilityMap computeReachability(Map<ItemKey, Integer> stock, List<WorldStation> stations) {
+                // 黏土桶从零烧制的路径更长，现有一个空桶可直接打水。
+                var current = Map.of(pulp.canonicalKey(), 0, iron.canonicalKey(), 0, empty.canonicalKey(), 0,
+                        ironBucket.canonicalKey(), 1, waterBucket.canonicalKey(), 2, full.canonicalKey(), 1,
+                        paper.canonicalKey(), 2);
+                var intrinsic = Map.of(paper.canonicalKey(), 2, waterBucket.canonicalKey(), 2, full.canonicalKey(), 4);
+                return new ReachabilityMap(current, Map.of(), intrinsic, Map.of());
+            }
+        };
+        var plan = ProductionPlanner.plan(paper, 16, Map.of(pulp, 64, iron, 38, empty, 1), stations, source);
+        assertTrue(plan.success, plan.summary);
+        assertEquals(1, plan.baseResourcesUsed.get(empty), plan.baseResourcesUsed.toString());
+        assertFalse(plan.baseResourcesUsed.containsKey(iron));
+    }
+
+    @Test
     void furnaceOnlyNeedsToMakeTheFirstBucket() {
         ProductionPlan plan = plan(Map.of(pulp, 128, unfired, 1), true);
         assertTrue(plan.success, plan.summary);

@@ -11,6 +11,7 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TankContainerFill;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -110,6 +111,7 @@ public final class WaterFillAction implements IExecutionStep {
     private int initialOutputCount = -1;
     private int attempts;
     private GtReservoirFillAction reservoirFill;
+    private final GuiClickDriver split = new GuiClickDriver();
     private boolean needsStorageSpace;
     private int vantageRewalks;
     private BlockPos3 activeLiquidPos;
@@ -242,6 +244,10 @@ public final class WaterFillAction implements IExecutionStep {
             return Status.FAILED;
         }
         if (reservoirFill != null) return tickReservoir(mc);
+        if (!split.isIdle()) {
+            split.tick(mc);
+            return Status.RUNNING;
+        }
         int currentCount = countInInv(mc, outputKey);
         int produced = currentCount - initialOutputCount;
         if (produced >= expectedOutputCount) {
@@ -433,6 +439,20 @@ public final class WaterFillAction implements IExecutionStep {
             return Status.RUNNING;
         }
         if (held.stackSize > 1 && !hasRoomForFilledResult(mc, held)) return requestStorageSpace();
+        // Ender IO 可一次装满手里的一叠桶。混凝土等后续配方还要用空桶，不能一起装水。
+        if (isEnderReservoir(targetBlock) && held.stackSize > remainingBuckets(mc)) {
+            var player = mc.thePlayer;
+            if (!HeadlessContainerHelper.canUsePlayerInventory(mc)) return Status.RUNNING;
+            var window = player.inventoryContainer;
+            int end = GtnhToolMatchLogic.sanitizeMainInventoryScanLength(player.inventory.mainInventory.length);
+            for (int i = 9; i < end; i++) {
+                if (player.inventory.mainInventory[i] != null) continue;
+                split.enqueueMoveExact(window, window.getSlotFromInventory(player.inventory, slot),
+                        window.getSlotFromInventory(player.inventory, i), held.stackSize - remainingBuckets(mc));
+                return Status.RUNNING;
+            }
+            return requestStorageSpace();
+        }
 
         if (targetIsLiquid) {
             if (targetBlock != Blocks.water || mc.theWorld.getBlockMetadata(pos.x, pos.y, pos.z) != 0) {
@@ -522,11 +542,7 @@ public final class WaterFillAction implements IExecutionStep {
                         pos, side, held.stackSize, held.getDisplayName());
             }
             if (isEnderReservoir(targetBlock) && mc.getNetHandler() != null) {
-                // EnderCore 会在本地激活方块时也改动空桶和满桶。这里让服务端处理同一次正常右击，
-                // 下一次打水以同步回来的背包为准，避免把客户端预测当成已装满。
-                mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C08PacketPlayerBlockPlacement(
-                        pos.x, pos.y, pos.z, side, held, (float) (hitVec.xCoord - pos.x),
-                        (float) (hitVec.yCoord - pos.y), (float) (hitVec.zCoord - pos.z)));
+                useReservoir(mc, pos, side, held, hitVec);
             } else {
                 mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
                         pos.x, pos.y, pos.z, side, hitVec);
@@ -720,6 +736,13 @@ public final class WaterFillAction implements IExecutionStep {
         return dz >= 0 ? 3 : 2; // 南 (SOUTH) : 北 (NORTH)
     }
 
+    // EnderCore 在本地激活方块时也会改动桶。只发送一次正常右击，以服务器同步的水量和背包为准。
+    static void useReservoir(Minecraft mc, BlockPos3 pos, int side, ItemStack held, Vec3 hitVec) {
+        mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C08PacketPlayerBlockPlacement(
+                pos.x, pos.y, pos.z, side, held, (float) (hitVec.xCoord - pos.x),
+                (float) (hitVec.yCoord - pos.y), (float) (hitVec.zCoord - pos.z)));
+    }
+
     private Status tickReservoir(Minecraft mc) {
         Status result = reservoirFill.tick(mc);
         if (result == Status.RUNNING) return result;
@@ -810,6 +833,7 @@ public final class WaterFillAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        split.clear();
         if (reservoirFill != null) reservoirFill.cancel(mc);
         NavigationEngine.get().cancel();
     }

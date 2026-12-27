@@ -69,7 +69,11 @@ public final class WorldStation {
                 && recipe.requiredHeat > 0) {
             heatOverclocks = Math.max(0, station.heatCapacity - recipe.requiredHeat) / 1800;
         }
-        return estimateDurationTicksOn(station, recipe.durationTicks, recipe.minTier, batches, heatOverclocks);
+        // GT5U 的 FurnaceBackend 把原版烧炼配方转换成 128 tick、4 EU/t 的电炉配方。
+        int duration = recipe.kind == RecipeStep.Kind.SMELTING && station != null
+                && (station.isElectricFurnace() || station.isBronzeSteam() || station.isHighPressureSteam())
+                ? 128 : recipe.durationTicks;
+        return estimateDurationTicksOn(station, duration, recipe.minTier, batches, heatOverclocks);
     }
 
     private static int estimateDurationTicksOn(WorldStation station, int recipeDurationTicks, int recipeMinTier,
@@ -487,6 +491,11 @@ public final class WorldStation {
 
     public boolean isBronzeSteam() {
         return extraMachineIds.contains("gt:steam_bronze");
+    }
+
+    public boolean isElectricFurnace() {
+        return type == StationType.GT_SINGLEBLOCK && "gt.recipe.furnace".equals(machineId)
+                && !isBronzeSteam() && !isHighPressureSteam();
     }
 
     public boolean isHighPressureSteam() {

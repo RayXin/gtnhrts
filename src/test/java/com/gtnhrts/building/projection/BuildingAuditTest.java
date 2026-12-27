@@ -50,6 +50,19 @@ class BuildingAuditTest {
         checkRotations(bp);
     }
 
+    @Test void primitiveFurnacesNeedOnlyBricksAndAController() {
+        for (boolean blast : List.of(false, true)) {
+            var bp = MultiblockStructureExtractor.BuiltInTemplates.brickFurnace(MACHINE, CASING, blast);
+            assertEquals(blast ? 33 : 26, bp.blocks.size());
+            assertEquals(1, bp.blocks.stream().filter(b -> b.isController).count());
+            assertTrue(bp.blocks.stream().noneMatch(b -> b.isOptionalHatch));
+            assertTrue(bp.blocks.stream().noneMatch(b -> b.dx == 0 && b.dy == 0 && b.dz == 1));
+            assertEquals(!blast, bp.blocks.stream().anyMatch(b -> b.dx == 0 && b.dy == 1 && b.dz == 1));
+            assertEquals(1, bp.recommendedLiftY());
+            checkRotations(bp);
+        }
+    }
+
     @Test void freezerIsHollowAndAnchoredAtFrontMiddle() {
         var bp = MultiblockStructureExtractor.BuiltInTemplates.gtShell(MACHINE, CASING, null, null);
         assertEquals(26, bp.blocks.size());

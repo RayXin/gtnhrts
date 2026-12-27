@@ -176,6 +176,35 @@ public final class TinkersUpgrade {
         return new Preview(working, List.copyOf(steps), "");
     }
 
+    /** 调用当前整合包的工作站配方，拒绝换件、加修饰和没有恢复耐久的输出。 */
+    public static ToolReplacement repair(ItemStack tool, int slot, ItemStack material) {
+        int[] parts = readMaterials(tool);
+        if (parts == null || material == null || material.stackSize <= 0 || material.hasTagCompound()) return null;
+        NBTTagCompound data = tool.getTagCompound().getCompoundTag("InfiTool");
+        int damage = data.getInteger("Damage");
+        if (damage <= 0) return null;
+        try {
+            Class<?> cls = Class.forName("tconstruct.library.crafting.ModifyBuilder");
+            Object builder = cls.getField("instance").get(null);
+            ItemStack one = material.copy();
+            one.stackSize = 1;
+            ItemStack output = (ItemStack) cls.getMethod("modifyItem", ItemStack.class, ItemStack[].class)
+                    .invoke(builder, tool.copy(), new ItemStack[]{one, null});
+            if (output == null || output.getItem() != tool.getItem()
+                    || !Arrays.equals(parts, readMaterials(output))) return null;
+            NBTTagCompound restored = output.getTagCompound().getCompoundTag("InfiTool");
+            if (restored.getInteger("Damage") >= damage || restored.getBoolean("Broken")
+                    || restored.getInteger("Modifiers") != data.getInteger("Modifiers")) return null;
+            String before = fingerprint(tool), after = fingerprint(output);
+            var key = ItemKeyAdapter.fromStack(material);
+            if (before.isEmpty() || after.isEmpty() || key == null) return null;
+            return new ToolReplacement(ItemKeyAdapter.fromStack(tool), key, ItemKeyAdapter.fromStack(output),
+                    before, after, 2, slot);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
     private static ItemStack replace(Object builder, Method modify, ItemStack tool, Item item, int material,
                                      int[] wanted, List<ToolReplacement> steps, int inventorySlot)
             throws ReflectiveOperationException {

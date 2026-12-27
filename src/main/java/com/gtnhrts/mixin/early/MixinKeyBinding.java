@@ -17,6 +17,10 @@ public class MixinKeyBinding {
      */
     @Inject(method = "getIsKeyPressed", at = @At("HEAD"), cancellable = true, require = 0)
     private void gtnhrts$overrideKeyPressed(CallbackInfoReturnable<Boolean> cir) {
+        if (com.gtnhrts.features.survival.AutoEat.get().holds((KeyBinding) (Object) this)) {
+            cir.setReturnValue(true);
+            return;
+        }
         if (NavigationInputBridge.isActive()) {
             Boolean forced = NavigationInputBridge.getForcedKeyBinding(this);
             if (forced != null && AutoInputGuard.shouldAllowNavigationKeyOverride((KeyBinding) (Object) this)) {

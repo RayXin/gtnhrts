@@ -114,7 +114,7 @@ public class ClientEventRegistrarTest {
 
     @Test void routesOriginalClientListenersToTheirExistingBuses() throws Exception {
         // 只读方法签名，不调用会初始化游戏的构造器。
-        for (String name : List.of("client.RtsKeyHandler", "production.execution.TaskManager", "features.mining.MiningManager",
+        for (String name : List.of("client.RtsKeyHandler", "features.mining.MiningManager",
                 "client.lifecycle.ClientWarmupManager", "ai.AiAgentController")) {
             assertEquals(java.util.EnumSet.of(Bus.FML), routes(name), name);
         }
@@ -123,7 +123,7 @@ public class ClientEventRegistrarTest {
                 "ui.screen.StandaloneQuantityPickerOverlay")) {
             assertEquals(java.util.EnumSet.of(Bus.FORGE), routes(name), name);
         }
-        for (String name : List.of("client.AutoInputGuard", "features.thaumcraft.Tc4ResearchAutoController",
+        for (String name : List.of("client.AutoInputGuard", "production.execution.TaskManager", "features.thaumcraft.Tc4ResearchAutoController",
                 "ui.hud.RtsHudOverlay")) {
             assertEquals(java.util.EnumSet.allOf(Bus.class), routes(name), name);
         }

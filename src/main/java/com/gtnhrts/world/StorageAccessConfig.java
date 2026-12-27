@@ -7,6 +7,8 @@ import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.ItemKey;
 import net.minecraft.client.Minecraft;
+import net.minecraft.block.Block;
+import net.minecraft.world.World;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -536,8 +538,7 @@ public final class StorageAccessConfig {
                 if (!inStorageRange(pos, feet) || isManuallyBlocked(pos) || !boxes.add(pos)) continue;
                 if (partner != null && !whitelist.contains(partner)) boxes.add(partner);
             } else {
-                if (WorldStation.isZeroWalkVirtualStorage(pos) || machineAccess(pos, feet) != Access.NOT_LISTED
-                        || !machines.add(pos)) continue;
+                if (WorldStation.isZeroWalkVirtualStorage(pos) || !machines.add(pos)) continue;
             }
             accepted++;
         }
@@ -966,6 +967,23 @@ public final class StorageAccessConfig {
         return manuallyBlockedAt(pos) || (partner != null && manuallyBlockedAt(partner));
     }
 
+    /** 地形操作不受仓库的读取范围限制，仍须保护机器、端口和产线区域。 */
+    public synchronized boolean allowsFieldChange(BlockPos3 pos) {
+        return pos != null && !isManuallyBlocked(pos) && !machineBlacklist.contains(pos) && !removedMachines.contains(pos)
+                && (isolatedTestFile != null || !ProductionLineStore.get().isBlockedFromPublicMachine(pos));
+    }
+
+    /** 按实际方块复核直接操作，未完成扫描或还没有登记的机器也受保护。 */
+    public boolean allowsDirectTarget(World world, BlockPos3 pos) {
+        if (!allowsFieldChange(pos)) return false;
+        if (WorldStation.isZeroWalkVirtualStorage(pos)) return true;
+        if (world == null || !world.blockExists(pos.x, pos.y, pos.z)) return false;
+        var block = world.getBlock(pos.x, pos.y, pos.z);
+        boolean machine = "gregtech:gt.blockmachines".equals(Block.blockRegistry.getNameForObject(block))
+                || EnderIoMachine.forTile(world.getTileEntity(pos.x, pos.y, pos.z)) != null;
+        return !machine || machineRule(pos) == MachineRule.WHITELIST;
+    }
+
     /** 派工和访问权限使用同一份双箱关系。 */
     public synchronized BlockPos3 chestPartner(BlockPos3 pos) {
         return chestPartners.get(pos);
@@ -1139,7 +1157,7 @@ public final class StorageAccessConfig {
 
     /** 玩家明确指定目标时仍要遵守该位置的禁存设置。锅炉、机器等非仓储目标不套用箱子扫描范围。 */
     public synchronized boolean canPutDirectly(BlockPos3 pos) {
-        return pos != null && !restricted(noDeposit, pos) && !isManuallyBlocked(pos) && !hasRestrictedOutput(pos);
+        return allowsFieldChange(pos) && !restricted(noDeposit, pos) && !hasRestrictedOutput(pos);
     }
 
     public synchronized boolean isStorageWritable(BlockPos3 pos, BlockPos3 playerFeet) {
@@ -1293,6 +1311,9 @@ public final class StorageAccessConfig {
         Access result = machineAccess(st.pos, feet);
         if (result != Access.ALLOWED) return result;
         if (st.inspectionFailed()) return Access.UNKNOWN;
+        // 电路和流体配方可能属于未登记产线。设备必须单独获准，仓储白名单不代表可借用机器。
+        if ((st.type == StationType.GT_SINGLEBLOCK || st.type == StationType.GT_MULTIBLOCK
+                || st.type == StationType.ENDER_IO) && !machineWhitelist.contains(st.pos)) return Access.NOT_LISTED;
         if (st.type == StationType.GT_MULTIBLOCK) {
             MultiblockBinding binding = bindings.get(st.pos);
             if (binding == null ? st.extraMachineIds.stream().anyMatch(id -> id.startsWith(MultiblockBinding.TAG))

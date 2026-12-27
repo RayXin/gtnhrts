@@ -91,7 +91,11 @@ public final class RtsHudOverlay {
         Minecraft mc = Minecraft.getMinecraft();
         if (!visible(mc) || mc.currentScreen != gui || (gui != null && shouldSuppressIslandOnGui(gui))) return;
         if (!FRAME.claim(source, AngelicaHudHook.isHudCacheOverrideActive())) return;
-        if (gui == null) drainGlobalToastToIsland(System.currentTimeMillis());
+        if (gui == null) {
+            drainGlobalToastToIsland(System.currentTimeMillis());
+            if (com.gtnhrts.features.mining.MiningConfig.detectVeins)
+                com.gtnhrts.features.mining.render.MiningOverlayRenderer.drawUnderfoot(mc);
+        }
         RtsDynamicIsland.get().renderHud(mc, gui != null);
     }
 

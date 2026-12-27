@@ -383,7 +383,7 @@ public final class StorageFetchAction implements IExecutionStep {
     /** [FIX-040 / FIX-044]：当前目标存储容器内仍需作为「实体物品」保留的净定额（已扣除基地其他存储箱中的匹配实体库存）。 */
     private Map<ItemKey, Integer> reservedSolidItems = java.util.Collections.emptyMap();
     private String failureReason = "";
-    private java.util.function.Predicate<ItemStack> cellFilter;
+    private java.util.function.Predicate<ItemStack> stackFilter;
     private final Map<ItemKey, Integer> portions = new LinkedHashMap<>();
     private int hatchCapacity;
     private final Map<ItemKey, com.gtnhrts.production.execution.FluidDelivery> deliveries = new LinkedHashMap<>();
@@ -614,9 +614,9 @@ public final class StorageFetchAction implements IExecutionStep {
         return false;
     }
 
-    /** 余液整理只允许逐件取出已核对装量的真实物品，不能走请求合成或抽屉整组提取。 */
-    public StorageFetchAction forCellReturn(java.util.function.Predicate<ItemStack> filter) {
-        this.cellFilter = filter;
+    /** 核对电量或余液需要逐件检查实物，不能走请求合成或抽屉整组提取。 */
+    public StorageFetchAction onlyMatching(java.util.function.Predicate<ItemStack> filter) {
+        this.stackFilter = filter;
         this.checkedRequestTable = true;
         return this;
     }
@@ -771,7 +771,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
-                if (cellFilter != null && (UnifiedStorageBridge.isJabbaBarrel(te)
+                if (stackFilter != null && (UnifiedStorageBridge.isJabbaBarrel(te)
                         || StorageDrawerBridge.isDrawerTile(te) || FunctionalDrawer.isFluidDrawer(te)
                         || UnifiedStorageBridge.isStandaloneFluidTank(te)
                         || UnifiedStorageBridge.isGtDigitalTank(te))) return Status.DONE;
@@ -1351,7 +1351,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         int need = req.getValue();
                         if (need <= 0) continue;
                         ItemKey key = req.getKey();
-                        if (key.isFluid() && cellFilter == null && beforeRead.fluidChannel()) {
+                        if (key.isFluid() && stackFilter == null && beforeRead.fluidChannel()) {
                             long available = beforeRead.fluids().getOrDefault(key, 0L);
                             int limit = (int) Math.min(available, Math.min(need, portions.getOrDefault(key, need)));
                             if (limit > 0) {
@@ -1370,12 +1370,12 @@ public final class StorageFetchAction implements IExecutionStep {
                         boolean fullStack = itemsNeeded >= 16 && ProductionInventory.freeSlots(mc) > 0;
                         ae2NoSpace = false;
                         trySingleCarrier = false;
-                        java.util.function.Predicate<ItemStack> filter = cellFilter != null ? cellFilter
+                        java.util.function.Predicate<ItemStack> filter = stackFilter != null ? stackFilter
                                 : stack -> fitsPortion(key, stack, need);
                         int budget = MAX_WITHDRAW_PACKETS_PER_VISIT - ae2PacketsSent;
                         var transfer = UnifiedStorageBridge.requestAe2Items(mc, open, key,
                                 fullStack, need, stack -> filter.test(stack)
-                                        && ae2Destination(open, stack, key, need, fullStack, beforeRead), budget, cellFilter == null);
+                                        && ae2Destination(open, stack, key, need, fullStack, beforeRead), budget, stackFilter == null);
                         // 只有部分满单元可供液时走单件，不能 Shift 连同其他工序的实物预留一起拿走。
                         if (transfer == null && fullStack && trySingleCarrier) {
                             transfer = UnifiedStorageBridge.requestAe2Items(mc, open, key, false, need,
@@ -1400,7 +1400,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                     }
-                    if (cellFilter != null && !fetchedAnything) {
+                    if (stackFilter != null && !fetchedAnything) {
                         if (++syncWaitTicks >= AE2_SYNC_TIMEOUT_TICKS) phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
@@ -1705,7 +1705,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (st == null || st.stackSize <= 0) continue;
                         if (!s.canTakeStack(mc.thePlayer)) continue;
                         if (!ItemKeyAdapter.stackMatches(st, key) || !permittedStack(key, st)) continue;
-                        if (cellFilter != null && !cellFilter.test(st)) continue;
+                        if (stackFilter != null && !stackFilter.test(st)) continue;
                         if (!fitsPortion(key, st, need)) continue;
                         if (key.isFluid()) {
                             int maxAllowFromSlot = st.stackSize;
@@ -1788,7 +1788,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         } else {
                             GtnhRtsMod.LOG.info("[StorageFetch] Moving {}x {} (slot {} -> {}, dstSpace={}, satisfies {})",
                                     takeItems, key.displayName, s.slotNumber, dest.slotNumber, dstSpace, satisfiedAmount);
-                            if (!directFetch && !key.isFluid() && holderSide == null && cellFilter == null
+                            if (!directFetch && !key.isFluid() && holderSide == null && stackFilter == null
                                     && open instanceof ContainerChest) pendingBalance.trackSplit(s, dest);
                             clicker.enqueueMoveExact(open, s, dest, takeItems);
                         }
@@ -2021,6 +2021,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     private int barrelWalkTicks;
     private int expectedBarrelUnits;
+    private int previousBarrelCount;
 
     private Status finishBarrel(Minecraft mc) {
         NavigationEngine.get().cancel();
@@ -2029,6 +2030,8 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     private Status tickBarrel(Minecraft mc) {
+        var tile = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+        var stored = UnifiedStorageBridge.readJabbaBarrel(tile);
         // 左击后先等背包同步，最后一组取完时桶可能已经变空。
         if (drawerLastKey != null) {
             int gain = countInPlayerMainInv(mc, drawerLastKey) - drawerLastInvCount;
@@ -2038,14 +2041,15 @@ public final class StorageFetchAction implements IExecutionStep {
             }
             if (directFetch && (gain != expectedBarrelUnits || gain > remainingToTake.getOrDefault(drawerLastKey, 0)))
                 return unknown("木桶实收与请求不符，请核对 " + drawerLastKey.displayName);
+            // JABBA 的桶计数包可能晚于玩家背包。等待同步再刷新索引，期间不重复点击。
+            if (stored != null && stored.count == previousBarrelCount && ++drawerPendingSyncTicks < 20)
+                return Status.RUNNING;
             remainingToTake.computeIfPresent(drawerLastKey, (key, need) -> Math.max(0, need - gain));
             totalFetchedCount += drawerLastKey.isFluid() ? 1 : gain;
             fetchedAnything = true;
             drawerLastKey = null;
             drawerPendingSyncTicks = 0;
         }
-        var tile = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
-        var stored = UnifiedStorageBridge.readJabbaBarrel(tile);
         if (stored == null || mc.thePlayer.capabilities.isCreativeMode || mc.getNetHandler() == null
                 || HeadlessContainerHelper.isServerContainerOpen(mc)) return finishBarrel(mc);
         ItemStack sample = stored.template;
@@ -2105,6 +2109,7 @@ public final class StorageFetchAction implements IExecutionStep {
             expectedBarrelUnits = directFetch ? units * (fullStack ? Math.min(stored.count, maxStack) : 1) : 0;
             boolean sneak = reversed == fullStack;
             boolean previous = mc.thePlayer.isSneaking();
+            previousBarrelCount = stored.count;
             drawerLastKey = key;
             drawerLastInvCount = countInPlayerMainInv(mc, key);
             if (sneak != previous) mc.getNetHandler().addToSendQueue(

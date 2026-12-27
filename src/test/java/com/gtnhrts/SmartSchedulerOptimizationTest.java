@@ -332,7 +332,7 @@ class SmartSchedulerOptimizationTest {
         assertFalse(job.isUserPaused());
 
         job.setFurnaceSuspendedState(true, false);
-        assertTrue(job.getCurrentStepText().contains("熔炉烧制挂起中"));
+        assertTrue(job.getCurrentStepText().contains("完成后自动收取"));
         job.setFurnaceSuspendedState(true, true);
         assertTrue(job.getCurrentStepText().contains("烧制已完成"));
 

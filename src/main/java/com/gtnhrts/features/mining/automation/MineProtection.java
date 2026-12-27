@@ -1,0 +1,192 @@
+package com.gtnhrts.features.mining.automation;
+
+import com.gtnhrts.features.survival.WorkSupplies;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.actions.IExecutionStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StorageAccessConfig;
+import net.minecraft.block.Block;
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.world.EnumSkyBlock;
+import net.minecraft.world.World;
+import net.minecraftforge.common.util.ForgeDirection;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
+import java.util.Set;
+
+import static com.gtnhrts.client.RtsI18n.zhEn;
+
+/** 在原地照明或封洞。不能确认放置结果时，不继续往前挖。 */
+public final class MineProtection implements IExecutionStep {
+    private static final ForgeDirection[] FACES = {ForgeDirection.UP, ForgeDirection.NORTH, ForgeDirection.SOUTH,
+            ForgeDirection.EAST, ForgeDirection.WEST, ForgeDirection.DOWN};
+    private final boolean lighting;
+    private final Deque<BlockPos3> cells;
+    private final int dimension, original;
+    private Block expected;
+    private int wait, countBefore, slot, unsupported;
+    private String problem = "";
+
+    private record Tunnel(World world, Set<BlockPos3> trail, net.minecraft.util.AxisAlignedBB player) implements TunnelSafety.Terrain {
+        public boolean passage(BlockPos3 p) {
+            return trail.contains(p) || trail.contains(p.up()) || trail.contains(p.down())
+                    || player.intersectsWith(net.minecraft.util.AxisAlignedBB.getBoundingBox(
+                    p.x, p.y, p.z, p.x + 1, p.y + 2, p.z + 1));
+        }
+        public boolean air(BlockPos3 p) {
+            return world.blockExists(p.x, p.y, p.z) && world.isAirBlock(p.x, p.y, p.z);
+        }
+        public boolean solid(BlockPos3 p) {
+            return world.blockExists(p.x, p.y, p.z) && world.getBlock(p.x, p.y, p.z).isNormalCube();
+        }
+    }
+
+    private MineProtection(Minecraft mc, boolean lighting, List<BlockPos3> cells) {
+        this.lighting = lighting;
+        this.cells = new ArrayDeque<>(cells);
+        dimension = mc.thePlayer.dimension;
+        original = mc.thePlayer.inventory.currentItem;
+    }
+
+    public int blocksNeeded() { return lighting ? 0 : cells.size(); }
+    public void protectSeal(Set<BlockPos3> reserved) {
+        if (!lighting) reserved.addAll(cells);
+    }
+
+    public static boolean liquidRisk(World world, BlockPos3 pos) {
+        for (var d : ForgeDirection.VALID_DIRECTIONS) {
+            BlockPos3 at = pos.offset(d.offsetX, d.offsetY, d.offsetZ);
+            if (!world.blockExists(at.x, at.y, at.z)
+                    || world.getBlock(at.x, at.y, at.z).getMaterial().isLiquid()) return true;
+        }
+        return false;
+    }
+
+    /** 传送读秒时被击退会中断。狭窄巷道先挡住头部，再封下半格。 */
+    public static MineProtection barricade(Minecraft mc, net.minecraft.entity.EntityLivingBase mob) {
+        var p = mc.thePlayer;
+        var feet = InputOverrideHandler.getPlayerFeet(p);
+        double dx = mob.posX - p.posX, dz = mob.posZ - p.posZ;
+        int x = Math.abs(dx) >= Math.abs(dz) ? (int) Math.signum(dx) : 0;
+        int z = x == 0 ? (int) Math.signum(dz) : 0;
+        var wall = new Tunnel(mc.theWorld, Set.of(), p.boundingBox);
+        var at = feet.offset(x, 0, z);
+        if (!wall.solid(at.down()) || !wall.solid(at.up(2)) || !wall.air(at.up())
+                || !wall.solid(at.offset(-z, 1, x)) || !wall.solid(at.offset(z, 1, -x))
+                || !mc.theWorld.checkNoEntityCollision(net.minecraft.util.AxisAlignedBB.getBoundingBox(
+                        at.x, at.y, at.z, at.x + 1, at.y + 2, at.z + 1))) return null;
+        return new MineProtection(mc, false, wall.air(at) ? List.of(at.up(), at) : List.of(at.up()));
+    }
+
+    public static MineProtection inspect(Minecraft mc, BlockPos3 target, BlockPos3 ore, Set<BlockPos3> trail) {
+        var player = mc.thePlayer;
+        var world = mc.theWorld;
+        if (!player.onGround || player.isInWater() || player.capabilities.isFlying) return null;
+        var feet = InputOverrideHandler.getPlayerFeet(player);
+        var tunnel = new Tunnel(world, trail, player.boundingBox);
+        if (!tunnel.solid(feet.down()) || tunnel.solid(feet)) return null;
+        int block = world.getSavedLightValue(EnumSkyBlock.Block, feet.x, feet.y, feet.z);
+        int sun = world.provider.hasNoSky ? 0 : world.getSavedLightValue(EnumSkyBlock.Sky, feet.x, feet.y, feet.z)
+                - world.skylightSubtracted;
+        if (!TunnelSafety.needsTorch(feet, ore, sun) || block >= 11 && hasTorch(world, feet)) {
+            var breach = TunnelSafety.breach(tunnel, feet, target);
+            return breach.isEmpty() ? null : new MineProtection(mc, false, breach);
+        }
+        if (tunnel.air(feet)) return new MineProtection(mc, true, List.of(feet));
+        for (var dir : ForgeDirection.VALID_DIRECTIONS) {
+            if (dir.offsetY != 0) continue;
+            var at = feet.offset(dir.offsetX, 0, dir.offsetZ);
+            if (tunnel.air(at) && tunnel.solid(at.down()) && !at.equals(target))
+                return new MineProtection(mc, true, List.of(at));
+        }
+        return new MineProtection(mc, true, List.of());
+    }
+
+    /** 岩浆和发光矿也会照亮隧道。采掉矿石后仍要有稳定光源。 */
+    private static boolean hasTorch(World world, BlockPos3 feet) {
+        var stoneTorch = Block.getBlockFromName("TConstruct:decoration.stonetorch");
+        for (int dx = -4; dx <= 4; dx++) for (int dy = -2; dy <= 3; dy++) {
+            int reach = 4 - Math.abs(dx) - Math.abs(dy);
+            for (int dz = -reach; dz <= reach; dz++) {
+                int x = feet.x + dx, y = feet.y + dy, z = feet.z + dz;
+                if (!world.blockExists(x, y, z)) continue;
+                var b = world.getBlock(x, y, z);
+                if (b == net.minecraft.init.Blocks.torch || b == stoneTorch) return true;
+            }
+        }
+        return false;
+    }
+
+    @Override public Status tick(Minecraft mc) {
+        var player = mc.thePlayer;
+        var inv = player.inventory;
+        var world = mc.theWorld;
+        var input = NavigationEngine.get().input();
+        input.stopAll(mc);
+        if (dimension != player.dimension || !player.onGround || cells.isEmpty()) {
+            return fail(zhEn("没有安全的放置位置", "No safe placement available"));
+        }
+        var pos = cells.peek();
+        if (expected != null) {
+            if (++wait < 6) return Status.RUNNING;
+            var held = inv.mainInventory[slot];
+            if (world.getBlock(pos.x, pos.y, pos.z) != expected || (held == null ? 0 : held.stackSize) != countBefore - 1) {
+                if (wait < 20) return Status.RUNNING;
+                return fail(zhEn("服务器未确认放置 ", "Placement unconfirmed at ") + pos);
+            }
+            expected = null;
+            unsupported = 0;
+            cells.remove();
+            if (!cells.isEmpty()) return Status.RUNNING;
+            cancel(mc);
+            return Status.DONE;
+        }
+        if (!world.isAirBlock(pos.x, pos.y, pos.z) || !StorageAccessConfig.get().allowsFieldChange(pos))
+            return fail(zhEn("洞口已变化或受保护 ", "Passage changed or protected at ") + pos);
+        slot = WorkSupplies.find(inv.mainInventory, lighting ? WorkSupplies::torch : WorkSupplies::filler);
+        if (slot < 0) return fail(zhEn("缺少火把或封洞方块", "Missing torch or sealing blocks"));
+        if (slot >= 9) {
+            if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, 8))
+                return fail(zhEn("切换物品失败", "Could not equip supplies"));
+            return Status.RUNNING;
+        }
+        inv.currentItem = slot;
+        mc.playerController.updateController();
+        var held = inv.getCurrentItem();
+        Block placing = ((ItemBlock) held.getItem()).field_150939_a;
+        for (var face : FACES) {
+            var support = pos.offset(-face.offsetX, -face.offsetY, -face.offsetZ);
+            if (!world.getBlock(support.x, support.y, support.z).isNormalCube()
+                    || world.getTileEntity(support.x, support.y, support.z) != null
+                    || !placing.canPlaceBlockOnSide(world, pos.x, pos.y, pos.z, face.ordinal())) continue;
+            var hit = InputOverrideHandler.findReachableBlockSideHit(mc, support, face, false);
+            if (hit == null) continue;
+            countBefore = held.stackSize;
+            if (!input.rightClickBlockNow(mc, hit)) continue;
+            expected = placing;
+            wait = 0;
+            return Status.RUNNING;
+        }
+        if (!lighting && ++unsupported < cells.size()) {
+            // 坑口下方没有支撑时，先从洞顶或侧墙补起。
+            cells.addLast(cells.removeFirst());
+            return Status.RUNNING;
+        }
+        return fail(zhEn("无法安全放置，请检查支撑面 ", "Cannot place safely. Check support at ") + pos);
+    }
+
+    private Status fail(String reason) { problem = reason; return Status.FAILED; }
+    @Override public String getStatusText() { return lighting ? zhEn("插火把", "Placing torch") : zhEn("封闭洞口", "Sealing cave"); }
+    @Override public String getFailureReason() { return problem; }
+    @Override public void cancel(Minecraft mc) {
+        if (mc != null && mc.thePlayer != null && mc.playerController != null && mc.thePlayer.inventory.currentItem == slot) {
+            mc.thePlayer.inventory.currentItem = original;
+            mc.playerController.updateController();
+        }
+    }
+}

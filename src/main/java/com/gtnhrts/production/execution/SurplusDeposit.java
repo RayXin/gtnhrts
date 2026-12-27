@@ -2,6 +2,7 @@ package com.gtnhrts.production.execution;
 
 import com.gtnhrts.compat.ChiselRecipeBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.features.survival.WorkSupplies;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.actions.StorageDepositAction;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -13,6 +14,7 @@ import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemFood;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 
@@ -22,6 +24,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /** 手动整理与订单回收共用选箱规则。这里只创建动作，不能停止正在恢复的订单。 */
 public final class SurplusDeposit {
@@ -37,6 +40,18 @@ public final class SurplusDeposit {
     /** 续单按背包中的目标数量扣减订单。保留成品、取液容器和快捷栏，只暂存能取回的材料。 */
     public static StorageDepositAction forRecovery(Minecraft mc, ItemKey target, BlockPos3 resumeAt,
                                                     Set<BlockPos3> tried) {
+        return temporaryDeposit(mc, target, resumeAt, tried, 4, null);
+    }
+
+    /** 任务书交料、领取奖励前仅暂存普通材料。保留快捷栏、工具和本次正在凑的物品。 */
+    public static StorageDepositAction forGoal(Minecraft mc, int slots, Set<BlockPos3> tried,
+                                               Predicate<ItemKey> required) {
+        return temporaryDeposit(mc, null, null, tried, slots, required);
+    }
+
+    private static StorageDepositAction temporaryDeposit(Minecraft mc, ItemKey target, BlockPos3 resumeAt,
+                                                         Set<BlockPos3> tried, int slots,
+                                                         Predicate<ItemKey> required) {
         Set<ItemKey> keep = keepTools(mc);
         if (target != null) keep.add(target);
         ItemStack[] inventory = mc.thePlayer.inventory.mainInventory;
@@ -45,12 +60,14 @@ public final class SurplusDeposit {
             ItemStack stack = inventory[i];
             if (stack == null || stack.stackSize <= 0 || stack.getMaxStackSize() <= 1
                     || stack.isItemStackDamageable() || ItemKeyAdapter.isEmptyFluidContainer(stack)
-                    || ItemKeyAdapter.stackMatches(stack, target)) continue;
+                    || target != null && ItemKeyAdapter.stackMatches(stack, target)) continue;
             ItemKey key = ItemKeyAdapter.fromStack(stack);
+            if (required != null && key != null && (required.test(key) || stack.hasTagCompound() || key.isFluid()
+                    || stack.getItem() instanceof ItemFood || WorkSupplies.torch(stack))) keep.add(key);
             if (key != null && !keep.contains(key)) candidates.put(i, key);
         }
         if (candidates.isEmpty()) return null;
-        int goal = Math.min(4, candidates.size());
+        int goal = Math.min(slots, candidates.size() + (required == null ? 0 : ProductionInventory.freeSlots(mc)));
         BlockPos3 chest = selectStorage(mc, keep, goal, true, tried);
         return chest == null ? null : new StorageDepositAction(chest, keep, goal, resumeAt)
                 .onlyRecoverySlots(candidates);

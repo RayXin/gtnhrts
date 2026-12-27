@@ -151,6 +151,7 @@ public final class ProjectionRenderer {
         boolean showProjections = ProjectionManager.get().isProjectionModeEnabled();
         if (showProjections) ProjectionManager.get().copyProjectionsTo(activeDim, projections);
         else projections.clear();
+        projections.addAll(BuildReview.ghosts(mc.theWorld));
 
         GhostProjection hoveredExisting = null;
         BlockPos3 hoverPreviewPos = null;
@@ -367,7 +368,8 @@ public final class ProjectionRenderer {
         }
 
         GL11.glPushMatrix();
-        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT
+                | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_CURRENT_BIT | GL11.GL_TEXTURE_BIT);
         GL11.glTranslated(-vx, -vy, -vz);
 
         GL11.glDisable(GL11.GL_TEXTURE_2D);
@@ -687,9 +689,35 @@ public final class ProjectionRenderer {
                     r.maxX + 1.04, r.maxY + 1.04, r.maxZ + 1.04, red, green, .32F, 1F);
             tess.draw();
         }
+        if (BuildReview.waiting()) drawMachineNames(mc);
         GL11.glDepthMask(true);
         GL11.glPopAttrib();
         GL11.glPopMatrix();
+    }
+
+    private static void drawMachineNames(Minecraft mc) {
+        var camera = RenderManager.instance;
+        var font = mc.fontRenderer;
+        GL11.glEnable(GL11.GL_DEPTH_TEST);
+        for (var g : BuildReview.ghosts(mc.theWorld)) {
+            if (!"gregtech:gt.blockmachines".equals(g.itemKey.registryId)
+                    || mc.renderViewEntity.getDistanceSq(g.pos.x + .5, g.pos.y + .5, g.pos.z + .5) > 24 * 24) continue;
+            String name = g.itemKey.displayName;
+            if (g.setup != null && g.setup.circuit > 0) name += "  §e#" + g.setup.circuit;
+            int width = font.getStringWidth(name);
+            double scale = Math.min(.022, 1.45 / (width + 6));
+            GL11.glPushMatrix();
+            // 相邻设备只隔一格，错开名称高度，给电路编号留出位置。
+            double lift = ((g.pos.x ^ g.pos.z) & 1) * .36;
+            GL11.glTranslated(g.pos.x + .5, g.pos.y + 1.28 + lift, g.pos.z + .5);
+            GL11.glRotatef(-camera.playerViewY, 0, 1, 0);
+            GL11.glRotatef(camera.playerViewX, 1, 0, 0);
+            GL11.glScaled(-scale, -scale, scale);
+            net.minecraft.client.gui.Gui.drawRect(-width / 2 - 3, -2, width / 2 + 3, font.FONT_HEIGHT + 2, 0xDA0F222B);
+            GL11.glEnable(GL11.GL_TEXTURE_2D);
+            font.drawString(name, -width / 2, 0, 0xFFEBFCFF);
+            GL11.glPopMatrix();
+        }
     }
 
     private BlockPos getCachedGhostPos(GhostProjection p) {

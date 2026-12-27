@@ -70,6 +70,8 @@ public enum SettingsId {
     BUILD_KEYS(SettingsSectionId.KEYS, SettingsRowKind.ACTION),
     CONTROLS_LINK(SettingsSectionId.KEYS, SettingsRowKind.ACTION),
     AI_ENABLED(SettingsSectionId.AI, SettingsRowKind.SIMPLE_TOGGLE),
+    FULL_ACCESS(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
+    AUTO_EAT(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
     AI_PRESET(SettingsSectionId.AI, SettingsRowKind.ACTION, true),
     AI_URL(SettingsSectionId.AI, SettingsRowKind.ACTION),
     AI_KEY(SettingsSectionId.AI, SettingsRowKind.ACTION, true),

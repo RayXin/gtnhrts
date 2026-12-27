@@ -86,8 +86,10 @@ public final class MiningManager {
     private String seedKey = "";
     private final OreMiningController miner = new OreMiningController(this);
     private final ExplorationRadar radar = new ExplorationRadar(this);
+    private final VeinDetector detector = new VeinDetector();
 
     public ExplorationRadar radar() { return radar; }
+    public VeinDetector detector() { return detector; }
 
     private final ConcurrentHashMap<Long, List<PredictedOre>> chunkOreCache = new ConcurrentHashMap<>(256);
     private final ConcurrentHashMap<Long, CachedVeinRoll> veinRollCache = new ConcurrentHashMap<>(256);
@@ -386,6 +388,7 @@ public final class MiningManager {
     }
 
     private synchronized void leaveServer() {
+        detector.reset();
         radar.reset();
         miner.stop(false);
         seedCracker.cancel();
@@ -404,6 +407,7 @@ public final class MiningManager {
     }
 
     private synchronized void enterDimension(World world, String worldKey, int dimId) {
+        detector.reset();
         if (!worldKey.equals(currentWorldKey)) {
             leaveServer();
             currentWorldKey = worldKey;
@@ -414,7 +418,7 @@ public final class MiningManager {
             if (hasSeed && seedSource != SeedSource.OVERWORLD_ORES) {
                 sessionSeeds.put(currentDimId, new SessionSeed(activeSeed, seedSource, recoveredLowBits, predictionBlocked));
             }
-            miner.stop(false);
+            if (!com.gtnhrts.production.execution.TaskManager.get().travellingForSupplies()) miner.stop(false);
             tracker.clearAll();
             deactivateSeed();
         }
@@ -487,14 +491,18 @@ public final class MiningManager {
 
         refreshSurvey();
         radar.tick(mc);
+        if (MiningConfig.detectVeins && Loader.isModLoaded("gregtech"))
+            detector.tick(mc, dimensionName, seedCracker.getScanner());
 
         // 2. 当 ESP 透视或自动挖矿机需要时，在玩家周围增量填充 OreSim 区块预测缓存
-        if (hasSeed() && (MiningConfig.espEnabled || miner.isActive()) && Loader.isModLoaded("gregtech")) {
+        boolean simulate = MiningConfig.espEnabled && (!MiningConfig.detectVeins || MiningConfig.showFluidFields);
+        if (hasSeed() && (simulate || miner.isActive()) && Loader.isModLoaded("gregtech")) {
             updateLocalSimulationCache(mc, world, dimId);
         }
 
         // 3. 若 种子导引挖矿机处于激活状态，则推进其状态机
-        if (miner.isActive()) {
+        if (miner.isActive() && !com.gtnhrts.production.execution.TaskManager.get().fieldCareActive()
+                && com.gtnhrts.production.execution.HeadlessContainerHelper.canUsePlayerInventory(mc)) {
             try {
                 miner.tick(mc);
             } catch (RuntimeException | LinkageError error) {

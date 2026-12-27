@@ -56,7 +56,7 @@ public record ToolReplacement(ItemKey original, ItemKey part, ItemKey result, St
         }
     }
 
-    private RecipeStep recipe() {
+    public RecipeStep recipe() {
         return new RecipeStep(recipeId(), RecipeStep.Kind.TIC_TOOL_ASSEMBLY,
                 inputSlot == 4 ? "tconstruct:tool_forge" : "tconstruct:tool_station",
                 0, -1, 5, List.of(IngredientSpec.consumed(original, 1), IngredientSpec.consumed(part, 1)),

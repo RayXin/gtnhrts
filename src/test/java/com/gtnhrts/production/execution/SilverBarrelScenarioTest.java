@@ -101,6 +101,7 @@ class SilverBarrelScenarioTest {
         assertEquals(5, plan.stages.size());
         var access = StorageAccessConfig.createIsolatedForTest(dir.resolve("rules.properties").toFile());
         access.setMachineMode(StorageAccessConfig.MachineMode.BLACKLIST);
+        stations.forEach(st -> access.setMachineRule(st.pos, StorageAccessConfig.MachineRule.WHITELIST));
         boolean[] done = new boolean[plan.stages.size()];
         var dispatch = new MachineDispatch(plan, done, new HashMap<>());
         Set<BlockPos3> blocks = new HashSet<>();

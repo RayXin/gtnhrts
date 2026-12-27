@@ -15,6 +15,7 @@
     "MixinGuiScreen",
     "MixinItemRenderer",
     "MixinNasaClickReceipt",
+    "MixinPlayerPositionSync",
     "MixinDrawerServerTime"
   ]
 }

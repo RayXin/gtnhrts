@@ -2015,7 +2015,7 @@ public final class StationRegistry {
                             && info.fluid.amount > 0) {
                         String fname = info.fluid.getFluid().getName();
                         if ("water".equalsIgnoreCase(fname)) {
-                            return info.fluid.amount;
+                            return reportedWater(world, te, info.fluid.amount);
                         }
                     }
                 }
@@ -2034,21 +2034,23 @@ public final class StationRegistry {
                         if (rFluid instanceof net.minecraftforge.fluids.Fluid && rAmount > 0) {
                             String fn = ((net.minecraftforge.fluids.Fluid) rFluid).getName();
                             if ("water".equalsIgnoreCase(fn)) {
-                                return rAmount;
+                                return reportedWater(world, te, rAmount);
                             }
                         }
-                        // 刚成型且独立放置的 TileTankWater 会在服务端被动产水，但不会主动调用 sendUpdateToClient()；
-                        // 只要结构已成型且四周未连接外部抽液管道，即可视为可用水源放行！
-                        if (rAmount == 0 && te.getClass().getName().endsWith("TileTankWater")
-                                && !hasExternalFluidDrainNeighbor(world, te)) {
-                            return UNCONFIRMED_WATER;
-                        }
+                        if (rAmount == 0) return reportedWater(world, te, 0);
                     }
                 }
             } catch (Throwable ignored) {}
             return 0;
         }
         return 0;
+    }
+
+    // 独立的铁路集水器会被动集水，客户端却可能一直显示上次开窗时的余量。
+    // 标记为待核实，优先使用有足量存水的设备。实际右击后仍需核对满桶。
+    private static int reportedWater(World world, TileEntity te, int amount) {
+        return amount < 1000 && world.isRemote && te.getClass().getName().endsWith("TileTankWater")
+                && !hasExternalFluidDrainNeighbor(world, te) ? UNCONFIRMED_WATER : amount;
     }
 
     private static boolean hasExternalFluidDrainNeighbor(World world, TileEntity tankTile) {

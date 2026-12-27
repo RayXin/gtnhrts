@@ -91,7 +91,7 @@ final class RawMaterials {
         return hasOre;
     }
 
-    private static boolean isProcessedOre(ItemKey key) {
+    static boolean isProcessedOre(ItemKey key) {
         for (String tag : key.oreTags) {
             if (tag != null && (tag.startsWith("crushed") || tag.startsWith("dustImpure")
                     || tag.startsWith("dustPure") || tag.startsWith("milled"))) return true;
@@ -113,7 +113,7 @@ final class RawMaterials {
         return false;
     }
 
-    private static boolean isMinedOre(ItemKey key) {
+    static boolean isMinedOre(ItemKey key) {
         // GT 的粗矿和碎矿可能共用注册名，必须先看矿辞，不能只看物品名或语言。
         for (String tag : key.oreTags) {
             if (tag != null && (tag.startsWith("rawOre") || tag.startsWith("ore"))) return true;

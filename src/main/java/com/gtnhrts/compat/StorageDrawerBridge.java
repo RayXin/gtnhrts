@@ -2,6 +2,7 @@ package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -126,6 +127,7 @@ public final class StorageDrawerBridge {
     private static Method mGetRotation;
     private static Method mGetStoredItemPrototype;
     private static Method mGetStoredItemCount;
+    private static Method mCapacity, mIsVoid, mUnlimited;
     private static Method mIsVendingUnlimited;
     private static Method mGetDrawerSlot;
     private static int drawerSlotParamCount;
@@ -168,6 +170,9 @@ public final class StorageDrawerBridge {
                 } catch (NoSuchMethodException ignored) {}
                 mGetStoredItemPrototype = clsIDrawer.getMethod("getStoredItemPrototype");
                 mGetStoredItemCount = clsIDrawer.getMethod("getStoredItemCount");
+                mCapacity = clsIDrawer.getMethod("getMaxCapacity");
+                mIsVoid = clsTileDrawers.getMethod("isVoid");
+                mUnlimited = clsTileDrawers.getMethod("isUnlimited");
                 try {
                     mIsVendingUnlimited = clsIDrawer.getMethod("isVendingUnlimited");
                 } catch (NoSuchMethodException ignored) {}
@@ -404,6 +409,76 @@ public final class StorageDrawerBridge {
     }
 
     /** 在 {@code te} 中查找第一个存有匹配 {@code wanted} 物品的抽屉槽位。 */
+    public static boolean hasItemFace(TileEntity tile) {
+        return isDrawerTile(tile) || UnifiedStorageBridge.isJabbaBarrel(tile);
+    }
+
+    /** 普通抽屉和桶只归并已有种类。未配置的槽、虚空升级和无限供货槽不能用于自动卸货。 */
+    public static FunctionalDrawer.View depositView(TileEntity tile) {
+        if (tile == null || tile.isInvalid()) return null;
+        if (FunctionalDrawer.isDrawer(tile)) return FunctionalDrawer.read(tile);
+        if (UnifiedStorageBridge.isJabbaBarrel(tile)) {
+            var entry = UnifiedStorageBridge.readJabbaBarrel(tile);
+            if (entry == null) return null;
+            var slot = new FunctionalDrawer.Slot(0, entry.template, entry.count,
+                    (long) entry.count + UnifiedStorageBridge.jabbaSpace(tile), true);
+            return new FunctionalDrawer.View(java.util.List.of(slot), false, false, false);
+        }
+        if (!isDrawerTile(tile)) return null;
+        try {
+            int n = (int) mGetDrawerCount.invoke(tile);
+            var slots = new java.util.ArrayList<FunctionalDrawer.Slot>(n);
+            for (int i = 0; i < n; i++) {
+                Object d = mGetDrawer.invoke(tile, i);
+                if (d == null || mIsDrawerEnabled != null && !(boolean) mIsDrawerEnabled.invoke(tile, i)
+                        || mIsVendingUnlimited != null && (boolean) mIsVendingUnlimited.invoke(d)) {
+                    slots.add(new FunctionalDrawer.Slot(i, null, 0, 0, true));
+                    continue;
+                }
+                ItemStack template = (ItemStack) mGetStoredItemPrototype.invoke(d);
+                int count = (int) mGetStoredItemCount.invoke(d);
+                int capacity = template == null ? 0 : (int) mCapacity.invoke(d);
+                if (count < 0 || count > capacity) return null;
+                slots.add(new FunctionalDrawer.Slot(i, template == null ? null : template.copy(), count, capacity, true));
+            }
+            return new FunctionalDrawer.View(slots, (boolean) mUnlimited.invoke(tile), (boolean) mIsVoid.invoke(tile), false);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    public static FunctionalDrawer.Slot destination(TileEntity tile, ItemStack stack) {
+        if (FunctionalDrawer.isDrawer(tile)) return FunctionalDrawer.destination(tile, stack);
+        var view = depositView(tile);
+        if (view == null || stack == null || stack.getItem() == null) return null;
+        String id = ItemKeyAdapter.getCachedRegistryId(stack.getItem());
+        if (id.startsWith("JABBA:") || id.startsWith("StorageDrawers:")) return null;
+        return view.destination(stack);
+    }
+
+    public static InputOverrideHandler.AimHit depositAim(Minecraft mc, BlockPos3 pos, TileEntity tile, int index) {
+        if (FunctionalDrawer.isDrawer(tile) || FunctionalDrawer.isFluidDrawer(tile))
+            return FunctionalDrawer.aim(mc, pos, tile, index);
+        if (UnifiedStorageBridge.isJabbaBarrel(tile)) return InputOverrideHandler.findReachableBlockHit(mc, pos);
+        var point = computeHitCoordsForSlot(mc.theWorld, pos, tile, index);
+        var eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+        var look = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
+                pos.x + point[0], pos.y + point[1], pos.z + point[2]);
+        var hit = InputOverrideHandler.rayTraceFromEye(mc.theWorld, eye, look, mc.playerController.getBlockReachDistance());
+        if (hit == null || hit.blockX != pos.x || hit.blockY != pos.y || hit.blockZ != pos.z
+                || hit.sideHit != getFrontSide(tile)) return null;
+        float x = (float) (hit.hitVec.xCoord - pos.x), y = (float) (hit.hitVec.yCoord - pos.y);
+        float z = (float) (hit.hitVec.zCoord - pos.z);
+        try {
+            int slot = (int) (drawerSlotParamCount == 5
+                    ? mGetDrawerSlot.invoke(tile.getBlockType(), hit.sideHit, getRotation(tile), x, y, z)
+                    : mGetDrawerSlot.invoke(tile.getBlockType(), hit.sideHit, x, y, z));
+            return slot == index ? new InputOverrideHandler.AimHit(look, hit) : null;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     public static SlotMatch findMatchingSlot(TileEntity te, ItemKey wanted) {
         if (wanted == null || !isDrawerTile(te)) return null;
         if (FunctionalDrawer.isDrawer(te)) {

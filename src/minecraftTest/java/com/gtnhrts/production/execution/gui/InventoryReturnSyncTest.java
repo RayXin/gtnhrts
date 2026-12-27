@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.building.projection.GhostProjection;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.actions.BlockPlaceAction;
 import com.gtnhrts.production.execution.actions.CraftStationAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.recipe.IngredientSpec;
@@ -8,6 +10,7 @@ import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.ui.planner.RtsDummyContainer;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.multiplayer.PlayerControllerMP;
@@ -81,6 +84,19 @@ class InventoryReturnSyncTest {
         assertTrue(mortar.isItemEqual(grid.getSlot(source).getStack()));
         HeadlessContainerHelper.closeServerContainerSafely(mc);
         player.openContainer = new RtsDummyContainer();
+    }
+
+    @Test void projectionWaitsForTheFetchedStackBeforeSwappingBuildingMaterials() {
+        fetch(19);
+        var placement = new BlockPlaceAction(new GhostProjection(new BlockPos3(99, 171, 45),
+                ItemKeyAdapter.fromStack(mortar), "oven", 0));
+        for (player.ticksExisted = 1; player.ticksExisted <= 5; player.ticksExisted++) {
+            assertEquals(IExecutionStep.Status.RUNNING, placement.tick(mc));
+            assertTrue(mortar.isItemEqual(grid.getSlot(19).getStack()));
+        }
+        verify(mc.playerController, never()).windowClick(eq(0), anyInt(), anyInt(), anyInt(), same(player));
+        InventoryReturnSync.slotApplied(grid, 19);
+        assertFalse(InventoryReturnSync.waiting(player));
     }
 
     private CraftStationAction craft() {

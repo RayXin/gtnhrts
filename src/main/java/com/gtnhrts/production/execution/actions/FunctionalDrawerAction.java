@@ -174,6 +174,7 @@ final class FunctionalDrawerAction {
             if (source < 0) {
                 for (int i = 0; i < 36; i++) {
                     if (ItemKeyAdapter.stackMatches(inventory.mainInventory[i], item)
+                            && (expected == null || PutItemAction.sameKind(expected, inventory.mainInventory[i]))
                             && !TaskManager.isReservedProductionHotbarSlot(i)) {
                         source = i;
                         break;
@@ -186,7 +187,7 @@ final class FunctionalDrawerAction {
                 return fail(mc, zhEn("待存物品已变化", "Selected stack changed"));
             batch = stack.copy();
             batch.stackSize = Math.min(stack.stackSize, remaining);
-            if (liquid == null && FunctionalDrawer.destination(host, batch) == null)
+            if (liquid == null && StorageDrawerBridge.destination(host, batch) == null)
                 return fail(mc, zhEn("抽屉没有匹配的可写槽", "No matching writable drawer slot"));
             if (batch.stackSize < stack.stackSize) {
                 hotbar = -1;
@@ -207,7 +208,7 @@ final class FunctionalDrawerAction {
             } else hotbar = source;
             return Status.RUNNING;
         }
-        var destination = liquid == null ? FunctionalDrawer.destination(host, batch) : null;
+        var destination = liquid == null ? StorageDrawerBridge.destination(host, batch) : null;
         if ((liquid == null ? destination == null : !tankReady())
                 || !ClickPrediction.same(batch, inventory.mainInventory[hotbar])
                 || TaskManager.isReservedProductionHotbarSlot(hotbar))
@@ -219,7 +220,7 @@ final class FunctionalDrawerAction {
                 if (i != hotbar && other != null && batch.isItemEqual(other)) return Status.RUNNING;
             }
         }
-        var aim = FunctionalDrawer.aim(mc, pos, host, liquid == null ? destination.index() : tank.index());
+        var aim = StorageDrawerBridge.depositAim(mc, pos, host, liquid == null ? destination.index() : tank.index());
         if (aim == null) {
             if (NavigationEngine.get().isBusy()) return Status.RUNNING;
             var front = ForgeDirection.getOrientation(StorageDrawerBridge.getFrontSide(host));

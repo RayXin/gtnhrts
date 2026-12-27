@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.ai.GoalRunner;
 import com.gtnhrts.compat.tinkers.TinkersUpgrade;
 import com.gtnhrts.production.recipe.ToolReplacement;
 import net.minecraft.client.Minecraft;
@@ -13,6 +15,7 @@ final class ProductionHotbar {
     private static final ItemStack[] lastVisible = new ItemStack[9];
     private static boolean watchingInventory;
     private static boolean inStep;
+    private static int borrowed = -1;
     private static int selected, lastSelected, restoreIndex;
     // 工作台关闭后，服务端还可能补发产物和空单元的槽位。先等背包同步，再发换位点击。
     private static final int RESTORE_DELAY_TICKS = 4;
@@ -25,6 +28,7 @@ final class ProductionHotbar {
     static void beginStep(Minecraft mc) {
         if (owner != mc.thePlayer) {
             owner = mc.thePlayer;
+            borrowed = -1;
             for (int i = 0; i < 9; i++) original[i] = ItemStack.copyItemStack(owner.inventory.mainInventory[i]);
             selected = owner.inventory.currentItem;
         } else if (owner.inventory.currentItem != lastSelected) {
@@ -49,8 +53,12 @@ final class ProductionHotbar {
         for (int i = 0; i < 9; i++) {
             if (isReserved(i)) reserved |= 1 << i;
         }
-        int candidate = HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(preferred, occupied, reserved);
-        if (candidate >= 0) return candidate;
+        int candidate = HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(preferred, occupied, reserved,
+                inStep && (GoalRunner.active() || RtsConfig.fullAccess));
+        if (candidate >= 0) {
+            if (isReserved(candidate) && occupied[candidate]) borrowed = candidate;
+            return candidate;
+        }
         // 在公共换槽入口中止本 tick，外层保留当前工序，防止调用方继续拿错误的物品右键。
         throw new SlotNeeded();
     }
@@ -107,7 +115,7 @@ final class ProductionHotbar {
             for (int i = 9; i < 36; i++) {
                 // 空位临时装入的材料放回主背包；归还从合成格返回主背包的原工具。
                 if (original[slot] == null && inv[slot] != null && inv[i] == null
-                        || original[slot] != null && original[slot].getMaxStackSize() == 1
+                        || original[slot] != null && (slot == borrowed || original[slot].getMaxStackSize() == 1)
                         && !sameItem(inv[slot], original[slot]) && sameItem(inv[i], original[slot])) {
                     main = i;
                     break;

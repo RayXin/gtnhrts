@@ -603,6 +603,17 @@ public final class OreMiningController {
         return true;
     }
 
+    public void pauseForSupplies(Minecraft mc) {
+        if (!isActive()) return;
+        NavigationEngine.get().cancel();
+        mc.playerController.resetBlockRemoving();
+        miningTarget = activePrimaryTarget = dropTarget = null;
+        pickupItem = null;
+        miningTicks = dropCollectTicks = 0;
+        approachIssued = false;
+        state = layers == null ? State.APPROACHING_VEIN : State.PATHING_TO_ORE;
+    }
+
     public void stop(boolean notify) {
         boolean wasActive = (state != State.IDLE);
         NavigationEngine.get().input().setMiningFreeLook(false);
@@ -1046,8 +1057,8 @@ public final class OreMiningController {
             boolean loaded = GtnhOreSimulator.isSurveyChunkLoaded(world, pos.x, pos.z);
             boolean matches = loaded && isRegularVeinOre(world, pos.x, pos.y, pos.z);
             boolean sameTarget = pos.equals(activePrimaryTarget);
-            if (matches && hasAdjacentLava(world, pos)) {
-                deferLayerBlock(RtsI18n.zhEn("紧邻岩浆", "adjacent lava"));
+            if (matches && MineProtection.liquidRisk(world, pos)) {
+                deferLayerBlock(RtsI18n.zhEn("紧邻液体或未知区块", "adjacent liquid or unloaded chunk"));
                 return;
             }
             // 已选定落脚点，沿执行器的完整路线走完。路上够得着目标或已有方块被挖开都不换路。
@@ -1193,8 +1204,8 @@ public final class OreMiningController {
             state = State.PATHING_TO_ORE;
             return;
         }
-        if (miningTicks > MAX_MINING_TICKS_PER_BLOCK || hasAdjacentLava(world, pos)) {
-            deferLayerBlock(hasAdjacentLava(world, pos) ? RtsI18n.zhEn("紧邻岩浆", "adjacent lava")
+        if (miningTicks > MAX_MINING_TICKS_PER_BLOCK || MineProtection.liquidRisk(world, pos)) {
+            deferLayerBlock(MineProtection.liquidRisk(world, pos) ? RtsI18n.zhEn("紧邻液体或未知区块", "adjacent liquid or unloaded chunk")
                     : RtsI18n.zhEn("挖掘进度超时", "mining progress timed out"));
             return;
         }
@@ -1411,9 +1422,6 @@ public final class OreMiningController {
         }
     }
 
-    private static boolean hasAdjacentLava(World world, BlockPos3 pos) {
-        return LavaSafetyPlugger.hasAdjacentLava(world, pos);
-    }
 
     private static boolean isInventoryFull(EntityPlayerSP player) {
         for (int i = 0; i < 36; i++) {

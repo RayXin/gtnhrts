@@ -263,6 +263,8 @@ public final class OpenAiCompatClient {
                 if (listener != null) {
                     listener.onToolExecuted(et);
                 }
+                String receipt = executionReceipt(toolResultJson);
+                if (receipt != null) return new ChatOutcome(true, receipt, "", executed);
                 messages.add(AiToolSchema.toolResultMessageObj(call.id, call.name, toolResultJson));
             }
         }
@@ -287,6 +289,25 @@ public final class OpenAiCompatClient {
         return new ChatOutcome(true,
                 RtsI18n.zhEn("已完成 " + executed.size() + " 项工具调用。", "Completed " + executed.size() + " tool calls."),
                 "", executed);
+    }
+
+    /** 接管成功后由客户端给出回执，不再请求模型轮询、总结或继续执行同批指令。 */
+    static String executionReceipt(String json) {
+        try {
+            var result = new JsonParser().parse(json).getAsJsonObject();
+            if (!result.has("ok") || !result.get("ok").getAsBoolean()) return null;
+            boolean pending = result.has("awaitingConfirmation") && result.get("awaitingConfirmation").getAsBoolean();
+            boolean active = result.has("started") && result.get("started").getAsBoolean()
+                    || result.has("autoActive") && result.get("autoActive").getAsBoolean();
+            if (!pending && !active) return null;
+            String name = result.has("targetName") ? result.get("targetName").getAsString() : "";
+            String message = result.has("notice") ? result.get("notice").getAsString()
+                    : result.has("lastNotice") ? result.get("lastNotice").getAsString() : "";
+            if (pending) return message.isBlank() ? RtsI18n.zhEn("请用 /rts confirm 确认", "Use /rts confirm to approve") : message;
+            return (RtsI18n.zhEn("自动任务已启动 ", "Automation started ") + name + " " + message).trim();
+        } catch (RuntimeException invalid) {
+            return null;
+        }
     }
 
     private static JsonObject buildSyntheticAssistantToolMessage(AiToolSchema.ParsedAssistantMessage parsed) {

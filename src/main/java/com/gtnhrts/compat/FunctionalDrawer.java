@@ -159,7 +159,7 @@ public final class FunctionalDrawer {
         public boolean confirmed(Minecraft mc, TileEntity current) {
             if (tile != current || !java.util.Objects.equals(frequency, sharedKey(tile))
                     || count(mc, sample) - held != delta) return false;
-            View view = read(tile);
+            View view = StorageDrawerBridge.depositView(tile);
             if (view == null || view.slots.size() <= before.index) return false;
             Slot after = view.slots.get(before.index);
             return (after.matches(sample) || after.amount == 0 && after.template == null)

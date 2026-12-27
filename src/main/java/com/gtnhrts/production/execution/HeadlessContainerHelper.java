@@ -291,6 +291,16 @@ public final class HeadlessContainerHelper {
                 || LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, System.currentTimeMillis());
     }
 
+    /** RTS 面板用本地空容器接收背包同步。玩家持物或打开真实窗口时不可接管。 */
+    public static boolean canUsePlayerInventory(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.currentScreen != null && !isInRtsScreen(mc)
+                || mc.thePlayer.inventory.getItemStack() != null || shouldYieldContainerActions(mc)
+                || handoff != null || ClickReceipts.live().unsettled()) return false;
+        Container open = mc.thePlayer.openContainer;
+        return open != null && (open == mc.thePlayer.inventoryContainer
+                || open instanceof RtsDummyContainer && open.windowId == 0 && isInRtsScreen(mc));
+    }
+
     /** Between completed steps only. A manual window, its cursor and any in-flight
      * click belong to their current owner until the normal handoff completes. */
     public static boolean readyForResupply(Minecraft mc) {
@@ -506,13 +516,13 @@ public final class HeadlessContainerHelper {
             return clamped;
         }
 
-        public static int chooseProductionSlot(int preferred, boolean[] occupied, int reservedSlots) {
+        public static int chooseProductionSlot(int preferred, boolean[] occupied, int reservedSlots, boolean canBorrow) {
             int candidate = chooseTargetHotbarSlot(preferred, occupied);
             if (!occupied[candidate] || (reservedSlots & (1 << candidate)) == 0) return candidate;
             for (int i = 8; i >= 0; i--) {
                 if ((reservedSlots & (1 << i)) == 0) return i;
             }
-            return -1;
+            return canBorrow ? 8 : -1;
         }
 
         public static int resolveLandedHotbarSlot(int chosenHotbar, boolean[] exactStackAndTagMatches) {

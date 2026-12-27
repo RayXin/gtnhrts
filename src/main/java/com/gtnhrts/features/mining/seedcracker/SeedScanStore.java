@@ -56,6 +56,7 @@ final class SeedScanStore {
         int dimension;
         List<Structure> structures;
         List<GtnhVeinObs> veins;
+        List<com.gtnhrts.features.mining.VeinSurvey.MapPeak> mapPeaks = List.of();
         List<BiomeObs> biomes;
         List<DungeonObs> dungeons;
         List<Long> chunks, rwg, rwg2;
@@ -138,7 +139,7 @@ final class SeedScanStore {
 
     private long write(Data data, long revision) {
         try {
-            if (data.chunks.isEmpty() && data.structures.isEmpty() && data.veins.isEmpty()
+            if (data.chunks.isEmpty() && data.structures.isEmpty() && data.veins.isEmpty() && data.mapPeaks.isEmpty()
                     && data.biomes.isEmpty() && data.dungeons.isEmpty() && data.rwg.isEmpty() && data.rwg2.isEmpty()) {
                 Files.deleteIfExists(path);
                 return revision;

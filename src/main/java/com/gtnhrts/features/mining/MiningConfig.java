@@ -52,6 +52,7 @@ public final class MiningConfig {
     }
 
     public static volatile boolean espEnabled = true;
+    public static volatile boolean detectVeins;
     public static volatile EspStyle espStyle = EspStyle.OUTLINES;
     public static volatile int espRangeBlocks = 96;
     public static volatile float fillAlpha = 0.24F;
@@ -93,6 +94,7 @@ public final class MiningConfig {
                 p.load(in);
                 exploration = ExplorationPreferences.read(p);
                 espEnabled = Boolean.parseBoolean(p.getProperty("espEnabled", "true"));
+                detectVeins = Boolean.parseBoolean(p.getProperty("detectVeins", "false"));
                 try {
                     espStyle = EspStyle.valueOf(p.getProperty("espStyle", "OUTLINES"));
                 } catch (IllegalArgumentException ignored) {
@@ -136,6 +138,7 @@ public final class MiningConfig {
         Properties p = new Properties();
         exploration.store(p);
         p.setProperty("espEnabled", Boolean.toString(espEnabled));
+        p.setProperty("detectVeins", Boolean.toString(detectVeins));
         p.setProperty("espStyle", espStyle.name());
         p.setProperty("espRangeBlocks", Integer.toString(espRangeBlocks));
         p.setProperty("fillAlpha", Float.toString(fillAlpha));

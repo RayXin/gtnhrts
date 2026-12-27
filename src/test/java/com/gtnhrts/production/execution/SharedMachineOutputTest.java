@@ -38,6 +38,7 @@ class SharedMachineOutputTest {
 
     private WorldStation machine(int x, BlockPos3 output) {
         var station = WorldStation.gtMachine(CHEST.offset(x, 0, 1), MAP, "研磨机", 1, 301, -1);
+        access.setMachineRule(station.pos, StorageAccessConfig.MachineRule.WHITELIST);
         lines.putLine(ProductionLine.singleMachineProxy("m" + x, "研磨机", station.pos, List.of(),
                 List.of(ProductionLine.PortBinding.generic(output, ProductionLine.PortRole.OUTPUT_PORT)), null));
         return station;

@@ -181,13 +181,15 @@ public final class GtnhPlannerCompat {
         public final String planName;
         /** 按 ItemKey 去重（并累加 requiredCount）后的机器列表，用于按单台机器拣选。 */
         public final List<PlannedMachine> aggregatedMachines;
+        public final List<PlannedMachine> layout;
         public final int totalMachineCount;
 
         public PlannerLineSnapshot(int graphIndex, String planName,
-                                   List<PlannedMachine> aggregatedMachines) {
+                                   List<PlannedMachine> ordered) {
             this.graphIndex = graphIndex;
             this.planName = (planName == null || planName.trim().isEmpty()) ? ("Plan #" + (graphIndex + 1)) : planName;
-            this.aggregatedMachines = Collections.unmodifiableList(new ArrayList<>(aggregatedMachines));
+            this.layout = List.copyOf(ordered);
+            this.aggregatedMachines = List.copyOf(aggregateMachines(ordered));
             int total = 0;
             for (PlannedMachine m : aggregatedMachines) {
                 total += m.requiredCount;
@@ -316,8 +318,7 @@ public final class GtnhPlannerCompat {
                     .thenComparingInt(m -> m.layoutY)
                     .thenComparing(m -> m.displayName));
 
-            List<PlannedMachine> aggregated = aggregateMachines(ordered);
-            PlannerLineSnapshot snap = new PlannerLineSnapshot(resolvedIndex, planName, aggregated);
+            PlannerLineSnapshot snap = new PlannerLineSnapshot(resolvedIndex, planName, ordered);
             CACHED_LINES.put(resolvedIndex, new CachedLineEntry(graphIdentity, normName, nodeCount, edgeCount, now, snap));
             return snap;
         } catch (Throwable t) {
@@ -396,7 +397,7 @@ public final class GtnhPlannerCompat {
 
     /** 直接回退路径：手动运行 {@code Graph.balance()} 并构建 {@code CardModel.of(node, balance, wired)}。 */
     @SuppressWarnings("unchecked")
-    private static List<PlannedMachine> extractFromGraphViaCardModel(Object graph) {
+    static List<PlannedMachine> extractFromGraphViaCardModel(Object graph) {
         try {
             Collection<?> nodes = (Collection<?>) invokeNoArg(graph, "getNodes");
             if (nodes == null || nodes.isEmpty()) return Collections.emptyList();

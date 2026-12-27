@@ -27,7 +27,7 @@ public final class AiToolSchema {
 
     private AiToolSchema() {}
 
-    /** 已暴露 OpenAI 工具数量的快速缓存（避免每帧 HUD 重建 26 棵 Gson 树）。 */
+    /** 缓存工具数量，避免每帧 HUD 重建 Gson 树。 */
     public static int getExposedToolCount() {
         int c = cachedToolCount;
         if (c >= 0) return c;
@@ -71,13 +71,10 @@ public final class AiToolSchema {
     public static String buildDefaultSystemPrompt(String liveContextSummary, String extraPrompt) {
         StringBuilder sb = new StringBuilder();
         if (RtsI18n.isChinese()) {
-            sb.append("你是 GTNH-RTS（格雷科技：新视野 2.9.0 纯客户端自动化模组）的内置 AI 指挥官助手。\n");
-            sb.append("你可以通过调用工具（function calling）合法控制游戏内的纯客户端自动化功能：搜索物品、查库存、规划合成、启动多阶段自动合成、断点续做、清理机器残留、取料、存仓、放置 RTS 投影、调用 StructureLib+AE2 自动建造多方块、安全拆除方块、调整箱子读取范围与黑白/混合模式、管理被动产线黑名单、CropsNH 自动杂交突变与提属性、林业养蜂自动育种、神秘时代4研究台自动解题、OreSim 矿脉/油田预测与自动挖矿、查看产线列表、自动寻路等。\n");
-            sb.append("核心工作规则：\n");
-            sb.append("1. 当用户说“合成/做/造 X”（例如“合成一个砖高炉”）时，优先调用 search_items 或直接调用 start_craft(query=\"砖高炉\", count=1)。如果不确定具体物品 ID 或有歧义，先调用 search_items 查出精确的 registryId 和 meta，再调用 plan_craft 或 start_craft。\n");
-            sb.append("2. 如果合成规划失败（缺少材料或机器），清晰用中文列出缺失的材料/机器，并建议下一步操作（如先扫描箱子 index_storages 或调整箱子读取范围）。\n");
-            sb.append("3. 严禁虚构不存在的物品 ID 或执行结果；所有汇报必须严格基于工具返回的真实数据。\n");
-            sb.append("4. 回复简洁明了，使用简体中文。\n");
+            sb.append("你是 GTNH-RTS（格雷科技：新视野 2.9.3 纯客户端自动化模组）的内置 AI 指挥官助手。\n");
+            sb.append("根据用户的目标规划和调度。多个连续目标一次调用 run_plan。所有动作交给客户端执行，启动后不要轮询或重复下发。只报告工具已确认的结果。\n");
+            sb.append("合成先用 search_items 确认物品，再用 plan_craft 或 start_craft。采集范围明确时把来源写在 run_plan 的 sources，缺料才采集。只用公共机器，不改变产线设置。\n");
+            sb.append("产线布局用 plan_line，开拓用 earthwork，整理用 organize_storage，采矿用 mine_vein，种植和林业用 tend_field，备餐用 prepare_meals，科技推进用 advance_technology。需要确认时告知玩家，不能自行批准。用简体中文简洁回答。\n");
             if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
                 sb.append("\n当前实时游戏状态：\n").append(liveContextSummary.trim()).append("\n");
             }
@@ -85,13 +82,10 @@ public final class AiToolSchema {
                 sb.append("\n用户附加指令：\n").append(extraPrompt.trim()).append("\n");
             }
         } else {
-            sb.append("You are the built-in AI Commander Assistant for GTNH-RTS (GregTech: New Horizons 2.9.0 pure client-side automation mod).\n");
-            sb.append("You can invoke tools (function calling) to control legitimate client-side automation: search items, inspect stock, plan and execute multi-stage crafting, resume interrupted jobs, clean machine residues, fetch/deposit items, place RTS ghost projections, auto-build multiblocks via StructureLib+AE2, safely demolish blocks, configure storage range & whitelist/blacklist/hybrid modes, manage passive line blacklists, automate CropsNH mutation & stat leveling, automate Forestry/Gendustry bee breeding, solve Thaumcraft 4 research notes, predict veins/oilfields & auto-mine via OreSim, inspect production lines, and navigate to coordinates.\n");
-            sb.append("Core rules:\n");
-            sb.append("1. When the user asks to craft X (e.g. \"craft a Bricked Blast Furnace\"), call search_items or start_craft(query=\"Bricked Blast Furnace\", count=1). If uncertain or ambiguous, call search_items first to get the exact registryId and meta, then call plan_craft or start_craft.\n");
-            sb.append("2. If crafting planning fails (missing materials or machines), clearly list the missing materials/machines and suggest next steps (e.g. index_storages or adjusting storage scan radius).\n");
-            sb.append("3. Never fabricate item IDs or execution results; base every statement strictly on real tool outputs.\n");
-            sb.append("4. Respond in concise, clear English.\n");
+            sb.append("You are the built-in AI Commander Assistant for GTNH-RTS (GregTech: New Horizons 2.9.3 pure client-side automation mod).\n");
+            sb.append("Plan and dispatch goals. Use run_plan once for a sequence of goals. Let the client execute each job without polling or repeating calls. Report only confirmed results.\n");
+            sb.append("Identify items with search_items, then use plan_craft or start_craft. Include known gathering areas in run_plan sources to collect shortages on demand. Use public machines and preserve dedicated line settings.\n");
+            sb.append("Use plan_line for layouts, earthwork for terrain, organize_storage for chests, mine_vein for mining, tend_field for crops and trees, prepare_meals for food and advance_technology for quests. Leave approval to the player. Answer concisely in English.\n");
             if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
                 sb.append("\nLive Game Context:\n").append(liveContextSummary.trim()).append("\n");
             }
@@ -102,7 +96,7 @@ public final class AiToolSchema {
         return sb.toString();
     }
 
-    /** 构建暴露全部 26 个 GTNH-RTS 工具的兼容 OpenAI {@code tools} JSON 数组。 */
+    /** 构建 GTNH-RTS 工具的兼容 OpenAI {@code tools} JSON 数组。 */
     public static JsonArray buildOpenAiToolsJson() {
         JsonArray tools = new JsonArray();
 
@@ -131,6 +125,11 @@ public final class AiToolSchema {
                 RtsI18n.zhEn("扫描玩家周围已加载区块内的机器、工作台、箱子、抽屉与 AE2 终端，刷新站点列表。",
                         "Scan loaded chunks around the player for machines, crafting tables, chests, drawers, and AE2 terminals."),
                 paramsObj()));
+
+        tools.add(fnTool("organize_storage",
+                RtsI18n.zhEn("在工作范围内整理箱子，合并同类物品并归入匹配的抽屉和 JABBA 桶，跳过产线仓储。",
+                        "Organize nearby chests and merge items into matching drawers and JABBA barrels. Skip line storage."),
+                paramsObj(prop("radius", "integer", RtsI18n.zhEn("整理半径，1 至 256 格，默认 16", "Radius in blocks, 1 to 256, default 16")))));
 
         tools.add(fnTool("index_storages",
                 RtsI18n.zhEn("让玩家自动走过去索引尚未缓存的附近箱子，并可选刷新 AE2 无线终端缓存。",
@@ -176,9 +175,26 @@ public final class AiToolSchema {
                         prop("targetFreeSlots", "integer", RtsI18n.zhEn("希望腾出的背包空位数（4..34），默认 16", "Desired free inventory slots (4..34, default 16)"))
                 )));
 
+        var layout = paramsObj(prop("x", "integer", "X"), prop("y", "integer", "Y"), prop("z", "integer", "Z"),
+                prop("facing", "string", "NORTH / SOUTH / EAST / WEST"), prop("spacing", "integer", "1..8"),
+                prop("name", "string", "Layout name"), prop("graphIndex", "integer", "Planner graph index, zero-based"),
+                prop("preset", "string", "lv_polyethylene"), prop("steps", "array", "Ordered GregTech processing steps"),
+                prop("batches", "integer", RtsI18n.zhEn("仅限聚乙烯预设。0 只建造，1..6 从背包和仓库备齐电池、乙烯和空单元后建造并试产。",
+                        "Polyethylene preset only. 0 builds only. 1..6 fetches batteries, ethylene and empty cells, then builds and runs a trial.")));
+        var step = paramsObj(prop("map", "string", "gt.recipe.*"), prop("output", "string", "registryId@meta or fluid:name"),
+                prop("input", "string", "registryId@meta or fluid:name"), prop("circuit", "integer", "1..24"),
+                prop("tier", "string", "LV, MV, HV..."));
+        var item = new JsonObject();
+        item.addProperty("type", "object");
+        item.add("properties", step);
+        layout.getAsJsonObject("steps").add("items", item);
+        tools.add(fnTool("plan_line", RtsI18n.zhEn("从 GTNH Planner 图纸、配方步骤或 lv_polyethylene 预设生成专用机器投影。等待玩家确认后开始备料。",
+                "Preview dedicated machines from a Planner graph, recipe steps or lv_polyethylene preset. Wait for approval before sourcing."),
+                layout, "x", "y", "z"));
+
         tools.add(fnTool("place_projection",
-                RtsI18n.zhEn("在指定世界坐标放置一个客户端 RTS 幽灵投影方块并自动建造（有 AE2 无线终端时自动零 GUI 直拉放置；若为 GT 多方块控制器还可自动调用全息投影仪从 AE2 建完整个多方块）。",
-                        "Place a client RTS ghost projection block at world coordinates and auto-build it (supports zero-GUI AE2 direct PickBlock and StructureLib hologram multiblock building)."),
+                RtsI18n.zhEn("预览方块、机器、墙或长方体。默认等待玩家确认后备料建造。只允许新建机器标记为公共。",
+                        "Preview a block, machine or structure. Wait for player approval before sourcing. Only new machines can be shared."),
                 paramsObj(
                         prop("x", "integer", RtsI18n.zhEn("目标 X 坐标", "Target X coordinate")),
                         prop("y", "integer", RtsI18n.zhEn("目标 Y 坐标", "Target Y coordinate")),
@@ -186,9 +202,17 @@ public final class AiToolSchema {
                         prop("query", "string", RtsI18n.zhEn("方块名称，与 registryId 二选一", "Block name (alternative to registryId)")),
                         prop("registryId", "string", RtsI18n.zhEn("精确注册ID", "Exact registry ID")),
                         prop("meta", "integer", RtsI18n.zhEn("方块 meta，默认 0", "Block meta (default 0)")),
+                        prop("width", "integer", "X (1..64)"), prop("length", "integer", "Z (1..64)"),
+                        prop("height", "integer", "Y (1..64)"), prop("shape", "string",
+                                "solid / shell / walls / multiblock (GT controller at x,y,z, no dimensions or hatch placeholders)"),
+                        prop("publicMachine", "boolean", RtsI18n.zhEn("明确作为公共辅助机器时启用", "Enable only for a shared helper machine")),
                         prop("facing", "string", RtsI18n.zhEn("机器朝向：NORTH / SOUTH / EAST / WEST，默认 NORTH", "Facing direction: NORTH / SOUTH / EAST / WEST (default NORTH)"))
                 ), "x", "y", "z"));
 
+        tools.add(fnTool("power_machine", RtsI18n.zhEn("给公共 GT 电力机器装入同电压电池，耗尽的先收回。为公共小型燃煤锅炉补水、加煤并确认产汽。指定公共 Ender IO 蓄水库的西北角可注水启动。",
+                "Install a matching battery in a public GT machine, fire a public Small Coal Boiler or prime a public 2x2 Ender IO reservoir at its northwest corner."),
+                paramsObj(prop("x", "integer", "X"), prop("y", "integer", "Y"), prop("z", "integer", "Z"),
+                        prop("count", "integer", RtsI18n.zhEn("锅炉燃料 1 至 3 份，默认 1", "Boiler fuel, 1 to 3 items, default 1"))), "x", "y", "z"));
         tools.add(fnTool("structurelib_autobuild",
                 RtsI18n.zhEn("对已放置在世界中的 GT 多方块控制器自动调用 GTNH 全息投影仪 + AE2 无线终端完成整个多方块自动建造。",
                         "Auto-build a placed GT multiblock controller using the GTNH StructureLib Hologram Projector + AE2 wireless terminal."),
@@ -212,8 +236,8 @@ public final class AiToolSchema {
                 ), "x1", "y1", "z1"));
 
         tools.add(fnTool("configure_storage",
-                RtsI18n.zhEn("动态调整可读箱子范围与过滤模式（BLACKLIST 黑名单 / WHITELIST 白名单 / HYBRID 混合模式），支持增删单个箱子坐标或3D区域，立即生效并持久化。",
-                        "Configure readable storage scan range and filter mode (BLACKLIST / WHITELIST / HYBRID), adding/clearing positions or 3D regions."),
+                RtsI18n.zhEn("动态调整可读箱子范围与过滤模式（BLACKLIST 黑名单 / WHITELIST 白名单 / HYBRID 混合模式），支持添加单个箱子坐标或3D区域，立即生效并持久化。",
+                        "Configure readable storage scan range and filter mode (BLACKLIST / WHITELIST / HYBRID), adding positions or 3D regions."),
                 paramsObj(
                         prop("mode", "string", RtsI18n.zhEn("可选模式：BLACKLIST / WHITELIST / HYBRID", "Optional mode: BLACKLIST / WHITELIST / HYBRID")),
                         prop("radius", "integer", RtsI18n.zhEn("可选水平/球形读取半径（4..256）", "Optional horizontal/spherical scan radius (4..256)")),
@@ -225,15 +249,14 @@ public final class AiToolSchema {
                         prop("addBlacklistPos", "string", RtsI18n.zhEn("可选：加入黑名单的单个箱子坐标 'x,y,z'", "Optional: single chest position 'x,y,z' to blacklist")),
                         prop("addWhitelistRegion", "string", RtsI18n.zhEn("可选：加入白名单的3D区域 'x1,y1,z1,x2,y2,z2'", "Optional: 3D region 'x1,y1,z1,x2,y2,z2' to whitelist")),
                         prop("addBlacklistRegion", "string", RtsI18n.zhEn("可选：加入黑名单的3D区域 'x1,y1,z1,x2,y2,z2'", "Optional: 3D region 'x1,y1,z1,x2,y2,z2' to blacklist")),
-                        prop("clearWhitelist", "boolean", RtsI18n.zhEn("可选：是否清空白名单", "Optional: clear storage whitelist")),
-                        prop("clearBlacklist", "boolean", RtsI18n.zhEn("可选：是否清空存储黑名单", "Optional: clear storage blacklist"))
+                        prop("clearWhitelist", "boolean", RtsI18n.zhEn("可选：是否清空白名单", "Optional: clear storage whitelist"))
                 )));
 
         tools.add(fnTool("manage_passive_blacklist",
                 RtsI18n.zhEn("管理被动产线保护黑名单（防止自动化误碰专用产线机器/仓室/箱子）。",
                         "Manage passive production-line protection blacklist (prevents automation from touching dedicated line machines/hatches/chests)."),
                 paramsObj(
-                        prop("action", "string", RtsI18n.zhEn("操作：list / add_block / remove_block / add_region / clear_regions", "Action: list / add_block / remove_block / add_region / clear_regions")),
+                        prop("action", "string", RtsI18n.zhEn("查看或添加保护，list / add_block / add_region", "List or protect with list / add_block / add_region")),
                         prop("x", "integer", RtsI18n.zhEn("单格坐标 X（或区域起点 X1）", "Block X (or region start X1)")),
                         prop("y", "integer", RtsI18n.zhEn("单格坐标 Y（或区域起点 Y1）", "Block Y (or region start Y1)")),
                         prop("z", "integer", RtsI18n.zhEn("单格坐标 Z（或区域起点 Z1）", "Block Z (or region start Z1)")),
@@ -317,6 +340,41 @@ public final class AiToolSchema {
                         prop("maxResults", "integer", RtsI18n.zhEn("最多返回条数（1..16），默认 8", "Max results to return (1..16, default 8)"))
                 )));
 
+        tools.add(fnTool("earthwork",
+                RtsI18n.zhEn("指定长方体内清除自然地形。指定 floor 后填平至该 Y。最多 4096 格。",
+                        "Clear natural terrain in a box. Specify floor to level it to that Y. Up to 4096 cells."),
+                paramsObj(prop("x", "integer", "min X"), prop("y", "integer", "min Y"), prop("z", "integer", "min Z"),
+                        prop("width", "integer", "X (1..64)"), prop("length", "integer", "Z (1..64)"),
+                        prop("height", "integer", "Y (1..64)"), prop("floor", "integer", "Ground Y"),
+                        prop("filler", "string", "minecraft:cobblestone / dirt / stone / netherrack")), "x", "y", "z"));
+
+        tools.add(fnTool("tend_field",
+                RtsI18n.zhEn("在指定田地收获、种植或伐木补种。坐标从作物层最小点开始，沿 X、Z 正向延伸。",
+                        "Harvest, plant or replant trees. Start at the minimum crop coordinates and extend along positive X and Z."),
+                paramsObj(prop("x", "integer", "X"), prop("y", "integer", "Y"), prop("z", "integer", "Z"),
+                        prop("width", "integer", "X (1..64)"), prop("length", "integer", "Z (1..64)"),
+                        prop("mode", "string", "crops / trees / resin"),
+                        prop("height", "integer", RtsI18n.zhEn("resin 用 IC2 木龙头采胶的高度 1..5，默认 4",
+                                "resin: layers to check with an IC2 treetap (1..5, default 4)")),
+                        prop("seed", "string", RtsI18n.zhEn("种子或树苗注册名。仅收割作物可省略", "Seed or sapling ID. Omit to harvest crops only")),
+                        prop("meta", "integer", "Seed metadata"), prop("tool", "string", "TConstruct:lumberaxe"),
+                        prop("log", "string", RtsI18n.zhEn("其他树种的树干方块注册名", "Log block ID for other species")),
+                        prop("passes", "integer", RtsI18n.zhEn("轮数，默认一轮，0 持续工作", "Passes. Default one, 0 repeats until stopped"))),
+                "x", "y", "z", "mode"));
+
+        tools.add(fnTool("visit_home",
+                RtsI18n.zhEn("用 /home 前往已设置的作业点。必须知道名称、维度和落脚坐标，核实落点后才可继续。",
+                        "Visit a saved /home site. Require a known name, dimension and feet coordinates. Wait for a verified landing."),
+                homeLocation(), "name", "dimension", "x", "y", "z"));
+        tools.add(fnTool("return_home",
+                RtsI18n.zhEn("采集结束后按客户端设置回家，确认落地后在基地继续下一步。", "Use the configured home command and resume the plan at base after a verified landing."),
+                paramsObj(prop("unload", "boolean", RtsI18n.zhEn("到家后存放矿物等收获，默认保留在背包", "Store harvested materials after arrival. Defaults to keeping them.")))));
+        tools.add(fnTool("mine_vein",
+                RtsI18n.zhEn("沿指定露头的相邻矿石采矿。省略坐标时选择附近露头。自动照明、封洞、回家补给。",
+                        "Mine connected exposed ores. Omit coordinates for the nearest outcrop. Light tunnels, seal openings and resupply automatically."),
+                paramsObj(prop("x", "integer", "X"), prop("y", "integer", "Y"), prop("z", "integer", "Z"),
+                        prop("limit", "integer", RtsI18n.zhEn("最多采矿块数，1 至 4096，默认 128", "Maximum blocks, 1 to 4096, default 128")))));
+
         tools.add(fnTool("oresim_mine_vein",
                 RtsI18n.zhEn("启动或停止自动挖矿。根据种子定位最近的匹配矿脉，挖掘并收集矿石。",
                         "Start or stop seed-guided auto-mining on the nearest matching ore vein."),
@@ -342,6 +400,25 @@ public final class AiToolSchema {
                 ), "x", "y", "z"));
 
         PropDef questId = prop("questId", "string", "quest_status 返回的任务 UUID");
+        var plan = paramsObj(prop("jobs", "array", "1..64"), prop("sources", "array", RtsI18n.zhEn(
+                "按顺序使用最多 32 处来源，每处一轮。指定坐标或矿点 home。填原矿物品时，缺少对应冶炼产物也可触发采矿。",
+                "Up to 32 sources in order, one pass each. Supply coordinates or a mining home. A raw ore can also supply its smelting output.")));
+        plan.getAsJsonObject("jobs").add("items", planEntry(false));
+        plan.getAsJsonObject("sources").add("items", planEntry(true));
+        tools.add(fnTool("run_plan", RtsI18n.zhEn("按顺序执行一组自动任务。每步成功后再做下一步，待确认时暂停，失败时停止。",
+                "Run an ordered sequence locally. Wait for each result, pause for approval, and stop on failure."), plan, "jobs"));
+        tools.add(fnTool("prepare_meals", RtsI18n.zhEn("从库存取料，合成治愈之斧任务所需六种大餐，已有成品计入目标。",
+                        "Fetch ingredients and craft the six Healing Axe meals, counting existing meals."),
+                paramsObj(prop("count", "integer", "每种留在背包的份数，1..64，默认 20"),
+                        prop("x", "integer", "可选，在备餐前采收的田地最小 X"), prop("y", "integer", "作物 Y"),
+                        prop("z", "integer", "田地最小 Z"), prop("width", "integer", "沿 X 的宽度"),
+                        prop("length", "integer", "沿 Z 的长度"))));
+        tools.add(fnTool("advance_technology", RtsI18n.zhEn("按 BetterQuesting 前置关系完成指定任务，或优先推进章节主线。提交材料和勾选任务遵守玩家授权设置。",
+                        "Follow BetterQuesting prerequisites to a target or advance a chapter. Submissions and checkboxes respect player approval."),
+                paramsObj(questId, prop("chapterId", "string", "不指定任务时使用的章节 UUID，默认开局章节"),
+                        prop("claimRewards", "boolean", RtsI18n.zhEn("领取固定物品奖励，默认开启。不会替玩家选择奖励。",
+                                "Claim fixed item rewards when approved, enabled by default. Never selects a choice reward.")),
+                        prop("limit", "integer", "最多完成的任务数，1..100。指定任务默认 100，按章节默认 8"))));
         tools.add(fnTool("quest_status", "读取 BetterQuesting。无参数列章节，chapterId 列该章任务，questId 查任务进度。",
                 paramsObj(prop("chapterId", "string", "章节 UUID"), questId)));
         tools.add(fnTool("quest_detect", "对一个任务执行原生检测。有待交材料时请改用 quest_submit。",
@@ -549,6 +626,43 @@ public final class AiToolSchema {
         o.addProperty("name", name != null ? name : "");
         o.addProperty("content", jsonResult != null ? jsonResult : "{}");
         return o;
+    }
+
+    private static JsonObject homeLocation() {
+        return paramsObj(prop("name", "string", "Saved home name"), prop("dimension", "integer", "Dimension ID"),
+                prop("x", "integer", "X"), prop("y", "integer", "Y"), prop("z", "integer", "Z"));
+    }
+
+    private static JsonObject planEntry(boolean source) {
+        var tools = source ? AgentPlan.GATHER : AgentPlan.ACTIONS;
+        var fields = paramsObj(prop("tool", "string", String.join(", ", tools)),
+                prop("arguments", "object", RtsI18n.zhEn("使用该工具的参数", "Arguments for this tool")));
+        var allowed = new JsonArray();
+        for (var name : tools) allowed.add(new com.google.gson.JsonPrimitive(name));
+        fields.getAsJsonObject("tool").add("enum", allowed);
+        var required = new JsonArray();
+        for (var key : java.util.List.of("tool", "arguments")) required.add(new com.google.gson.JsonPrimitive(key));
+        if (source) {
+            var product = paramsObj(prop("registryId", "string", RtsI18n.zhEn("要采集的物品", "Item to gather")),
+                    prop("meta", "integer", "Item metadata"));
+            for (var field : product.entrySet()) fields.add(field.getKey(), field.getValue());
+            var home = new JsonObject();
+            home.addProperty("type", "object");
+            home.addProperty("description", RtsI18n.zhEn("仅用于 mine_vein。按 visit_home 验证落点，未指定矿石坐标时找附近露头，采后回家卸货。",
+                    "Only for mine_vein. Verify the visit_home landing, mine nearby exposed ore if no block is specified, then return and unload."));
+            home.add("properties", homeLocation());
+            var coordinates = new JsonArray();
+            for (var field : home.getAsJsonObject("properties").entrySet())
+                coordinates.add(new com.google.gson.JsonPrimitive(field.getKey()));
+            home.add("required", coordinates);
+            fields.add("home", home);
+            required.add(new com.google.gson.JsonPrimitive("registryId"));
+        }
+        var entry = new JsonObject();
+        entry.addProperty("type", "object");
+        entry.add("properties", fields);
+        entry.add("required", required);
+        return entry;
     }
 
     private static JsonObject fnTool(String name, String description, JsonObject properties, String... required) {

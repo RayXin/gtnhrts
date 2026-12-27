@@ -94,6 +94,10 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
             failureReason = "StructureLib not loaded";
             return Status.FAILED;
         }
+        if (!com.gtnhrts.world.StorageAccessConfig.get().allowsFieldChange(controllerPos)) {
+            failureReason = RtsI18n.zhEn("控制器受保护 ", "Protected controller at ") + controllerPos;
+            return Status.FAILED;
+        }
         TileEntity te = mc.theWorld.getTileEntity(controllerPos.x, controllerPos.y, controllerPos.z);
         if (controller == null) controller = te;
         if (te != controller || !StructureLibBridge.isSurvivalConstructableController(te)) {

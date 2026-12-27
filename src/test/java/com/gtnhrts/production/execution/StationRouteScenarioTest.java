@@ -57,6 +57,7 @@ class StationRouteScenarioTest {
         var multi = grinder(1);
         var single = WorldStation.gtMachine(FEET.offset(2,0,0), MACERATOR, "基础研磨机", 1, 301, -1);
         var stations = List.of(single,multi);
+        stations.forEach(st -> access.setMachineRule(st.pos, StorageAccessConfig.MachineRule.WHITELIST));
         var step = stage(multi,0);
         var plan = ProductionPlan.ok(DUST,12,List.of(step),step.consumedInputs,step.consumedInputs,null);
         var dispatch = new MachineDispatch(plan,new boolean[1],new HashMap<>());
@@ -80,6 +81,7 @@ class StationRouteScenarioTest {
         var protectedStation = grinder(11);
         var compressor = WorldStation.gtMachine(FEET.offset(1,0,0), "gt.recipe.compressor", "压缩机", 1, 301, -1);
         var stations = List.of(first,second,protectedStation,compressor);
+        stations.forEach(st -> access.setMachineRule(st.pos, StorageAccessConfig.MachineRule.WHITELIST));
         access.setMachineRule(protectedStation.pos,StorageAccessConfig.MachineRule.BLACKLIST);
         var step = stage(first,0);
         var plan = ProductionPlan.ok(DUST,12,List.of(step),step.consumedInputs,step.consumedInputs,null);

@@ -6,7 +6,7 @@ import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.production.execution.GtnhToolMatcher;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.world.BlockPos3;
-import com.gtnhrts.world.PassiveBlacklistStore;
+import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.block.Block;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.world.World;
@@ -805,7 +805,8 @@ public final class DemolitionManager {
 
     public static boolean isDemolishableWorldBlock(World world, BlockPos3 pos) {
         if (world == null || pos == null || pos.y < 1 || pos.y > 255) return false;
-        if (!world.blockExists(pos.x, pos.y, pos.z) || PassiveBlacklistStore.get().isBlacklisted(pos)) return false;
+        var access = StorageAccessConfig.get();
+        if (!access.allowsDirectTarget(world, pos)) return false;
         Block b = world.getBlock(pos.x, pos.y, pos.z);
         if (b == null || b.isAir(world, pos.x, pos.y, pos.z) || b.getMaterial().isLiquid()) return false;
         GtnhToolMatcher.BlockRequirement req = GtnhToolMatcher.inspectBlockRequirement(world, pos);

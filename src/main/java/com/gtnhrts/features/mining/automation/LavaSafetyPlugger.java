@@ -8,12 +8,11 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;
-import net.minecraft.block.BlockFalling;
+import com.gtnhrts.features.survival.WorkSupplies;
 import net.minecraft.block.material.Material;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.init.Blocks;
-import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.Vec3;
@@ -226,53 +225,15 @@ public final class LavaSafetyPlugger {
         return null;
     }
 
-    /** 在快捷栏（0..8）中查找装有圆石、石头、地狱岩、泥土或其他安全实心填料方块的槽位。 */
     public static int findFillerHotbarSlot(EntityPlayerSP player) {
         if (player == null || player.inventory == null) return -1;
-        int fallback = -1;
-        for (int i = 0; i < 9; i++) {
-            ItemStack st = player.inventory.mainInventory[i];
-            int rank = fillerRank(st);
-            if (rank == 2) return i;
-            if (rank == 1 && fallback < 0) fallback = i;
-        }
-        return fallback;
+        int index = WorkSupplies.find(player.inventory.mainInventory, WorkSupplies::filler);
+        return index < 9 ? index : -1;
     }
 
     private static int pullFillerToHotbar(Minecraft mc, EntityPlayerSP player) {
-        if (mc == null || player == null || player.inventory == null || mc.playerController == null) return -1;
-        int preferredIdx = -1;
-        int fallbackIdx = -1;
-        for (int i = 9; i < 36; i++) {
-            int rank = fillerRank(player.inventory.mainInventory[i]);
-            if (rank == 2) {
-                preferredIdx = i;
-                break;
-            }
-            if (rank == 1 && fallbackIdx < 0) {
-                fallbackIdx = i;
-            }
-        }
-        int chosenIdx = preferredIdx >= 0 ? preferredIdx : fallbackIdx;
-        if (chosenIdx < 0) return -1;
-        if (HeadlessContainerHelper.swapMainInventoryToHotbar(mc, chosenIdx, 8)
-                || fillerRank(player.inventory.mainInventory[8]) > 0) {
-            return 8;
-        }
-        return -1;
-    }
-
-    /** 首选廉价填料（圆石/地狱岩/泥土/石头）返回 2，任意其他安全不透明非 TE 完整方块返回 1，其余返回 0。 */
-    public static int fillerRank(ItemStack stack) {
-        if (stack == null || stack.stackSize <= 0 || !(stack.getItem() instanceof ItemBlock)) return 0;
-        Block b = ((ItemBlock) stack.getItem()).field_150939_a;
-        if (b == null || b instanceof BlockFalling || b.hasTileEntity(stack.getItemDamage())) return 0;
-        if (b == Blocks.cobblestone || b == Blocks.netherrack || b == Blocks.dirt || b == Blocks.stone) {
-            return 2;
-        }
-        if (b.isOpaqueCube() && b.renderAsNormalBlock() && b.getMaterial().blocksMovement()) {
-            return 1;
-        }
-        return 0;
+        int index = WorkSupplies.find(player.inventory.mainInventory, WorkSupplies::filler);
+        if (index < 9 || !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, index, 8)) return -1;
+        return findFillerHotbarSlot(player);
     }
 }

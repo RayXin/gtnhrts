@@ -23,6 +23,7 @@ final class RecipeSelection {
         int steps;
         int washes;
         long ticks;
+        long oreBalance;
         boolean usesSmeltery;
         boolean usesSingleUse;
         private BlockPos3 previous;
@@ -33,6 +34,8 @@ final class RecipeSelection {
             previous = location;
             steps++;
             if (recipe.kind == RecipeStep.Kind.CAULDRON_WASH) washes++;
+            if (recipe.outputChance == 10000 && RawMaterials.isProcessedOre(recipe.primaryOutput))
+                oreBalance += (long) recipe.primaryOutputCount * batches;
             usesSmeltery |= recipe.isTinkersSmelteryRecipe();
             usesSingleUse |= recipe.usesDisposableTool();
             ticks += WorldStation.estimateDurationTicksOn(station, recipe, batches);
@@ -68,6 +71,8 @@ final class RecipeSelection {
             boolean fallback = false;
             for (RawStage stage : stages) {
                 work.add(stage.recipe, stage.station, stage.batches);
+                for (var used : stage.consumedInputs.entrySet())
+                    if (RawMaterials.isProcessedOre(used.getKey())) work.oreBalance -= used.getValue();
                 fallback |= stage.fallback;
             }
             return new OrderCost(material, work, fallback);
@@ -88,6 +93,8 @@ final class RecipeSelection {
             if (cmp == 0) cmp = Boolean.compare(usesSmeltery, other.usesSmeltery);
             if (cmp == 0) cmp = Boolean.compare(fallback, other.fallback);
             if (cmp == 0) cmp = Double.compare(material, other.material);
+            // 同样消耗最后一块粗矿，研磨后多出的碎矿可供下一单使用。中间工序已用掉的部分不计。
+            if (cmp == 0) cmp = Long.compare(Math.max(0, other.work.oreBalance), Math.max(0, work.oreBalance));
             if (cmp == 0) cmp = Integer.compare(work.washes, other.work.washes);
             if (cmp == 0) cmp = Integer.compare(work.changes, other.work.changes);
             if (cmp == 0) cmp = Integer.compare(work.steps, other.work.steps);

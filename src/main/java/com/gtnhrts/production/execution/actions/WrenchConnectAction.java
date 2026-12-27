@@ -10,6 +10,7 @@ import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.production.execution.GtnhToolMatcher;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StorageAccessConfig;
 import gregtech.api.enums.ToolModes;
 import gregtech.api.interfaces.metatileentity.IConnectable;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
@@ -106,6 +107,14 @@ public final class WrenchConnectAction implements IExecutionStep {
         }
         if (sideIdx >= targetSides.size()) {
             return Status.DONE;
+        }
+
+        var access = StorageAccessConfig.get();
+        var side = targetSides.get(sideIdx);
+        var neighbor = pos.offset(side.offsetX, side.offsetY, side.offsetZ);
+        if (!access.allowsFieldChange(pos) || !access.allowsFieldChange(neighbor)) {
+            failureReason = RtsI18n.zhEn("管线或连接目标受保护 ", "Protected pipe or neighbor at ") + pos;
+            return Status.FAILED;
         }
 
         switch (phase) {
@@ -317,7 +326,7 @@ public final class WrenchConnectAction implements IExecutionStep {
         return HeadlessContainerHelper.swapMainInventoryToHotbar(mc, found, hotbarSlot);
     }
 
-    static boolean matchesTool(ItemStack stack, boolean needWireCutter) {
+    public static boolean matchesTool(ItemStack stack, boolean needWireCutter) {
         if (!GtnhToolMatcher.isToolStackUsable(stack)) return false;
         java.util.Set<String> classes = GtnhToolMatcher.collectToolClasses(stack);
         if (classes.contains(needWireCutter ? "cutter" : "wrench")) {

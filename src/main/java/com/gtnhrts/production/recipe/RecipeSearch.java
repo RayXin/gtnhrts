@@ -710,6 +710,26 @@ final class RecipeSearch {
             options.add(option);
         }
 
+        Snapshot winningState = null;
+        List<RawStage> winningStages = null;
+        RecipeTreeNode winningTree = null;
+        CandidateOption winningOption = null;
+        OrderCost bestCost = null;
+        var lots = pinned == null ? oreLots(target, neededCount, targetCandidates, visiting) : List.<OreLot>of();
+        if (!lots.isEmpty() && lots.stream().mapToLong(OreLot::yieldCount).sum() >= neededCount) {
+            var start = new Snapshot(this);
+            winningTree = smeltOreLots(target, neededCount, lots, depth, visiting);
+            if (winningTree != null) {
+                if (options.isEmpty()) return winningTree;
+                // 和能整单完成的机器路线比较总耗材，不能因为有多种原矿就跳过增产工序。
+                var firstLot = winningTree.children.get(0);
+                winningOption = new CandidateOption(firstLot.recipe, firstLot.station, firstLot.batches, 1);
+                winningOption.cost = bestCost = chainCost(start);
+                winningState = new Snapshot(this);
+                winningStages = new ArrayList<>(stages);
+            }
+            start.restore(this);
+        }
         if (options.isEmpty()) {
             // 仅在无祖先访问栈、无凿子禁令且未锁定特定冶炼炉的纯粹上下文中才允许写入全局不可合成记忆集
             if (visiting.isEmpty() && !forbidChiselRecipes && activeSmelteryLock == null) {
@@ -718,7 +738,7 @@ final class RecipeSearch {
             return null;
         }
 
-        if (options.size() > 1) {
+        if (options.size() > 1 || winningTree != null) {
             if (pinned == null) RecipeSelection.preferIndustrialFurnace(options);
             rankOptions(options, target, neededCount, pinned, visiting);
         }
@@ -746,12 +766,11 @@ final class RecipeSearch {
                 && diverse.stream().anyMatch(option -> !option.readyFromStock);
         boolean checkUpstream = depth > 0 && !PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned) && diverse.size() > 1
                 && !(recipeSource instanceof PlanDiagnostics.Replay);
-        Snapshot winningState = null;
-        List<RawStage> winningStages = null;
-        RecipeTreeNode winningTree = null;
-        CandidateOption winningOption = null;
-        OrderCost bestCost = null;
         int comparisonLimit = Integer.MAX_VALUE;
+        if (winningTree != null) {
+            comparisonLimit = Math.min(activeBranchNodeLimit, searchNodes + MAX_ROUTE_NODES);
+            compareRootCosts = true;
+        }
         int position = choices == null ? -1 : choices.position(diverse.size());
         int first = choices == null ? 0 : choices.first(position);
         try {
@@ -1197,6 +1216,145 @@ final class RecipeSearch {
             optionalReplay = false;
             choices = null;
         }
+    }
+
+    private record OreStep(RecipeStep recipe, WorldStation station, int units, ItemKey mold) {}
+    /** 从成品往回记录工序，例如锭、粒、粉碎矿。每一步只计必出的主产物。 */
+    private record OreLot(ItemKey source, int count, List<OreStep> steps) {
+        long yieldCount() {
+            long amount = count;
+            for (int i = steps.size() - 1; i >= 0; i--) {
+                var step = steps.get(i);
+                amount = Math.min(Integer.MAX_VALUE, amount / step.units * step.recipe.primaryOutputCount);
+            }
+            return amount;
+        }
+        double yieldPerOre() { return (double) yieldCount() / count; }
+    }
+
+    private List<OreLot> oreLots(ItemKey target, int needed, List<RecipeStep> choices, Set<ItemKey> visiting) {
+        if (needed <= 1 || target.oreTags.stream().noneMatch(tag -> tag.startsWith("ingot"))) return List.of();
+        if (stock.keySet().stream().filter(k -> RawMaterials.isProcessedOre(k) || RawMaterials.isMinedOre(k))
+                .limit(2).count() < 2) return List.of();
+        Map<ItemKey, OreLot> lots = new LinkedHashMap<>();
+        boolean grind = stations.stream().anyMatch(s -> "gt.recipe.macerator".equals(s.machineId));
+        var molds = new HashSet<ItemKey>();
+        for (var recipe : choices) {
+            if (!recipe.primaryOutput.equals(target)) continue;
+            if (recipe.kind == RecipeStep.Kind.SMELTING) {
+                traceOre(recipe, List.of(), grind, visiting, lots);
+            } else if ("gt.recipe.alloysmelter".equals(recipe.machineId) && recipe.outputChance == 10000
+                    && recipe.inputs.size() == 2) {
+                // 一份粉碎铁矿烧出 10 粒。有现成的锭模时，9 粒可重铸成 1 锭。
+                var first = recipe.inputs.get(0);
+                var material = first.nonConsumed ? recipe.inputs.get(1) : first;
+                var form = first.nonConsumed ? first : recipe.inputs.get(1);
+                if (!form.nonConsumed || material.nonConsumed || material.count != 9 || recipe.primaryOutputCount != 1) continue;
+                ItemKey mold = findExistingAlternative(form);
+                if (mold == null) continue;
+                var caster = findBestStationFor(recipe);
+                if (caster == null) continue;
+                for (var nugget : material.alternatives) {
+                    if (nugget.oreTags.stream().noneMatch(t -> t.startsWith("nugget")) || !molds.add(nugget)) continue;
+                    var cast = new OreStep(recipe, caster, material.count, mold);
+                    for (var furnace : applyStrictPinFilter(recipesFor(nugget), lookupPinned(nugget))) {
+                        if (furnace.kind == RecipeStep.Kind.SMELTING && furnace.primaryOutput.equals(nugget))
+                            traceOre(furnace, List.of(cast), grind, visiting, lots);
+                    }
+                }
+            }
+        }
+        if (lots.size() < 2) return List.of();
+        // 已加工的矿先用掉，避免和下一阶段刚研磨的中间产物重复记账。
+        return lots.values().stream().sorted(Comparator.<OreLot, Boolean>comparing(l -> RawMaterials.isProcessedOre(l.source))
+                .thenComparingDouble(OreLot::yieldPerOre).thenComparingInt(OreLot::count).reversed()
+                .thenComparing(l -> l.source.canonicalKey())).toList();
+    }
+
+    private void traceOre(RecipeStep recipe, List<OreStep> downstream, boolean grind,
+                          Set<ItemKey> visiting, Map<ItemKey, OreLot> lots) {
+        if (recipe.inputs.size() != 1 || recipe.outputChance != 10000 || recipe.primaryOutputCount <= 0) return;
+        var input = recipe.inputs.get(0);
+        if (input.nonConsumed || input.count != 1) return;
+        for (var ore : input.alternatives) {
+            boolean processed = RawMaterials.isProcessedOre(ore);
+            if (!processed && !RawMaterials.isMinedOre(ore)) continue;
+            int available = getAvailableStockForCurrentLock(ore, visiting);
+            // 粗矿最多经过两次研磨，或先研磨再烧粒、重铸。
+            boolean upstream = grind && processed && downstream.size() < 2;
+            if (available <= 0 && !upstream) continue;
+            var station = findBestStationFor(recipe);
+            if (station == null) continue;
+            var path = new ArrayList<>(downstream);
+            path.add(new OreStep(recipe, station, 1, null));
+            if (available > 0) {
+                var lot = new OreLot(ore, available, path);
+                // 同一种矿石只能在直接烧炼和增产路线中选一条。
+                if (lot.yieldCount() > 0) lots.merge(ore, lot, (a, b) -> a.yieldCount() > b.yieldCount()
+                        || a.yieldCount() == b.yieldCount() && a.steps.size() <= b.steps.size() ? a : b);
+            }
+            if (upstream) for (var mill : applyStrictPinFilter(recipesFor(ore), lookupPinned(ore))) {
+                if ("gt.recipe.macerator".equals(mill.machineId) && mill.primaryOutput.equals(ore))
+                    traceOre(mill, path, true, visiting, lots);
+            }
+        }
+    }
+
+    private RecipeTreeNode smeltOreLots(ItemKey target, int needed, List<OreLot> ordered, int depth, Set<ItemKey> visiting) {
+        var nodes = new ArrayList<RecipeTreeNode>();
+        int made = 0;
+        visiting.add(target);
+        try {
+            for (var lot : ordered) {
+                int quantity = (int) Math.min(needed - made, lot.yieldCount());
+                var last = lot.steps.get(0);
+                int runs = batchesFor(last.recipe, quantity);
+                var node = tryExecuteCandidate(new CandidateOption(last.recipe, last.station, runs, 1), quantity, depth, visiting);
+                if (node == null) break;
+                nodes.add(node);
+                made += runs * last.recipe.primaryOutputCount;
+                if (made >= needed) return new RecipeTreeNode(target, needed, 0, made, null, null, 0, false, false,
+                        RtsI18n.zhEn("分批冶炼", "Smelt ore lots"), nodes);
+            }
+        } finally {
+            visiting.remove(target);
+        }
+        return null;
+    }
+
+    private void previewOreLots(ItemKey target, int needed, List<RecipeStep> choices, ShortageRoutes routes) {
+        var lots = oreLots(target, needed, choices, Set.of());
+        if (lots.isEmpty()) return;
+        var inventory = new ShortageInventory(stock, mirroredContainers, null);
+        var nodes = new ArrayList<RecipeTreeNode>();
+        long extra = Math.max(0, needed - lots.stream().mapToLong(OreLot::yieldCount).sum());
+        int made = 0;
+        for (var lot : lots) {
+            boolean extend = lot == lots.get(lots.size() - 1) || !RawMaterials.isProcessedOre(lot.source());
+            int quantity = (int) Math.min(needed - made, lot.yieldCount() + (extend ? extra : 0));
+            if (extend) extra = 0;
+            var node = previewOreStep(lot, 0, quantity, inventory);
+            nodes.add(node);
+            made += node.craftedCount;
+            if (made >= needed) break;
+        }
+        routes.consider(new RecipeTreeNode(target, needed, 0, made, null, null, 0, false,
+                nodes.stream().anyMatch(node -> node.missing), RtsI18n.zhEn("分批冶炼", "Smelt ore lots"), nodes), inventory);
+    }
+
+    private RecipeTreeNode previewOreStep(OreLot lot, int index, int quantity, ShortageInventory inventory) {
+        if (index == lot.steps.size()) {
+            int have = inventory.take(List.of(lot.source), quantity, 1, Set.of(), null, new LinkedHashMap<>()).taken;
+            return have == quantity ? RecipeTreeNode.fromStock(lot.source, quantity, false)
+                    : shortage(lot.source, quantity, have, false);
+        }
+        var step = lot.steps.get(index);
+        int runs = batchesFor(step.recipe, quantity);
+        var input = previewOreStep(lot, index + 1, (int) Math.min(Integer.MAX_VALUE, (long) runs * step.units), inventory);
+        var children = step.mold == null ? List.of(input) : List.of(input, RecipeTreeNode.fromStock(step.mold, 1, true));
+        return new RecipeTreeNode(step.recipe.primaryOutput, quantity, 0, runs * step.recipe.primaryOutputCount,
+                step.recipe, step.station, runs, false, input.missing,
+                RecipeTreeNode.productionNote(step.recipe, step.station, runs, false), children);
     }
 
     private RecipeTreeNode tryExecuteCandidate(CandidateOption opt, int neededCount, int depth, Set<ItemKey> visiting) {
@@ -2416,6 +2574,7 @@ final class RecipeSearch {
             return RecipeTreeNode.unverifiedLeaf(target, neededCount, 0, false);
         }
         ShortageRoutes routes = new ShortageRoutes(materialReachability);
+        if (pinned == null) previewOreLots(target, neededCount, matching, routes);
         while (routes.next()) {
             checkCancelled();
             ShortageInventory inventory = new ShortageInventory(stock, mirroredContainers,
@@ -3919,6 +4078,19 @@ final class RecipeSearch {
         return d != null ? d : -1;
     }
 
+    /** 可循环打水时，按当前可用的桶比较路线，不能按从头制桶的工序数淘汰候选。 */
+    private boolean canRefill(RecipeStep recipe, ItemKey water, int perBatch, int total, Map<ItemKey, Integer> pool) {
+        if (!water.isFilledWaterBucket()) return false;
+        var empty = filledBucketEmptyContainer(water);
+        int available = pool.getOrDefault(empty, 0);
+        if (available < perBatch || available < total && recipe.extraOutputs.stream()
+                .noneMatch(out -> out.item.equals(empty) && out.count >= perBatch)) return false;
+        for (var fill : recipesFor(water)) {
+            if (fill.kind == RecipeStep.Kind.WATER_FILL && findBestStationFor(fill) != null) return true;
+        }
+        return false;
+    }
+
     /**
      * 计算候选配方中所有现成库存尚不足的待合成输入的最大固有波次，并由 {@link ForwardWavePolicy} 给出逆向回磨/拆解惩罚等级。
      */
@@ -3945,6 +4117,10 @@ final class RecipeSearch {
             for (ItemKey alt : spec.alternatives) {
                 if (alt == null || RecipeSelection.matchesAnyVisiting(alt, visiting)) continue;
                 if (stockMap == stock && reachability != null && !reachability.isReachable(alt)) continue;
+                if (canRefill(step, alt, spec.count, req, stockMap)) {
+                    bestAltWave = 0;
+                    break;
+                }
                 int w = getIntrinsicWave(alt);
                 if (w >= 0 && w < bestAltWave) {
                     bestAltWave = w;

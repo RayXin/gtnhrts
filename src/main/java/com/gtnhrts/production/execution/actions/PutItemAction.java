@@ -4,6 +4,7 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.FunctionalDrawer;
+import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
@@ -147,6 +148,16 @@ public final class PutItemAction implements IExecutionStep {
         terminalStack = stack.copy();
         walkAction.reservePlayerSlot(slot);
     }
+
+    static PutItemAction transfer(BlockPos3 pos, ItemKey item, ItemStack sample, int amount) {
+        var put = new PutItemAction(pos, item, amount);
+        put.terminalStack = sample.copy();
+        return put;
+    }
+
+    static boolean sameKind(ItemStack sample, ItemStack stack) {
+        return stack != null && sample.isItemEqual(stack) && ItemStack.areItemStackTagsEqual(sample, stack);
+    }
     private final ItemKey itemKey;
     private int remainingCount;
     private final WalkAndOpenAction walkAction;
@@ -197,7 +208,7 @@ public final class PutItemAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 drawer = FunctionalDrawerAction.liquid(mc, targetPos, host, terminalSlot, terminalStack, clicker, tank, drain);
-            } else if (FunctionalDrawer.isDrawer(host))
+            } else if (StorageDrawerBridge.hasItemFace(host))
                 drawer = new FunctionalDrawerAction(mc, targetPos, host, itemKey, remainingCount, terminalSlot, terminalStack, clicker);
         }
         if (drawer != null) {
@@ -206,6 +217,7 @@ public final class PutItemAction implements IExecutionStep {
             return result;
         }
         if (!StorageAccessConfig.get().canPutDirectly(targetPos)
+                || terminalStack == null && !StorageAccessConfig.get().allowsDirectTarget(mc.theWorld, targetPos)
                 || drain != null && StationRegistry.get().isAutomationBufferStorage(mc.theWorld, targetPos)
                 || (terminalSlot >= 0 && !StationRegistry.get().acceptsTerminalDeposit(targetPos,
                         com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) {
@@ -384,9 +396,8 @@ public final class PutItemAction implements IExecutionStep {
                 }
                 Slot src = null;
                 for (Slot ps : playerSlots) {
-                    if (terminalSlot >= 0 && (ps.getSlotIndex() != terminalSlot || !ps.getHasStack()
-                            || !terminalStack.isItemEqual(ps.getStack())
-                            || !ItemStack.areItemStackTagsEqual(terminalStack, ps.getStack()))) continue;
+                    if (terminalSlot >= 0 && ps.getSlotIndex() != terminalSlot) continue;
+                    if (terminalStack != null && !sameKind(terminalStack, ps.getStack())) continue;
                     if (ps.getHasStack() && ItemKeyAdapter.stackMatches(ps.getStack(), itemKey)) {
                         src = ps;
                         break;

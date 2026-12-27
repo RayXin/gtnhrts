@@ -740,11 +740,8 @@ public final class ProductionJob {
         }
         if (cursorReturn != null) return RtsI18n.zhEn("正在收好光标物品并核对进度", "Returning held items and checking progress");
         if (furnaceSuspended) {
-            String keyLbl = safeStopKeyLabel();
             if (furnaceReadyNotified) {
-                return RtsI18n.zhEn(
-                        "烧制已完成 · 按 [" + keyLbl + "] 继续收集",
-                        "Smelting complete · Press [" + keyLbl + "] to collect");
+                return RtsI18n.zhEn("烧制已完成，正在核对产物", "Smelting complete. Checking output");
             }
             long maxRemTicks = 0L;
             for (ActiveMachineRun r : runningStages.values()) {
@@ -753,11 +750,11 @@ public final class ProductionJob {
             }
             long secs = Math.max(1L, (maxRemTicks + 19L) / 20L);
             if (isSteamSuspended()) return RtsI18n.zhEn(
-                    "蒸汽加工挂起中（约 " + secs + " 秒）· 按 [" + keyLbl + "] 继续",
-                    "Steam processing suspended (~" + secs + "s) · Press [" + keyLbl + "] to resume");
+                    "蒸汽加工中（约 " + secs + " 秒），完成后自动收取",
+                    "Steam processing (~" + secs + "s). Output will be collected automatically");
             return RtsI18n.zhEn(
-                    "熔炉烧制挂起中（约 " + secs + " 秒）· 按 [" + keyLbl + "] 继续",
-                    "Furnace smelting suspended (~" + secs + "s) · Press [" + keyLbl + "] to resume");
+                    "熔炉烧制中（约 " + secs + " 秒），完成后自动收取",
+                    "Smelting (~" + secs + "s). Output will be collected automatically");
         }
         if (activeStep != null) {
             return activeStep.getStatusText();
@@ -978,14 +975,14 @@ public final class ProductionJob {
                             long secs = Math.max(1L, (maxRemainingTicks + 19L) / 20L);
                             String keyLbl = RtsKeyHandler.stopAllKeyLabel();
                             boolean steam = isSteamSuspended();
-                            String title = steam ? RtsI18n.zhEn("蒸汽加工挂起", "Steam Processing Suspended")
-                                    : RtsI18n.zhEn("熔炉挂起", "Furnace Suspended");
+                            String title = steam ? RtsI18n.zhEn("蒸汽加工中", "Steam processing")
+                                    : RtsI18n.zhEn("熔炉烧制中", "Smelting");
                             String msg = RtsI18n.zhEn(
                                     (steam ? "蒸汽加工中" : "熔炉烧制中") + "（约 " + secs + " 秒），已释放视角 · 完成后自动收取，按 [" + keyLbl + "] 可继续",
                                     (steam ? "Steam processing" : "Furnace smelting") + " (~" + secs + "s) · Camera released. Collecting automatically. Press [" + keyLbl + "] to resume");
                             MuoniumIslandBridge.publishNotice(title,
-                                    RtsI18n.zhEn("约 " + secs + " 秒 · 按[" + keyLbl + "]继续",
-                                            "~" + secs + "s · Press [" + keyLbl + "] to resume"),
+                                    RtsI18n.zhEn("约 " + secs + " 秒，完成后自动收取",
+                                            "~" + secs + "s. Output will be collected automatically"),
                                     "info");
                             Builder3DHud.postGlobalToast(msg);
                             TaskManager.sendChat(EnumChatFormatting.AQUA + "[GTNH-RTS] " + msg);
@@ -5195,7 +5192,7 @@ public final class ProductionJob {
                 recoveryFluid = name;
                 recoveryDestination = tank;
                 recoveryFetch = new StorageFetchAction(pos, Collections.singletonMap(key, 1), tank.pos)
-                        .forCellReturn(stack -> {
+                        .onlyMatching(stack -> {
                             FluidStack actual = FluidDisposeAction.filledUniversalCell(stack);
                             return actual != null && actual.amount == fs.amount && actual.isFluidEqual(fs)
                                     && actual.amount < ItemKeyAdapter.getContainerCapacity(stack)

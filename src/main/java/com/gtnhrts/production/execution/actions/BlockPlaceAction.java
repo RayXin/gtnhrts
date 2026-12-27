@@ -11,6 +11,7 @@ import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.pathing.PathExecutor;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.gui.InventoryReturnSync;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;
@@ -105,6 +106,8 @@ public final class BlockPlaceAction implements IExecutionStep {
         switch (phase) {
             case INIT: {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
+                // 关箱后窗口 0 的补发包可能把刚换回背包的上一种建材覆盖成旧值。
+                if (InventoryReturnSync.waiting(mc.thePlayer)) return Status.RUNNING;
                 if (findItemSlotInInventory(mc.thePlayer) < 0) {
                     failureReason = RtsI18n.trf("gtnhrts.place.missing_item",
                             "Item %s not in inventory", projection.itemKey.displayName);

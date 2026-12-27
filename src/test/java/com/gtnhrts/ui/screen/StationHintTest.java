@@ -42,6 +42,7 @@ class StationHintTest {
                 List.of(), List.of(), false, ItemKey.fluid("molten.cupronickel"), 144, List.of());
         var lv = WorldStation.gtMachine(pos, map, "LV", 1, 511, -1);
         var mv = WorldStation.gtMachine(pos, map, "MV", 2, 512, -1);
+        access.setMachineRule(pos, StorageAccessConfig.MachineRule.WHITELIST);
         String tier = RecipeTreeCanvas.stationHint(recipe, List.of(lv), access, pos);
         assertTrue(tier.contains("T1") && tier.contains("T2"), tier);
         String ready = RecipeTreeCanvas.stationHint(recipe, List.of(lv, mv), access, pos);

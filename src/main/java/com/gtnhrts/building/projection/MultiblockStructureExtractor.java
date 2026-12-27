@@ -5,6 +5,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy;
 import cpw.mods.fml.common.registry.GameData;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
@@ -107,6 +108,26 @@ public final class MultiblockStructureExtractor {
         public int recommendedLiftY() {
             return Math.max(0, -minY);
         }
+
+        /** 手动投影和 Agent 预览使用同一组相对坐标、朝向和放置顺序。 */
+        public List<GhostProjection> projections(BlockPos3 origin, int rotation, String label, int dimension) {
+            var facing = ForgeDirection.getOrientation(PureMath.rotateFacing(ForgeDirection.NORTH.ordinal(), rotation));
+            var sorted = new ArrayList<>(blocks);
+            sorted.sort(java.util.Comparator.comparingInt((BlockSpec b) -> b.dy).thenComparing(b -> b.isController));
+            var batch = new ArrayList<GhostProjection>(sorted.size());
+            for (var spec : sorted) {
+                int[] off = PureMath.rotateOffset(spec.dx, spec.dy, spec.dz, rotation);
+                var key = ItemKey.of(spec.registryId, spec.meta, spec.displayName);
+                var proto = ItemKeyAdapter.toStack(key, 1);
+                if (proto == null) throw new IllegalArgumentException(RtsI18n.zhEn(
+                        "未加入建造队列，无法识别材料 ", "Build not queued. Unknown material ") + spec.displayName);
+                var resolved = ItemKeyAdapter.fromStack(proto);
+                var side = spec.isController ? facing : spec.facesUp ? ForgeDirection.UP : ForgeDirection.UNKNOWN;
+                batch.add(new GhostProjection(origin.offset(off[0], off[1], off[2]), resolved == null ? key : resolved,
+                        proto, side, label, dimension));
+            }
+            return batch;
+        }
     }
 
     /**
@@ -145,6 +166,21 @@ public final class MultiblockStructureExtractor {
     /** 纯 Java 内置多方块结构模板（零 Minecraft 导入）。 */
     public static final class BuiltInTemplates {
         private BuiltInTemplates() {}
+
+        /** 焦炉可全部使用砖，砖高炉的烟道一直通到顶。与成型检测共用空腔规则。 */
+        static MultiblockBlueprint brickFurnace(ItemKey controller, ItemKey casing, boolean blast) {
+            if (controller == null || casing == null) return null;
+            List<BlockSpec> blocks = new ArrayList<>();
+            for (int y = -1; y <= (blast ? 2 : 1); y++) {
+                for (int x = -1; x <= 1; x++) for (int z = 0; z <= 2; z++) {
+                    if (PrimitiveMultiblockPolicy.isInteriorHollowCell(blast, x, y, z - 1)) continue;
+                    boolean main = x == 0 && y == 0 && z == 0;
+                    ItemKey part = main ? controller : casing;
+                    blocks.add(new BlockSpec(x, y, z, part.registryId, part.meta, part.displayName, main, false));
+                }
+            }
+            return new MultiblockBlueprint("gt5u:" + controller.canonicalKey(), controller.displayName, blocks);
+        }
 
         /** 对齐 GT 的 main 结构与控制器偏移。整层仓室提示可能没有任何实体外壳可供推断。 */
         static MultiblockBlueprint gtShell(ItemKey controller, ItemKey casing, ItemKey coil, ItemKey muffler) {
@@ -234,6 +270,24 @@ public final class MultiblockStructureExtractor {
         }
     }
 
+    public static MultiblockBlueprint completeStructure(ItemStack controller, World world) {
+        var bp = isConstructable(controller) ? extract(controller, world) : null;
+        if (bp == null || bp.blocks.size() < 2 || bp.blocks.stream().anyMatch(b -> b.isOptionalHatch))
+            throw new IllegalArgumentException(RtsI18n.zhEn("结构不完整或需要指定仓室，请在建造模式核对",
+                    "Review the structure and hatch positions in build mode"));
+        return bp;
+    }
+
+    public static int rotation(ForgeDirection facing) {
+        return switch (facing) {
+            case NORTH -> 0;
+            case EAST -> 1;
+            case SOUTH -> 2;
+            case WEST -> 3;
+            default -> throw new IllegalArgumentException(RtsI18n.zhEn("请选择水平朝向", "Choose a horizontal facing"));
+        };
+    }
+
     public static MultiblockBlueprint extract(ItemStack stack, World world) {
         if (stack == null || stack.getItem() == null) return null;
         String lang = RtsI18n.activeLanguageCode();
@@ -297,8 +351,16 @@ public final class MultiblockStructureExtractor {
             if (!(template instanceof com.gtnewhorizon.structurelib.alignment.constructable.IConstructable)) {
                 return null;
             }
-            // 仅为 GT 原版这两个精确类型使用固定布局，分支或自定义子类仍按其自己的 construct 提取。
+            // GT 派生机型仍按自己的 construct 提取。
             String type = template.getClass().getName();
+            if ("gregtech.common.tileentities.machines.multi.MTECokeOven".equals(type)) {
+                return BuiltInTemplates.brickFurnace(controllerKey,
+                        ItemKeyAdapter.fromStack(gregtech.api.enums.ItemList.CokeOvenCasing.get(1L)), false);
+            }
+            if ("gregtech.common.tileentities.machines.multi.MTEBrickedBlastFurnace".equals(type)) {
+                return BuiltInTemplates.brickFurnace(controllerKey,
+                        ItemKeyAdapter.fromStack(gregtech.api.enums.ItemList.Casing_Firebricks.get(1L)), true);
+            }
             if ("gregtech.common.tileentities.machines.multi.MTEElectricBlastFurnace".equals(type)) {
                 var coil = ItemKeyAdapter.fromStack(gregtech.api.enums.ItemList.Casing_Coil_Cupronickel.get(1L));
                 var muffler = ItemKeyAdapter.fromStack(gregtech.api.enums.ItemList.Hatch_Muffler_LV.get(1L));

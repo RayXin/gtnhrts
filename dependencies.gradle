@@ -4,7 +4,9 @@ dependencies {
     compileOnly("com.github.GTNewHorizons:Navigator:1.1.10:dev") { transitive = false }
     compileOnly("it.unimi.dsi:fastutil:8.5.18") { transitive = false }
     compileOnly("com.github.GTNewHorizons:LogisticsPipes:1.5.39-GTNH:dev") { transitive = false }
-    compileOnly("com.github.GTNewHorizons:BetterQuesting:3.8.92-GTNH:dev") { transitive = false }
+    def betterQuesting = "com.github.GTNewHorizons:BetterQuesting:3.8.92-GTNH:dev"
+    compileOnly(betterQuesting) { transitive = false }
+    testImplementation(betterQuesting) { transitive = false }
     compileOnly("com.github.GTNewHorizons:jabel-javac-plugin:1.0.2-GTNH") { transitive = false }
 
     // 编译和开发客户端共用同一组 GTNH 版本，以便在普通 runClient25 中测试矿脉预测。

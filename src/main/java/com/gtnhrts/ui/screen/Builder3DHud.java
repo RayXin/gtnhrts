@@ -890,37 +890,15 @@ public final class Builder3DHud {
         BlockPos3 base = pinnedMultiblockAnchor;
         int liftY = bp.recommendedLiftY();
         int rot = multiblockRotSteps;
-        int facingOrd = MultiblockStructureExtractor.PureMath.rotateFacing(
-                ForgeDirection.NORTH.ordinal(), rot);
-        ForgeDirection ctrlFacing = (facingOrd >= 0 && facingOrd < ForgeDirection.VALID_DIRECTIONS.length)
-                ? ForgeDirection.VALID_DIRECTIONS[facingOrd] : ForgeDirection.NORTH;
         String groupLabel = RtsI18n.zhEn("多方块:", "Multiblock:") + bp.displayName + "@" + base.x + "," + (base.y + liftY) + "," + base.z;
         int dimId = ProjectionManager.dimensionOf(mc.theWorld);
-
-        List<MultiblockStructureExtractor.BlockSpec> sorted = new ArrayList<>(bp.blocks);
-        sorted.sort((a, b) -> {
-            int cmp = Integer.compare(a.dy, b.dy);
-            if (cmp != 0) return cmp;
-            return Boolean.compare(a.isController, b.isController);
-        });
-        List<GhostProjection> batch = new ArrayList<>(sorted.size());
-        int hatchPlaceholders = 0;
-        for (MultiblockStructureExtractor.BlockSpec spec : sorted) {
-            if (spec.isOptionalHatch) hatchPlaceholders++;
-            int[] off = MultiblockStructureExtractor.PureMath.rotateOffset(
-                    spec.dx, spec.dy, spec.dz, rot);
-            BlockPos3 wp = new BlockPos3(base.x + off[0], base.y + liftY + off[1], base.z + off[2]);
-            ItemKey ik = ItemKey.of(spec.registryId, spec.meta, spec.displayName);
-            ItemStack proto = ItemKeyAdapter.toStack(ik, 1);
-            if (proto == null) {
-                showToast(RtsI18n.zhEn("未加入建造队列，无法识别材料 ", "Build not queued. Unknown material ") + spec.displayName);
-                return false;
-            }
-            ItemKey resolvedKey = ItemKeyAdapter.fromStack(proto);
-            if (resolvedKey == null) resolvedKey = ik;
-            batch.add(new GhostProjection(
-                    wp, resolvedKey, proto, spec.isController ? ctrlFacing : spec.facesUp ? ForgeDirection.UP : ForgeDirection.UNKNOWN,
-                    groupLabel, dimId));
+        long hatchPlaceholders = bp.blocks.stream().filter(spec -> spec.isOptionalHatch).count();
+        List<GhostProjection> batch;
+        try {
+            batch = bp.projections(base.up(liftY), rot, groupLabel, dimId);
+        } catch (IllegalArgumentException error) {
+            showToast(error.getMessage());
+            return false;
         }
         var result = ProjectionManager.get().addStructure(mc.theWorld, batch, groupLabel);
         if (result.conflicts() > 0) {

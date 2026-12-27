@@ -66,10 +66,9 @@ final class FurnaceRecipeReader {
 
     static void collect(List<IndexedFurnace> list, List<RecipeStep> out) {
         if (list == null || list.isEmpty()) return;
-        int limit = Math.min(256, list.size());
-        if (list.size() > limit) InGameRecipeSource.reportLimit("furnace recipes", limit, list.size());
         int cookTicks = CutCornersFurnaceTiming.currentTicks();
-        for (IndexedFurnace entry : list.subList(0, limit)) {
+        // 铁锭的来源超过 400 条。截取哈希表前 256 条会随启动顺序漏掉粗矿和粉碎矿。
+        for (IndexedFurnace entry : list) {
             ItemKey inKey = ItemKeyAdapter.fromStack(entry.input);
             ItemKey outKey = ItemKeyAdapter.fromStack(entry.output);
             if (inKey == null || outKey == null) continue;

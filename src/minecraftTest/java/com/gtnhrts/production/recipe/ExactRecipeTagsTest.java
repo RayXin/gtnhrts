@@ -8,6 +8,23 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ExactRecipeTagsTest {
+    @Test void namedStockIsNotConsumedAsAnOrdinaryIngredient() {
+        var raw = new ItemStack(new Item(), 3, 1);
+        var saved = raw.copy();
+        saved.setStackDisplayName("纪念品@1");
+        var other = raw.copy();
+        other.setStackDisplayName("纪念品@2");
+        var named = ItemKeyAdapter.fromStack(saved);
+        var regular = ItemKey.of(ItemKeyAdapter.getCachedRegistryId(raw.getItem()), 1);
+        assertNotEquals(regular, named);
+        assertFalse(named.matches(regular));
+        assertFalse(ItemKeyAdapter.stackMatches(saved, regular));
+        assertFalse(ItemKeyAdapter.stackMatchesRecipeOutput(saved, regular));
+        assertFalse(ItemKeyAdapter.stackMatches(other, named));
+        assertFalse(ItemKeyAdapter.stackMatches(raw, named));
+        assertTrue(ItemKeyAdapter.stackMatches(saved.copy(), named));
+    }
+
     @Test void differentNbtNeverCountsAsTheRequestedVariant() {
         Item item = new Item();
         ItemStack a = new ItemStack(item, 1, 4);

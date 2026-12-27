@@ -43,7 +43,7 @@ class AiApiIntegrationTest {
     @Test
     void toolSchemasAndFuzzySearchScoreChineseGtnhItems() {
         JsonArray tools = AiToolSchema.buildOpenAiToolsJson();
-        assertEquals(30, tools.size(), "Expected all 30 GTNH-RTS AI tools");
+        assertEquals(41, tools.size());
 
         boolean hasStartCraft = false;
         boolean hasSearchItems = false;
@@ -59,6 +59,28 @@ class AiApiIntegrationTest {
             String name = fn.get("name").getAsString();
             assertFalse(fn.get("description").getAsString().isEmpty());
             assertTrue(fn.get("parameters").isJsonObject());
+            if ("run_plan".equals(name)) {
+                var item = fn.getAsJsonObject("parameters").getAsJsonObject("properties")
+                        .getAsJsonObject("jobs").getAsJsonObject("items");
+                var fields = item.getAsJsonObject("properties");
+                assertEquals("object", fields.getAsJsonObject("arguments").get("type").getAsString());
+                for (var key : item.getAsJsonArray("required")) assertTrue(fields.has(key.getAsString()));
+                var values = fields.getAsJsonObject("tool").getAsJsonArray("enum").toString();
+                assertTrue(values.contains("mine_vein"));
+                assertTrue(values.contains("visit_home"));
+                assertTrue(values.contains("return_home"));
+                assertFalse(values.contains("run_plan"));
+            }
+            if ("visit_home".equals(name)) {
+                var params = fn.getAsJsonObject("parameters");
+                assertEquals(5, params.getAsJsonArray("required").size());
+                assertEquals("integer", params.getAsJsonObject("properties").getAsJsonObject("dimension").get("type").getAsString());
+            }
+            if ("return_home".equals(name)) {
+                var properties = fn.getAsJsonObject("parameters").getAsJsonObject("properties");
+                assertEquals(1, properties.entrySet().size());
+                assertEquals("boolean", properties.getAsJsonObject("unload").get("type").getAsString());
+            }
             if ("start_craft".equals(name)) hasStartCraft = true;
             if ("search_items".equals(name)) hasSearchItems = true;
             if ("configure_storage".equals(name)) hasConfigureStorage = true;
@@ -104,7 +126,7 @@ class AiApiIntegrationTest {
         mockLlm.createContext("/v1/chat/completions", ex -> {
             String reqBody = readUtf8(ex.getRequestBody());
             JsonObject reqJson = new JsonParser().parse(reqBody).getAsJsonObject();
-            assertTrue(reqJson.has("tools") && reqJson.getAsJsonArray("tools").size() == 30);
+            assertTrue(reqJson.has("tools") && reqJson.getAsJsonArray("tools").size() == AiToolSchema.getExposedToolCount());
 
             int round = callCount.incrementAndGet();
             String resp;
@@ -120,10 +142,7 @@ class AiApiIntegrationTest {
                         + "\"tool_calls\":[{\"id\":\"call_craft_2\",\"type\":\"function\","
                         + "\"function\":{\"name\":\"start_craft\",\"arguments\":\"{\\\"registryId\\\":\\\"gregtech:gt.blockmachines\\\",\\\"meta\\\":140,\\\"count\\\":1}\"}}]}}]}";
             } else {
-                // 第 3 轮：最终中文确认回复（工具返回结果作为 JSON 编码字符串封装在 role=tool 消息内）
-                assertTrue(reqBody.contains("started") && reqBody.contains("砖高炉"));
-                resp = "{\"choices\":[{\"message\":{\"role\":\"assistant\","
-                        + "\"content\":\"已为您调用模组启动自动合成 1 个砖高炉！\"}}]}";
+                resp = "{}";
             }
             byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
@@ -159,12 +178,49 @@ class AiApiIntegrationTest {
                     });
 
             assertTrue(outcome.success, "Expected successful multi-round tool conversation: " + outcome.error);
+            assertEquals(2, callCount.get(), "任务启动后不得再请求模型");
             assertEquals(2, outcome.executedTools.size());
             assertEquals("search_items", outcome.executedTools.get(0).name);
             assertEquals("start_craft", outcome.executedTools.get(1).name);
             assertTrue(outcome.reply.contains("砖高炉"));
         } finally {
             mockLlm.stop(0);
+        }
+    }
+
+    @Test
+    void planningStopsAtThePreviewEvenWithAnotherCallInTheSameResponse() throws Exception {
+        var count = new AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 8);
+        server.createContext("/v1/chat/completions", ex -> {
+            count.incrementAndGet();
+            readUtf8(ex.getRequestBody());
+            byte[] response = """
+                    {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                      {"id":"view","type":"function","function":{"name":"plan_line","arguments":"{}"}},
+                      {"id":"materials","type":"function","function":{"name":"plan_craft","arguments":"{}"}}
+                    ]}}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, response.length);
+            try (var stream = ex.getResponseBody()) { stream.write(response); }
+        });
+        server.start();
+        try {
+            var calls = new ArrayList<String>();
+            var outcome = OpenAiCompatClient.runConversation(
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/v1",
+                    "", "local", "plan", List.of(), "LV 聚乙烯", 4, (name, arguments) -> {
+                        calls.add(name);
+                        return """
+                                {"ok":true,"started":false,"awaitingConfirmation":true,"notice":"/rts confirm"}
+                                """;
+                    });
+            assertTrue(outcome.success);
+            assertEquals("/rts confirm", outcome.reply);
+            assertEquals(List.of("plan_line"), calls);
+            assertEquals(1, count.get());
+        } finally {
+            server.stop(0);
         }
     }
 
@@ -217,7 +273,7 @@ class AiApiIntegrationTest {
             HttpResp toolsResp = httpRequest("GET", base + "/api/v1/tools", "Bearer secret-token-123", null);
             assertEquals(200, toolsResp.code);
             JsonObject toolsJson = new JsonParser().parse(toolsResp.body).getAsJsonObject();
-            assertEquals(30, toolsJson.getAsJsonArray("tools").size());
+            assertEquals(AiToolSchema.getExposedToolCount(), toolsJson.getAsJsonArray("tools").size());
 
             // 4. POST /api/v1/tools/call 可正常分发执行 start_craft
             HttpResp callResp = httpRequest("POST", base + "/api/v1/tools/call", "Bearer secret-token-123",
@@ -252,9 +308,9 @@ class AiApiIntegrationTest {
         assertFalse(proxySrc.contains("ClientCommandHandler"),
                 "ClientProxy must not register chat commands");
 
-        // 2. 验证全部 30 个工具描述符与服务商预设格式合法完整
+        // 2. 验证全部工具描述符与服务商预设格式合法完整
         List<AiUiApi.ToolDescriptor> descs = AiUiApi.extractToolDescriptors();
-        assertEquals(30, descs.size());
+        assertEquals(AiToolSchema.getExposedToolCount(), descs.size());
         for (AiUiApi.ToolDescriptor td : descs) {
             assertFalse(td.name.isEmpty());
             assertFalse(td.description.isEmpty());

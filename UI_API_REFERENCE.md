@@ -2,7 +2,7 @@
 
 > **包路径**：`com.gtnhrts.api.ui`  
 > **总入口**：`RtsUiApi`  
-> **架构特性**：100% 纯客户端实现，**无任何聊天指令绑定**（已移除 `/ai` 指令），已生效的配置保存到 `config/gtnhrts.cfg` 或当前存档配置目录。生产期间处于待生效状态的修改保留在当前世界会话。
+> 模组在客户端运行。`/rts` 指令由客户端处理。已生效的配置保存到 `config/gtnhrts.cfg` 或当前存档配置目录。生产期间处于待生效状态的修改保留在当前世界会话。
 
 ---
 
@@ -14,7 +14,7 @@ import com.gtnhrts.api.ui.*;
 
 | 子系统入口方法 | 返回类 | 负责能力 |
 |---|---|---|
-| `RtsUiApi.ai()` | `AiUiApi` | AI 对话、事件监听、厂商预设、API 参数、连接测试、本地 HTTP 服务、30 项工具直调 |
+| `RtsUiApi.ai()` | `AiUiApi` | AI 对话、事件监听、厂商预设、API 参数、连接测试、本地 HTTP 服务、工具直调 |
 | `RtsUiApi.crafting()` | `CraftingUiApi` | 物品模糊搜索、库存查询、多阶段合成规划/启动、队列、NEI 配方钉选、站点、清机、存取料 |
 | `RtsUiApi.storage()` | `StorageUiApi` | 工作区范围和历史权限的兼容接口 |
 | `RtsUiApi.projection()` | `ProjectionUiApi` | RTS 幽灵投影、AE2 零 GUI 直拉开关、StructureLib 全息多方块自动建造 |
@@ -171,11 +171,76 @@ String url = ai.getLocalServerBaseUrl(); // "http://127.0.0.1:25575/api/v1"
 
 外部 HTTP 端点一览（`127.0.0.1:<port>`）：
 - `GET /api/v1/health` — 健康检查与版本
-- `GET /api/v1/tools` — 获取全部 30 项 OpenAI Function Calling 工具定义
+- `GET /api/v1/tools` — 获取当前 OpenAI Function Calling 工具定义
 - `GET /api/v1/status` — 获取实时游戏状态 JSON
 - `POST /api/v1/tools/call` — Body `{"name":"start_craft","arguments":{"query":"砖高炉","count":1}}`
 - `POST /api/v1/tool/<toolName>` — 快捷路径直调指定工具
 - `POST /api/v1/chat` — Body `{"message":"帮我合成砖高炉"}`（触发内置 LLM 多轮思考与调用）
+
+#### 连续任务
+
+向 `POST /api/v1/tool/run_plan` 提交 1 至 64 步。下面的示例在指定位置摆放公共 LV 电炉，装入电池，再按任务书推进到「基础加工」。坐标需要换成当前世界的空地。准备机器、圆石、已充电的 LV 电池和任务所需材料。
+
+```json
+{
+  "jobs": [
+    {"tool":"place_projection","arguments":{"x":79,"y":170,"z":45,"registryId":"gregtech:gt.blockmachines","meta":261,"publicMachine":true}},
+    {"tool":"power_machine","arguments":{"x":79,"y":170,"z":45}},
+    {"tool":"advance_technology","arguments":{"questId":"00000000-0000-0000-0000-000000000012"}}
+  ]
+}
+```
+
+收到 `started: true` 表示计划已开始。客户端自行执行、等待并核对结果，执行期间无需模型轮询。`GET /api/v1/status` 返回 `planStep`、`planSize`、`lastNotice` 和 `autoActive`。若 `awaitingConfirmation` 为真，玩家可用 `/rts confirm` 继续，或用 `/rts cancel` 取消。`/rts full on` 开启完全授权，`/rts full off` 恢复逐次确认。外部计划不能切换授权。用 `stop_all` 或 `/rts stop` 停止，已放置或消耗的物品不会自动退回。
+
+| 步骤或单独调用的工具 | 参数与行为 |
+|---|---|
+| `plan_line` | `x,y,z` 为起点。用 `graphIndex` 选择本地 Planner 图纸，或用 `steps` 指定有序的配方步骤。每步包含 `map,output`，可指定 `input,circuit,tier`，物品格式为 `registryId@meta`，流体为 `fluid:name`。使用 `preset: "lv_polyethylene"` 建造相邻的专用压缩机与反应釜，`batches` 为 0 时只建造，1 至 6 时自动试产。试产要求南北朝向、间距 1。 |
+| `place_projection` | `x,y,z,registryId,meta` 指定位置和方块。可传 `width,height,length` 及 `shape`，支持 `solid`、`shell`、`walls`。用 `shape: "multiblock"` 时坐标指控制器，省略尺寸。支持确定的完整结构，如 GT 焦炉和砖高炉。仓室位置未定时停止。GT 机器默认专用，指定 `publicMachine: true` 才供日常合成使用。 |
+| `power_machine` | `x,y,z` 指定公共机器。GT 电力单机保留有电的电池，回收用尽的电池。从背包或可读仓库取同电压的已充电电池，装入前核实电量。GT 小型燃煤锅炉先读水位和温度，仅在冷却停机时按需补水并点火。`count` 指定煤或木炭数量，允许 1 至 3，默认为 1。运行中不追加燃料。面板同时显示温度达到 100 °C 且开始耗水，才继续下一步。对已摆成 2×2 的 Ender IO 蓄水库，指定西北角（X、Z 最小），省略 `count`，用原版水桶补满 2,000 mB 启动槽并验证产水。 |
+| `organize_storage` | 在 `radius` 格内整理允许读写的容器，优先归入已有同种物品的抽屉和桶。 |
+| `mine_vein` | `x,y,z` 指定矿石，省略时在附近选择能接近的露头。`limit` 默认 128，最多 4096 块。准备火把、填洞方块和单格镐。可清理紧贴露头、阻挡视线或拾取的天然岩石。结束时报告实际开采数量和未能拾取的地点数。 |
+| `visit_home` | 通过 `/home` 前往已设好的作业点。填写家点名称 `name`、维度 `dimension` 和脚下坐标 `x,y,z`。收到服务器定位并核对落点后才执行下一步。 |
+| `return_home` | 结束采集时回基地，核实落地后执行下一步。默认保留背包，传 `unload: true` 卸下矿物等收获。仅发送本地设置的回家指令。 |
+| `earthwork` | 从 `x,y,z` 沿正方向清理 `width,height,length` 内的自然地形，最多 4096 格。指定 `floor` 时用 `filler` 填平到该高度。 |
+| `tend_field` | `x,y,z` 为作物层最小点，`width,length` 为范围。用 `mode: "resin"` 和 IC2 木龙头采胶，`height` 为检查的层数（1 至 5，默认 4），跳过干胶口。用 `mode: "crops"` 收割，提供 `seed,meta` 可播种。用 `mode: "trees"` 和树苗 `seed`、指定工具 `tool` 砍树补种。`passes` 默认为 1，0 表示持续工作，只能放在最后一步。 |
+| `start_craft` | 指定 `registryId,meta,count` 或用 `query` 选择物品，计划核对背包新增数量。 |
+| `prepare_meals` | `count` 为六种大餐各自的目标存量，默认 20。提供 `x,y,z,width,length` 时先采收这块田地。 |
+| `advance_technology` | 指定 `questId` 时先完成前置任务，`limit` 默认 100。也可用 `chapterId` 推进章节，默认从开局章节开始，每次最多 8 个任务。可用 `limit` 调整到 1 至 100。默认领取固定物品奖励，传 `claimRewards: false` 跳过领取。选择型奖励由玩家领取。 |
+
+可在 `jobs` 旁添加 `sources`。客户端先数背包物品，再检查附近 64 格内允许读取的库存。只有目标物品或原料不足时才执行指定的采集动作。涉及布局的步骤要等确认后才会算料。示例中的任务需要 128 份沙子，角色会从指定区域挖够缺少的部分。
+
+```json
+{
+  "jobs": [
+    {"tool":"advance_technology","arguments":{"questId":"00000000-0000-0000-0000-000000000011"}}
+  ],
+  "sources": [
+    {"registryId":"minecraft:sand","tool":"earthwork","arguments":{"x":99,"y":170,"z":36,"width":20,"length":7}}
+  ]
+}
+```
+
+可声明最多 32 个来源，按顺序尝试。每个来源包含掉落物的 `registryId`、可选的 `meta`、`tool` 和 `arguments`。本地来源须指定坐标，使用发起计划时的维度。支持 `earthwork` 定量采集自然地形、`mine_vein` 从露头采集一条矿脉、`tend_field` 收割一轮。采集区不接受填地指令。没有合适的来源或配方时，任务停止并显示缺口。
+
+用 `mine_vein` 补料时，`limit` 是开采上限。按实际捡到的数量补足缺口后停止开采，再做最后一轮拾取。若需要烧炼，能烧出同一目标的不同原矿按产量合计。中途回家卸货仍计入本次收获。直接把采矿作为 `jobs` 的一步时，按给定上限开采。
+
+在基地下单时，可给 `mine_vein` 来源指定已设置的矿点 `home`。出发前会核对背包空位、单格镐、火把和封洞材料，按需从工作区补给。落地后再按实际矿石核对采掘等级。以下示例在缺矿时前往下界铜矿，最多采 24 块。落地后自动找附近的露头，也可在 `arguments` 里指定一块距离落点 32 格以内的矿石坐标。采完自动回家卸货，重新盘点后继续原订单。矿点和基地坐标需换成自己服务器上的位置。
+
+```json
+{
+  "jobs": [
+    {"tool":"start_craft","arguments":{"registryId":"gregtech:gt.metaitem.01","meta":11035,"count":8}}
+  ],
+  "sources": [
+    {
+      "registryId":"gregtech:gt.metaitem.03","meta":5035,"tool":"mine_vein",
+      "home":{"name":"copper","dimension":-1,"x":-41,"y":112,"z":-27},
+      "arguments":{"limit":24}
+    }
+  ]
+}
+```
 
 #### BetterQuesting 任务书
 
@@ -188,12 +253,14 @@ String url = ai.getLocalServerBaseUrl(); // "http://127.0.0.1:25575/api/v1"
 | `quest_submit` | `{"questId":"任务 UUID"}` | 对整个任务执行任务书的手动检测与提交，服务端按规则扣除对应材料 |
 | `quest_checkbox` | `{"questId":"任务 UUID","taskId":0}` | 勾选指定复选框，编号取自任务详情 |
 
-操作返回 `sent: true` 后，等服务器同步，再用 `quest_status` 查看 `complete` 和物品进度。只读查询不会触发提交。
+`quest.taskLogic` 为 `AND` 时需要完成所有必选子任务，为 `OR` 时只需完成一组。自动推进遇到不扣料的物品检测或制作选项时，优先尝试可备齐的一组，缺料时再换组。子任务的 `optional` 表示任务书允许跳过该项。物品检测的 `requireOnlyOneItem` 为真时，只需满足其中一种。纯维度到访任务用 `dimension` 标出目的地。若 `sources` 声明了该维度的矿点家，角色会到访、等待任务书检测后回家，后续采矿仍可使用原矿点。指定坐标、群系或建筑的探索任务留给玩家。
 
-### 5. 全部 30 项模组工具发现与直调（可供 UI 工具面板/调试器/快捷宏使用）
+默认需要确认交料、勾选和领取固定物品奖励。收到 `awaitingConfirmation: true` 时在客户端确认。操作返回 `sent: true` 后，等服务器同步，再用 `quest_status` 查看 `complete`、`claimed` 和物品进度。只读查询不会触发提交。
+
+### 5. 模组工具发现与直调（可供 UI 工具面板/调试器/快捷宏使用）
 
 ```java
-List<AiUiApi.ToolDescriptor> tools = ai.getAvailableTools(); // 30 项：name, description, parametersSchemaJson
+List<AiUiApi.ToolDescriptor> tools = ai.getAvailableTools(); // name, description, parametersSchemaJson
 String rawOpenAiSchema = ai.getOpenAiToolsJsonString();
 String jsonResult = ai.executeToolSync("get_status", new JsonObject());
 ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ });

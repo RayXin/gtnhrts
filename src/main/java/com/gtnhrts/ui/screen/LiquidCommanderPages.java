@@ -176,6 +176,7 @@ final class LiquidCommanderPages {
     private ExplorationPreferences savedSearch = MiningConfig.exploration();
     String oreTab = savedSearch.tab();
     private final ExplorationPage exploration = new ExplorationPage();
+    private final VeinSurveyPage veinSurvey = new VeinSurveyPage();
     int oreRadiusChunks = savedSearch.chunks();
     // 默认选中 GTNH 2.9.0 地表最易遇到的原生村庄结构（替代被 RWWG/模组接管的原版沙漠神殿）
     SeedObservations.StructureType crackerStructType = SeedObservations.StructureType.GTNH_VILLAGE;
@@ -1929,10 +1930,24 @@ final class LiquidCommanderPages {
                 : RtsI18n.zhEn("种子已设置", "Seed set");
         String badgeTone = !st.hasSeed || st.predictionBlocked || st.seedSource.oreOnly() ? "warn" : "ok";
         int badgeW = (int) Math.ceil(RtsTrueTypeFont.bold(11f).width(state)) + 16;
-        int badgeX = x + w - badgeW;
-        drawHeading(ui, RtsI18n.zhEn("世界探索", "Exploration"), x, y, w - badgeW - 12, mx, my);
-        ui.drawChip(fr, badgeX, y + 2, state, badgeTone);
-        if (mx >= badgeX && mx < x + w && my >= y && my < y + 26) {
+        boolean veinsPage = "veins".equals(oreTab);
+        int controlsX = x + w;
+        if (veinsPage) {
+            String label = RtsI18n.zhEn("矿脉探测", "Vein detector");
+            controlsX -= 52 + (int) Math.ceil(fReg.width(label));
+            fReg.draw(label, controlsX, y + 6, pal.ink);
+            ui.drawSwitch("detect_veins", x + w - 40, y + 4, MiningConfig.detectVeins,
+                    () -> toast.accept(manager.detector().enable(!MiningConfig.detectVeins)));
+            if (mx >= controlsX && mx < x + w && my >= y && my < y + 28)
+                ui.deferTooltip(RtsI18n.zhEn("按已加载区块标记矿石，无需种子", "Mark ores in loaded chunks without a seed"),
+                        RtsI18n.zhEn("关闭后查看种子预测", "Turn off to view predictions"), mx, my);
+            controlsX -= 12;
+        }
+        boolean badge = !veinsPage || !MiningConfig.detectVeins && controlsX - x > badgeW + 176;
+        int badgeX = controlsX - (badge ? badgeW : 0);
+        drawHeading(ui, RtsI18n.zhEn("世界探索", "Exploration"), x, y, badgeX - x - 12, mx, my);
+        if (badge) ui.drawChip(fr, badgeX, y + 2, state, badgeTone);
+        if (badge && mx >= badgeX && mx < controlsX && my >= y && my < y + 26) {
             String source = formatSeedSourceLabel(st.seedSource) + (st.hasSeed ? " " + st.activeSeed : "");
             ui.deferTooltip(source, terrainLabel(st), mx, my);
         }
@@ -1964,7 +1979,9 @@ final class LiquidCommanderPages {
         final String queryFinal = effOreQuery;
         String activeLang = RtsI18n.activeLanguageCode();
 
-        if ("veins".equals(oreTab)) {
+        if (veinsPage && MiningConfig.detectVeins) {
+            veinSurvey.draw(ui, inOreQuery, x, by, w, bh, mx, my, toast);
+        } else if (veinsPage) {
             ui.drawTextInputWithIcon(inOreQuery, x, by, w - 120, 32, RtsIcons.Icon.SEARCH);
             ui.icon(x + w - 112, by, 32, RtsIcons.Icon.FOLDER, "ghost",
                     RtsI18n.zhEn("读取单人存档种子", "Read singleplayer seed"), mx, my, new Runnable() {
@@ -2044,7 +2061,10 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(x + w - 5, listY + 2, listH - 4, vScroll, vis, veins.size());
             if (veins.isEmpty()) {
-                String message = st.predictionBlocked
+                String message = !st.hasSeed
+                        ? RtsI18n.zhEn("开启右上角的矿脉探测，即可查看附近的矿脉和最高矿层，无需种子。",
+                                "Turn on Vein detector above to see nearby veins and their highest ore without a seed.")
+                        : st.predictionBlocked
                         ? RtsI18n.zhEn("地形或矿脉核对未通过，请在「种子反推」检查样本并重新扫描。",
                                 "Terrain or veins disagree. Check the samples and rescan in Seed Recovery.")
                         : RtsI18n.zhEn("暂无匹配矿脉。请检查筛选条件或在「种子反推」中核对种子。",
@@ -2277,7 +2297,7 @@ final class LiquidCommanderPages {
                     }, null);
         }
         ui.icon(x + leftW - 44, actY, 30, RtsIcons.Icon.TRASH, "text",
-                RtsI18n.zhEn("清除本维度样本", "Clear this dimension’s observations"), mx, my, new Runnable() {
+                RtsI18n.zhEn("清除本维度样本和历史矿点", "Clear this dimension’s observations and vein history"), mx, my, new Runnable() {
             @Override public void run() {
                 ore.resetSeedCracker();
                 toast.accept(RtsI18n.zhEn("已清空本维度样本", "Reset this dimension’s observations"));

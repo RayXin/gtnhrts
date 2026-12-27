@@ -46,6 +46,7 @@ class PortIsolationTest {
         var first = machine(1, feed, ORIGIN.offset(1, 0, 3));
         var peer = machine(3, feed, ORIGIN.offset(3, 0, 3));
         var other = machine(5, ORIGIN.offset(5, 0, 1), ORIGIN.offset(5, 0, 3));
+        List.of(single, first, peer, other).forEach(st -> access.setMachineRule(st.pos, StorageAccessConfig.MachineRule.WHITELIST));
         var active = new ActiveMachineRun(stage(first, 0), 0);
         var next = stage(single, 1);
         var plan = ProductionPlan.ok(OUTPUT, 22, List.of(active.stage, next), Map.of(), Map.of(), null);

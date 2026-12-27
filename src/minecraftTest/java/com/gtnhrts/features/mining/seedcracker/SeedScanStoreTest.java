@@ -1,6 +1,7 @@
 package com.gtnhrts.features.mining.seedcracker;
 
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.*;
+import com.gtnhrts.features.mining.VeinSurvey;
 import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -21,6 +22,32 @@ class SeedScanStoreTest {
         var scanner = new WorldFeatureScanner();
         scanner.openObservations(directory, key, dimension);
         return scanner;
+    }
+
+    @Test
+    void mapPeaksSurviveReconnectWithoutChangingSeedEvidenceAndCanBeReplacedOrMined() {
+        var cell = new VeinSurvey.Cell(-2, 1);
+        var point = new BlockPos3(-19, 117, 20);
+        var vein = new VeinSurvey.Deposit("黝铜矿脉", "铜", "铜 copper", 0xE48D32, 42, 109, point, java.util.Map.of(cell, point));
+        var peak = new VeinSurvey.MapPeak(cell, vein);
+        var scanner = open(WORLD, -1);
+        long evidence = scanner.getVeinRevision();
+        assertTrue(scanner.rememberPeak(cell, peak));
+        assertFalse(scanner.rememberPeak(cell, peak));
+        assertEquals(evidence, scanner.getVeinRevision());
+        assertTrue(scanner.getGtnhVeins().isEmpty());
+        scanner.saveObservations(true);
+        var restored = open(WORLD, -1);
+        assertTrue(open(WORLD, 0).mapPeaks(-32, 16, -17, 31).isEmpty());
+        assertTrue(open("mp:other", -1).mapPeaks(-32, 16, -17, 31).isEmpty());
+        assertTrue(restored.mapPeaks(0, 0, 100, 100).isEmpty());
+        var marks = restored.mapPeaks(-32, 16, -17, 31);
+        assertEquals(1, marks.size());
+        assertTrue(peak.sameAs(marks.get(0)));
+        assertTrue(marks.get(0).matches("Copper"));
+        assertTrue(restored.rememberPeak(cell, null));
+        restored.saveObservations(true);
+        assertTrue(open(WORLD, -1).mapPeaks(-32, 16, -17, 31).isEmpty());
     }
 
     @Test

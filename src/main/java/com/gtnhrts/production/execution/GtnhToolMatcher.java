@@ -301,6 +301,20 @@ public final class GtnhToolMatcher {
     }
 
     /** 按实时 GTNH WailaHarvestability、Forge、GT5u 与匠魂规则评估单个随身物品栈。 */
+    public static int harvestLevel(ItemStack stack, String toolClass) {
+        if (stack == null || toolClass == null || toolClass.isEmpty()) return -1;
+        try {
+            int declared = stack.getItem().getHarvestLevel(stack, toolClass);
+            if (declared >= 0) return declared;
+        } catch (RuntimeException | LinkageError ignored) {}
+        if (stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool")
+                && collectToolClasses(stack).contains(toolClass)) {
+            NBTTagCompound infi = stack.getTagCompound().getCompoundTag("InfiTool");
+            return Math.max(infi.getInteger("HarvestLevel"), infi.getInteger("HarvestLevel2"));
+        }
+        return -1;
+    }
+
     private static ToolCandidate evaluateStackLive(EntityPlayerSP player,
                                                    World world,
                                                    BlockPos3 pos,
@@ -319,18 +333,7 @@ public final class GtnhToolMatcher {
         Set<String> classes = collectToolClasses(st);
         boolean aoe = isAreaOfEffectTool(st);
 
-        int lvl = -1;
-        if (!req.requiredToolClass.isEmpty()) {
-            try {
-                lvl = st.getItem().getHarvestLevel(st, req.requiredToolClass);
-            } catch (Throwable ignored) {}
-            if (lvl < 0 && st.hasTagCompound() && st.getTagCompound().hasKey("InfiTool")) {
-                NBTTagCompound infi = st.getTagCompound().getCompoundTag("InfiTool");
-                if (classes.contains(req.requiredToolClass)) {
-                    lvl = Math.max(infi.getInteger("HarvestLevel"), infi.getInteger("HarvestLevel2"));
-                }
-            }
-        }
+        int lvl = harvestLevel(st, req.requiredToolClass);
 
         boolean effective = false;
         boolean canHarvest = false;

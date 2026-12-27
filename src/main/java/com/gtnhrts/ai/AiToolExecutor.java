@@ -17,8 +17,15 @@ import com.gtnhrts.world.PassiveBlacklistStore;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.gtnhrts.building.projection.DemolitionManager;
 import com.gtnhrts.building.projection.GhostProjection;
+import com.gtnhrts.building.projection.BuildReview;
+import com.gtnhrts.building.projection.MultiblockStructureExtractor;
+import com.gtnhrts.building.projection.PlannerLayout;
+import com.gtnhrts.compat.GtnhPlannerCompat;
+import com.gtnhrts.compat.PlannerDraft;
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
@@ -27,6 +34,11 @@ import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.features.survival.CultivationAction;
+import com.gtnhrts.features.survival.EarthworkAction;
+import com.gtnhrts.features.survival.SupplyTrip;
+import com.gtnhrts.features.survival.WorkArea;
+import com.gtnhrts.features.mining.automation.ObservedVeinAction;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionPlanner;
@@ -84,73 +96,133 @@ public final class AiToolExecutor {
         }
         String name = toolName != null ? toolName.trim().toLowerCase(Locale.ROOT) : "";
         try {
-            switch (name) {
-                case "quest_status":
-                case "quest_detect":
-                case "quest_submit":
-                case "quest_checkbox":
-                    if (!cpw.mods.fml.common.Loader.isModLoaded("betterquesting")) {
-                        return errJson("BetterQuesting 未加载");
-                    }
-                    return BetterQuestingTools.execute(mc.thePlayer, name, args).toString();
-                case "get_status":
-                    return toolGetStatus(mc);
-                case "search_items":
-                    return toolSearchItems(mc, args);
-                case "get_stock":
-                    return toolGetStock(mc, args);
-                case "scan_stations":
-                    return toolScanStations(mc);
-                case "index_storages":
-                    return toolIndexStorages(args);
-                case "plan_craft":
-                    return toolPlanCraft(mc, args);
-                case "start_craft":
-                    return toolStartCraft(mc, args);
-                case "fetch_item":
-                    return toolFetchItem(mc, args);
-                case "deposit_surplus":
-                    return toolDepositSurplus(args);
-                case "place_projection":
-                    return toolPlaceProjection(mc, args);
-                case "structurelib_autobuild":
-                    return toolStructureLibAutoBuild(args);
-                case "demolish_blocks":
-                    return toolDemolishBlocks(mc, args);
-                case "configure_storage":
-                    return toolConfigureStorage(args);
-                case "manage_passive_blacklist":
-                    return toolManagePassiveBlacklist(args);
-                case "resume_interrupted_job":
-                    return toolResumeInterruptedJob();
-                case "cleanup_machine":
-                    return toolCleanupMachine(args);
-                case "crops_preview_mutation":
-                    return toolCropsPreviewMutation(args);
-                case "crops_control":
-                    return toolCropsControl(mc, args);
-                case "bees_control":
-                    return toolBeesControl(args);
-                case "tc4_solve_research":
-                    return toolTc4SolveResearch(mc);
-                case "oresim_find_veins":
-                    return toolOreSimFindVeins(mc, args);
-                case "oresim_find_oil":
-                    return toolOreSimFindOil(mc, args);
-                case "oresim_mine_vein":
-                    return toolOreSimMineVein(mc, args);
-                case "list_production_lines":
-                    return toolListProductionLines();
-                case "walk_to":
-                    return toolWalkTo(args);
-                case "stop_all":
-                    return toolStopAll();
-                default:
-                    return errJson(RtsI18n.zhEn("未知工具: ", "Unknown tool: ") + toolName);
+            if (BuildReview.waiting() && !name.equals("get_status") && !name.equals("stop_all")
+                    && !name.equals("quest_status")) return errJson(BuildReview.prompt());
+            if ((GoalRunner.active() || BuildReview.building()) && !name.equals("get_status") && !name.equals("stop_all")
+                    && !name.equals("quest_status") && !name.equals("get_stock"))
+                return errJson(RtsI18n.zhEn("已有自动任务，请先停止当前任务", "Stop the active goal first"));
+            if (AgentPlan.ACTIONS.contains(name)) {
+                try { AgentPlan.validate(name, args); }
+                catch (IllegalArgumentException e) {
+                    return errJson(RtsI18n.zhEn("请检查参数 ", "Check parameter ") + e.getMessage());
+                }
             }
-        } catch (Throwable t) {
-            return errJson(RtsI18n.zhEn("工具 " + name + " 执行异常: ", "Tool " + name + " execution failed: ")
-                    + t.getClass().getSimpleName() + ": " + t.getMessage());
+            return dispatch(mc, name, args);
+        } catch (RuntimeException | LinkageError t) {
+            com.gtnhrts.GtnhRtsMod.LOG.warn("Cannot execute tool {}", name, t);
+            return errJson(RtsI18n.zhEn("无法执行，请检查目标和参数", "Check the target and arguments"));
+        }
+    }
+
+    private static String dispatch(Minecraft mc, String name, JsonObject args) {
+        switch (name) {
+            case "quest_status":
+            case "quest_detect":
+            case "quest_submit":
+            case "quest_checkbox":
+                if (!cpw.mods.fml.common.Loader.isModLoaded("betterquesting")) {
+                    return errJson("BetterQuesting 未加载");
+                }
+                return BetterQuestingTools.execute(mc.thePlayer, name, args).toString();
+            case "get_status":
+                return toolGetStatus(mc);
+            case "search_items":
+                return toolSearchItems(mc, args);
+            case "get_stock":
+                return toolGetStock(mc, args);
+            case "scan_stations":
+                return toolScanStations(mc);
+            case "index_storages":
+                return toolIndexStorages(args);
+            case "organize_storage":
+                int radius = getInt(args, "radius", 16);
+                if (radius < 1 || radius > 256) return errJson(RtsI18n.zhEn("范围应为 1 至 256 格", "Radius must be 1 to 256 blocks"));
+                return startOperation(RtsI18n.zhEn("整理仓库", "Organize storage"),
+                        new com.gtnhrts.production.execution.actions.WarehouseAction(radius));
+            case "plan_craft":
+                return toolPlanCraft(mc, args);
+            case "start_craft":
+                return toolStartCraft(mc, args);
+            case "fetch_item":
+                return toolFetchItem(mc, args);
+            case "deposit_surplus":
+                return toolDepositSurplus(args);
+            case "place_projection":
+                return toolPlaceProjection(mc, args);
+            case "plan_line":
+                return toolPlanLine(mc, args);
+            case "power_machine":
+            case "run_plan":
+            case "prepare_meals":
+            case "advance_technology":
+                return toolGoal(mc, name, args);
+            case "structurelib_autobuild":
+                return toolStructureLibAutoBuild(args);
+            case "demolish_blocks":
+                return toolDemolishBlocks(mc, args);
+            case "configure_storage":
+                return toolConfigureStorage(args);
+            case "manage_passive_blacklist":
+                return toolManagePassiveBlacklist(args);
+            case "resume_interrupted_job":
+                return toolResumeInterruptedJob();
+            case "cleanup_machine":
+                return toolCleanupMachine(args);
+            case "crops_preview_mutation":
+                return toolCropsPreviewMutation(args);
+            case "crops_control":
+                return toolCropsControl(mc, args);
+            case "bees_control":
+                return toolBeesControl(args);
+            case "tc4_solve_research":
+                return toolTc4SolveResearch(mc);
+            case "oresim_find_veins":
+                return toolOreSimFindVeins(mc, args);
+            case "oresim_find_oil":
+                return toolOreSimFindOil(mc, args);
+            case "tend_field":
+                return toolTendField(mc, args);
+            case "visit_home":
+                if (TaskManager.get().terminalBusy()) return errJson(RtsI18n.zhEn("请先结束当前任务", "Finish the current task first"));
+                return startOperation(RtsI18n.zhEn("前往作业点", "Travel to site"), SupplyTrip.visitHome(mc,
+                        args.get("name").getAsString(), args.get("dimension").getAsInt(), AgentPlan.position(args)));
+            case "return_home":
+                if (TaskManager.get().terminalBusy()) return errJson(RtsI18n.zhEn("请先结束当前任务", "Finish the current task first"));
+                return startOperation(RtsI18n.zhEn("回到基地", "Return home"), SupplyTrip.returnHome(mc, getBool(args, "unload", false)));
+            case "earthwork":
+                try {
+                    var bounds = area(mc, args, getInt(args, "height", 1));
+                    int floor = getInt(args, "floor", bounds.origin().y - 1);
+                    var item = GameData.getItemRegistry().getObject(getString(args, "filler", "minecraft:cobblestone"));
+                    return startOperation(RtsI18n.zhEn("整地", "Earthwork"),
+                            new EarthworkAction(bounds, floor, item == null ? null : new ItemStack(item)));
+                } catch (IllegalArgumentException e) {
+                    return errJson(RtsI18n.zhEn("请检查整地范围、地面高度和填料", "Check area, ground level and fill material"));
+                }
+            case "mine_vein": {
+                int limit = getInt(args, "limit", 128);
+                if (limit < 1 || limit > 4096) return errJson(RtsI18n.zhEn("数量应为 1 至 4096", "Limit must be 1 to 4096"));
+                BlockPos3 target = null;
+                if (args.has("x") || args.has("y") || args.has("z")) {
+                    if (!args.has("x") || !args.has("y") || !args.has("z"))
+                        return errJson(RtsI18n.zhEn("请提供完整矿点坐标", "Provide all three ore coordinates"));
+                    target = new BlockPos3(getInt(args, "x", Integer.MIN_VALUE), getInt(args, "y", -1),
+                            getInt(args, "z", Integer.MIN_VALUE));
+                }
+                var vein = ObservedVeinAction.find(mc, target, limit);
+                if (vein == null) return errJson(RtsI18n.zhEn("未找到已露出的矿石", "No exposed ore found"));
+                return startOperation(RtsI18n.zhEn("矿脉采集", "Mine vein"), vein);
+            }
+            case "oresim_mine_vein":
+                return toolOreSimMineVein(mc, args);
+            case "list_production_lines":
+                return toolListProductionLines();
+            case "walk_to":
+                return toolWalkTo(args);
+            case "stop_all":
+                return toolStopAll();
+            default:
+                return errJson(RtsI18n.zhEn("未知工具 ", "Unknown tool ") + name);
         }
     }
 
@@ -175,6 +247,159 @@ public final class AiToolExecutor {
         return sb.toString();
     }
 
+    private static String startOperation(String label, com.gtnhrts.production.execution.actions.IExecutionStep step) {
+        if (!TaskManager.get().startOperation(label, step))
+            return errJson(RtsI18n.zhEn("请先结束当前任务并清空光标", "Finish the current task and clear the cursor first"));
+        JsonObject out = okObj();
+        out.addProperty("started", true);
+        out.addProperty("notice", step.getStatusText());
+        return out.toString();
+    }
+
+    private static WorkArea area(Minecraft mc, JsonObject args, int height) {
+        var origin = new BlockPos3(getInt(args, "x", Integer.MIN_VALUE), getInt(args, "y", -1),
+                getInt(args, "z", Integer.MIN_VALUE));
+        if (origin.distSq(com.gtnhrts.navigation.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer)) > 64 * 64)
+            throw new IllegalArgumentException("origin");
+        return new WorkArea(origin, getInt(args, "width", 1), height, getInt(args, "length", 1));
+    }
+
+    private static String toolTendField(Minecraft mc, JsonObject args) {
+        try {
+            var action = cultivation(mc, args);
+            return startOperation(action.toolId().isEmpty() ? RtsI18n.zhEn("农田", "Farming") : RtsI18n.zhEn("林场", "Forestry"), action);
+        } catch (IllegalArgumentException e) {
+            return errJson(RtsI18n.zhEn("请检查种植范围、种子、工具和轮数", "Check the area, seed, tool and number of passes"));
+        }
+    }
+
+    private static CultivationAction cultivation(Minecraft mc, JsonObject args) {
+        String mode = getString(args, "mode", "crops");
+        if (mode.equals("resin"))
+            return CultivationAction.resin(area(mc, args, getInt(args, "height", 4)), getInt(args, "passes", 1));
+        if (!mode.equals("trees") && !mode.equals("crops")) throw new IllegalArgumentException("mode");
+        boolean forest = mode.equals("trees");
+        String id = getString(args, "seed", "").trim();
+        String tool = forest ? getString(args, "tool", "TConstruct:lumberaxe").trim() : "";
+        int meta = getInt(args, "meta", 0);
+        Item item = id.isEmpty() ? null : GameData.getItemRegistry().getObject(id);
+        if (!id.isEmpty() && item == null || meta < 0 || meta > 32767
+                || forest && (tool.isEmpty() || GameData.getItemRegistry().getObject(tool) == null
+                        || !id.toLowerCase(Locale.ROOT).contains("sapling")))
+            throw new IllegalArgumentException("seed");
+        return new CultivationAction(area(mc, args, 1), getInt(args, "passes", 1),
+                item == null ? null : new ItemStack(item, 1, meta), tool, getString(args, "log", ""));
+    }
+
+    private static GoalRunner.Source materialSource(Minecraft mc, AgentPlan.Source source) {
+        var item = GameData.getItemRegistry().getObject(source.registryId());
+        if (item == null) throw new IllegalArgumentException("source");
+        var sample = new ItemStack(item, 1, source.meta());
+        var key = ItemKeyAdapter.fromStack(sample);
+        if (key == null) throw new IllegalArgumentException("source");
+        var args = source.job().arguments();
+        return switch (source.job().action()) {
+            case "earthwork" -> {
+                var area = area(mc, args, getInt(args, "height", 1));
+                yield new GoalRunner.Source(key, null, null, (game, need) -> EarthworkAction.gather(game, area, sample, need.amount()));
+            }
+            case "tend_field" -> {
+                var action = cultivation(mc, args);
+                yield new GoalRunner.Source(key, null, null, (game, need) -> action);
+            }
+            case "mine_vein" -> {
+                var start = args.has("x") ? AgentPlan.position(args) : null;
+                if (source.home() == null && start.distSq(InputOverrideHandler.getPlayerFeet(mc.thePlayer)) > 32 * 32)
+                    throw new IllegalArgumentException("mine_vein");
+                int limit = getInt(args, "limit", 128);
+                var result = net.minecraft.item.crafting.FurnaceRecipes.smelting().getSmeltingResult(sample);
+                yield new GoalRunner.Source(key, result == null ? null : ItemKeyAdapter.fromStack(result), source.home(),
+                        (game, need) -> ObservedVeinAction.gather(game, start, limit, need.key(), !key.equals(need.key()), need.amount()));
+            }
+            default -> throw new IllegalArgumentException("source");
+        };
+    }
+
+    private static String toolGoal(Minecraft mc, String name, JsonObject args) {
+        var goals = new ArrayList<GoalRunner.Goal>();
+        var sources = new ArrayList<GoalRunner.Source>();
+        String label;
+        try {
+            if (name.equals("run_plan")) {
+                for (var job : AgentPlan.parse(args)) goals.add(planStep(mc, job.action(), job.arguments()));
+                for (var source : AgentPlan.sources(args)) sources.add(materialSource(mc, source));
+                label = RtsI18n.zhEn("自动计划，共 ", "Automation plan, steps ") + goals.size();
+            } else {
+                goals.add(planStep(mc, name, args));
+                label = switch (name) {
+                    case "power_machine" -> RtsI18n.zhEn("准备机器能源", "Preparing machine power");
+                    case "prepare_meals" -> RtsI18n.zhEn("准备治愈之斧所需的六种大餐", "Preparing six Healing Axe meals");
+                    default -> RtsI18n.zhEn("按任务书推进科技", "Advancing quest progression");
+                };
+            }
+        } catch (IllegalArgumentException | UnsupportedOperationException e) {
+            return errJson(RtsI18n.zhEn("请检查步骤、任务书、田地范围和数量", "Check the steps, quest, field and amount"));
+        }
+        if (!GoalRunner.begin(mc, goals, label, sources))
+            return errJson(RtsI18n.zhEn("请先结束当前任务并清空光标", "Finish the current task and clear the cursor first"));
+        JsonObject out = okObj();
+        out.addProperty("started", true);
+        out.addProperty("notice", label);
+        return out.toString();
+    }
+
+    private static GoalRunner.Goal planStep(Minecraft mc, String name, JsonObject args) {
+        if (name.equals("power_machine")) return new MachinePowerGoal(AgentPlan.position(args), getInt(args, "count", 1));
+        if (name.equals("prepare_meals")) {
+            boolean harvest = args.has("x") || args.has("y") || args.has("z") || args.has("width") || args.has("length");
+            return new MealGoal(getInt(args, "count", 20), harvest ? area(mc, args, 1) : null);
+        }
+        if (name.equals("advance_technology")) {
+            if (!cpw.mods.fml.common.Loader.isModLoaded("betterquesting")) throw new IllegalArgumentException("BetterQuesting");
+            return new TechnologyGoal(args.has("questId") ? java.util.UUID.fromString(args.get("questId").getAsString()) : null,
+                    java.util.UUID.fromString(getString(args, "chapterId", new java.util.UUID(0, 0).toString())),
+                    getInt(args, "limit", args.has("questId") ? 100 : 8), getBool(args, "claimRewards", true));
+        }
+        if (name.equals("start_craft")) {
+            int count = getInt(args, "count", 1);
+            if (count < 1 || count > 1024) throw new IllegalArgumentException("count");
+            return new GoalRunner.Goal() {
+                private ItemKey item;
+                private int required;
+                @Override public void advance(Minecraft game, GoalRunner runner) {
+                    var bag = StationRegistry.get().collectPlayerInventoryStock(game.thePlayer);
+                    if (item == null) {
+                        var result = resolveTargetItem(game, args);
+                        if (result.errorJson != null) {
+                            runner.finish(new JsonParser().parse(result.errorJson).getAsJsonObject().get("error").getAsString());
+                            return;
+                        }
+                        item = result.key;
+                        required = bag.getOrDefault(item, 0) + count;
+                    }
+                    int missing = required - bag.getOrDefault(item, 0);
+                    if (missing <= 0) runner.complete(item.displayName + " × " + count);
+                    else runner.supply(game, new GoalRunner.Need(item, "", missing, true));
+                }
+            };
+        }
+        return new GoalRunner.Goal() {
+            private boolean started;
+            @Override public void advance(Minecraft game, GoalRunner runner) {
+                if (started) {
+                    runner.complete(TaskManager.get().getLastNotice());
+                    return;
+                }
+                var result = new JsonParser().parse(dispatch(game, name, args)).getAsJsonObject();
+                if (!result.get("ok").getAsBoolean()) {
+                    runner.finish(result.get("error").getAsString());
+                    return;
+                }
+                started = true;
+            }
+        };
+    }
+
     private static String toolGetStatus(Minecraft mc) {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
@@ -186,7 +411,12 @@ public final class AiToolExecutor {
         pos.addProperty("z", feet.z);
         pos.addProperty("dim", dim);
         out.add("playerPos", pos);
-        out.addProperty("autoActive", tm.isAutoControlActive());
+        out.addProperty("autoActive", tm.isAutoControlActive() || BuildReview.building() || GoalRunner.active());
+        out.addProperty("fullAccess", RtsConfig.fullAccess);
+        out.addProperty("planStep", GoalRunner.step());
+        out.addProperty("planSize", GoalRunner.total());
+        out.addProperty("previewBlocks", BuildReview.ghosts(mc.theWorld).size());
+        out.addProperty("awaitingConfirmation", BuildReview.waiting() || GoalRunner.waiting());
         out.addProperty("lastNotice", tm.getLastNotice());
         out.addProperty("hasAe2WirelessTerminal", UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer));
         out.addProperty("stationCount", StationRegistry.get().getStations().size());
@@ -300,7 +530,7 @@ public final class AiToolExecutor {
 
         StationRegistry.get().scanAroundPlayer();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
+        List<WorldStation> stations = StationRegistry.get().getPlanningStations(mc.theWorld, feet);
         Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
 
         ProductionPlan plan = ProductionPlanner.plan(
@@ -393,6 +623,7 @@ public final class AiToolExecutor {
         boolean ok = TaskManager.get().startFetchFromStorage(res.key, count);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
+        out.addProperty("started", ok);
         out.addProperty("targetName", res.key.displayName);
         out.addProperty("count", count);
         out.addProperty("notice", TaskManager.get().getLastNotice());
@@ -404,6 +635,7 @@ public final class AiToolExecutor {
         boolean ok = TaskManager.get().startDepositSurplusToChest(slots);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
+        out.addProperty("started", ok);
         out.addProperty("notice", TaskManager.get().getLastNotice());
         return out.toString();
     }
@@ -419,17 +651,48 @@ public final class AiToolExecutor {
             return errJson(res.key.displayName + RtsI18n.zhEn(" 不是可放置的方块物品。", " is not a placeable block item."));
         }
         int x = getInt(args, "x", 0);
-        int y = getInt(args, "y", 64);
         int z = getInt(args, "z", 0);
         ForgeDirection facing = parseFacing(getString(args, "facing", "NORTH"));
-        ProjectionManager.get().setAutoBuildEnabled(true);
-        GhostProjection gp = ProjectionManager.get().addProjection(
-                mc.theWorld, new BlockPos3(x, y, z), proto, facing, "", true);
-        JsonObject out = new JsonObject();
-        out.addProperty("ok", gp != null);
-        out.addProperty("targetName", res.key.displayName);
-        out.addProperty("pos", "(" + x + ", " + y + ", " + z + ")");
-        out.addProperty("facing", facing.name());
+        boolean shared = getBool(args, "publicMachine", false);
+        String shape = getString(args, "shape", "solid");
+        if ("multiblock".equals(shape)) {
+            try {
+                var base = area(mc, args, 1).origin();
+                var bp = MultiblockStructureExtractor.completeStructure(proto, mc.theWorld);
+                int rotation = MultiblockStructureExtractor.rotation(facing);
+                String label = MultiblockStructureExtractor.multiblockGroupPrefix() + bp.displayName;
+                return present(mc, bp.projections(base, rotation, label, mc.thePlayer.dimension), label, shared, 0);
+            } catch (IllegalArgumentException e) {
+                return errJson("origin".equals(e.getMessage()) || "area".equals(e.getMessage())
+                        ? RtsI18n.zhEn("请检查控制器位置", "Check controller position") : e.getMessage());
+            }
+        }
+        WorkArea area;
+        try {
+            area = area(mc, args, getInt(args, "height", 1));
+        } catch (IllegalArgumentException e) {
+            return errJson(RtsI18n.zhEn("请检查位置和尺寸", "Check position and dimensions"));
+        }
+        var batch = new ArrayList<GhostProjection>();
+        for (int i = 0; i < area.height(); i++) {
+            for (var pos : area.layer(i)) {
+                boolean edge = pos.x == x || pos.z == z || pos.x == x + area.width() - 1 || pos.z == z + area.length() - 1;
+                if (!edge && (shape.equals("walls") || shape.equals("shell") && i != 0 && i != area.height() - 1)) continue;
+                batch.add(new GhostProjection(pos, res.key, proto, facing, res.key.displayName, mc.thePlayer.dimension));
+            }
+        }
+        return present(mc, batch, res.key.displayName, shared, 0);
+    }
+
+    private static String present(Minecraft mc, List<GhostProjection> batch, String name, boolean shared, int batches) {
+        var result = BuildReview.propose(mc, name, batch, shared, batches);
+        if (!result.ok()) return errJson(result.message());
+        var out = okObj();
+        out.addProperty("targetName", name);
+        out.addProperty("blocks", result.blocks());
+        out.addProperty("awaitingConfirmation", result.pending());
+        out.addProperty("started", !result.pending() && result.blocks() != 0);
+        out.addProperty("notice", result.message());
         out.addProperty("queuedProjections", ProjectionManager.get().size());
         return out.toString();
     }
@@ -440,9 +703,12 @@ public final class AiToolExecutor {
         }
         BlockPos3 pos = new BlockPos3(getInt(args, "x", 0), getInt(args, "y", 64), getInt(args, "z", 0));
         int maxClicks = clamp(getInt(args, "maxClicks", 40), 1, 200);
+        if (!StorageAccessConfig.get().allowsFieldChange(pos))
+            return errJson(RtsI18n.zhEn("控制器位于受保护区域 ", "Protected controller at ") + pos);
         boolean ok = TaskManager.get().startStructureLibAutoBuild(pos, maxClicks);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
+        out.addProperty("started", ok);
         out.addProperty("pos", pos.toString());
         out.addProperty("notice", TaskManager.get().getLastNotice());
         return out.toString();
@@ -455,7 +721,6 @@ public final class AiToolExecutor {
         int x1 = getInt(args, "x1", 0);
         int y1 = getInt(args, "y1", 64);
         int z1 = getInt(args, "z1", 0);
-        DemolitionManager.get().setAutoDemolishEnabled(true);
         int added;
         if (args.has("x2") && args.has("y2") && args.has("z2")) {
             BlockPos3 a = new BlockPos3(x1, y1, z1);
@@ -466,7 +731,10 @@ public final class AiToolExecutor {
                     DemolitionManager.get().addTarget(mc.theWorld, new BlockPos3(x1, y1, z1), true);
             added = dt != null ? 1 : 0;
         }
+        if (added == 0) return errJson(RtsI18n.zhEn("没有可安全拆除的方块", "No safe blocks to remove"));
+        DemolitionManager.get().setAutoDemolishEnabled(true);
         JsonObject out = okObj();
+        out.addProperty("started", true);
         out.addProperty("added", added);
         out.addProperty("queueSize", DemolitionManager.get().size());
         return out.toString();
@@ -474,8 +742,9 @@ public final class AiToolExecutor {
 
     private static String toolConfigureStorage(JsonObject args) {
         StorageAccessConfig cfg = StorageAccessConfig.get();
+        if (getBool(args, "clearBlacklist", false))
+            return errJson(RtsI18n.zhEn("只能由玩家解除仓储保护", "Only players can remove storage protection"));
         if (getBool(args, "clearWhitelist", false)) cfg.clearWhitelist();
-        if (getBool(args, "clearBlacklist", false)) cfg.clearBlacklist();
         if (args.has("mode") && !args.get("mode").isJsonNull()) {
             cfg.setFilterMode(StorageAccessConfig.StorageFilterMode.fromString(args.get("mode").getAsString()));
         }
@@ -519,9 +788,6 @@ public final class AiToolExecutor {
             case "add_block":
                 store.addBlock(new BlockPos3(getInt(args, "x", 0), getInt(args, "y", 64), getInt(args, "z", 0)));
                 break;
-            case "remove_block":
-                store.removeBlock(new BlockPos3(getInt(args, "x", 0), getInt(args, "y", 64), getInt(args, "z", 0)));
-                break;
             case "add_region":
                 store.addRegion(new PassiveBlacklistStore.Region(
                         getString(args, "label", RtsI18n.zhEn("被动产线区", "Passive Line Zone")),
@@ -530,12 +796,10 @@ public final class AiToolExecutor {
                         getInt(args, "y2", getInt(args, "y", 64)),
                         getInt(args, "z2", getInt(args, "z", 0))));
                 break;
-            case "clear_regions":
-                store.clearRegions();
-                break;
             case "list":
-            default:
                 break;
+            default:
+                return errJson(RtsI18n.zhEn("只允许查看或添加产线保护", "Only list or add production line protections"));
         }
         out.addProperty("totalEntries", store.totalEntryCount());
         JsonArray blkArr = new JsonArray();
@@ -555,6 +819,7 @@ public final class AiToolExecutor {
         boolean ok = TaskManager.get().resumeInterruptedJob();
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
+        out.addProperty("started", ok);
         out.addProperty("notice", TaskManager.get().getLastNotice());
         return out.toString();
     }
@@ -573,6 +838,7 @@ public final class AiToolExecutor {
         boolean ok = TaskManager.get().cleanupStation(st);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
+        out.addProperty("started", ok);
         out.addProperty("station", st.displayName);
         out.addProperty("notice", TaskManager.get().getLastNotice());
         return out.toString();
@@ -702,6 +968,7 @@ public final class AiToolExecutor {
         }
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
+        out.addProperty("started", ok);
         out.addProperty("status", ctrl.getStatusText());
         return out.toString();
     }
@@ -721,6 +988,7 @@ public final class AiToolExecutor {
             boolean ok = bees.startBreeding(species);
             JsonObject out = new JsonObject();
             out.addProperty("ok", ok);
+            out.addProperty("started", ok);
             out.addProperty("status", bees.getStatusText());
             return out.toString();
         }
@@ -737,6 +1005,7 @@ public final class AiToolExecutor {
         boolean ok = tc4.solveOpenResearchTable(mc);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
+        out.addProperty("started", ok);
         out.addProperty("status", tc4.getLastStatus());
         return out.toString();
     }
@@ -847,10 +1116,54 @@ public final class AiToolExecutor {
         boolean ok = miner.startMiningVein(best.roll, query);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
+        out.addProperty("started", ok);
         out.addProperty("vein", best.roll.vein.displayName);
         out.addProperty("center", "(" + best.roll.centerBlockX() + "," + best.roll.centerBlockY() + "," + best.roll.centerBlockZ() + ")");
         out.addProperty("status", miner.getStatusText());
         return out.toString();
+    }
+
+    private static String toolPlanLine(Minecraft mc, JsonObject args) {
+        if (!GtnhPlannerCompat.isLoaded()) return errJson(RtsI18n.zhEn("需要安装 GTNH Planner", "GTNH Planner is required"));
+        try {
+            var origin = area(mc, args, 1).origin();
+            var facing = parseFacing(getString(args, "facing", "SOUTH"));
+            boolean pe = "lv_polyethylene".equals(getString(args, "preset", ""));
+            int batches = getInt(args, "batches", 0);
+            if (batches < 0 || batches > 6)
+                return errJson(RtsI18n.zhEn("试产批数应为 0 至 6", "Choose 0 to 6 batches"));
+            int spacing = getInt(args, "spacing", pe ? 1 : 2);
+            if (batches > 0 && (!pe || spacing != 1 || facing.offsetX != 0))
+                return errJson(RtsI18n.zhEn("试产需要相邻的 LV 聚乙烯设备，正面朝南或朝北", "Trial requires adjacent LV polyethylene machines facing north or south"));
+            GtnhPlannerCompat.PlannerLineSnapshot line;
+            if (args.has("steps")) {
+                var steps = new ArrayList<PlannerDraft.Stage>();
+                for (var value : args.getAsJsonArray("steps")) {
+                    var step = value.getAsJsonObject();
+                    steps.add(new PlannerDraft.Stage(getString(step, "map", ""), getString(step, "output", ""),
+                            getString(step, "input", ""), getInt(step, "circuit", -1), getString(step, "tier", "LV")));
+                }
+                line = PlannerDraft.create(getString(args, "name", "GTNH Planner"), steps);
+            } else if (pe) {
+                line = PlannerDraft.create(RtsI18n.zhEn("LV 聚乙烯", "LV polyethylene"), PlannerDraft.polyethylene());
+            } else {
+                int index = getInt(args, "graphIndex", -1);
+                if (args.has("preset") || index < -1 || index >= GtnhPlannerCompat.listPlanNames().size())
+                    return errJson(RtsI18n.zhEn("请检查方案名或图纸序号", "Check the preset or plan index"));
+                GtnhPlannerCompat.invalidateCache();
+                line = GtnhPlannerCompat.readProductionLine(index);
+            }
+            var batch = PlannerLayout.arrange(line, origin, spacing, mc.theWorld, facing);
+            if (pe && spacing == 1 && facing.offsetX == 0) PlannerLayout.linkAirCells(batch);
+            var label = batches == 0 ? line.planName : line.planName + RtsI18n.zhEn(" · 试产 ", " · Trial batches ") + batches;
+            return present(mc, batch, label, false, batches);
+        } catch (IllegalArgumentException e) {
+            return errJson("area".equals(e.getMessage()) || "origin".equals(e.getMessage())
+                    ? RtsI18n.zhEn("请检查起点坐标", "Check the origin coordinates") : e.getMessage());
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            com.gtnhrts.GtnhRtsMod.LOG.warn("GTNH Planner could not construct this layout", e);
+            return errJson(RtsI18n.zhEn("无法生成布局，请检查 Planner 中的配方和机器", "Check the recipes and machines in Planner"));
+        }
     }
 
     private static String toolListProductionLines() {
@@ -868,6 +1181,9 @@ public final class AiToolExecutor {
             arr.add(lo);
         }
         out.add("lines", arr);
+        var names = new JsonArray();
+        for (var name : GtnhPlannerCompat.listPlanNames()) names.add(new com.google.gson.JsonPrimitive(name));
+        out.add("plannerGraphs", names);
         return out.toString();
     }
 
@@ -905,6 +1221,7 @@ public final class AiToolExecutor {
         int range = clamp(getInt(args, "range", 1), 0, 4);
         TaskManager.get().walkTo(new BlockPos3(x, y, z), range);
         JsonObject out = okObj();
+        out.addProperty("started", true);
         out.addProperty("walkingTo", "(" + x + ", " + y + ", " + z + ")");
         return out.toString();
     }
@@ -1035,14 +1352,7 @@ public final class AiToolExecutor {
     }
 
     private static ForgeDirection parseFacing(String raw) {
-        if (raw == null) return ForgeDirection.NORTH;
-        switch (raw.trim().toUpperCase(Locale.ROOT)) {
-            case "SOUTH": return ForgeDirection.SOUTH;
-            case "EAST": return ForgeDirection.EAST;
-            case "WEST": return ForgeDirection.WEST;
-            case "NORTH":
-            default: return ForgeDirection.NORTH;
-        }
+        return ForgeDirection.valueOf(raw.trim().toUpperCase(Locale.ROOT));
     }
 
     private static JsonObject okObj() {

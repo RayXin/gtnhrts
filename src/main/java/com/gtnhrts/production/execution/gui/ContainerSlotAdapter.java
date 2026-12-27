@@ -36,6 +36,7 @@ public final class ContainerSlotAdapter {
     public final List<Slot> storageSlots = new ArrayList<>();
     public final List<Slot> craftGridSlots = new ArrayList<>();
     public Slot fuelSlot;
+    public Slot batterySlot;
     public Slot fluidContainerInSlot;
     public Slot fluidContainerOutSlot;
     public Slot craftResultSlot;
@@ -284,6 +285,12 @@ public final class ContainerSlotAdapter {
                         continue;
                     }
                     if (isPhantomOrDisabledSlot(s)) {
+                        continue;
+                    }
+                    if (te instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity gt
+                            && gt.getMetaTileEntity() instanceof gregtech.api.metatileentity.implementations.MTEBasicMachine basic
+                            && !basic.isSteampowered() && invIdx == basic.dechargerSlotStartIndex()) {
+                        adapter.batterySlot = s;
                         continue;
                     }
                     if (layout.specialSlot >= 0 && invIdx == layout.specialSlot) {

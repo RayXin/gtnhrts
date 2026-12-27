@@ -788,7 +788,7 @@ final class GtRecipeReader {
                     matchedOutKey,
                     primaryOutCount,
                     extras
-            ).withControllerItems(controllerItems));
+            ).withBaseEUt(r.mEUt).withControllerItems(controllerItems));
             if (!extraAltFluidInputVariants.isEmpty()) {
                 int vIdx = 0;
                 for (List<IngredientSpec> altInputs : extraAltFluidInputVariants) {
@@ -811,7 +811,7 @@ final class GtRecipeReader {
                             matchedOutKey,
                             primaryOutCount,
                             extras
-                    ).withControllerItems(controllerItems));
+                    ).withBaseEUt(r.mEUt).withControllerItems(controllerItems));
                 }
             }
             perMapCount.put(entry.recipeMapName, mapSoFar + 1);

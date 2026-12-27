@@ -819,6 +819,18 @@ public final class ItemKeyAdapter {
         return ExactRecipeTags.register(stacks);
     }
 
+    // 改名的可堆叠材料仍能按名字找回，但不能充当普通矿辞原料。
+    private static String customName(ItemStack stack) {
+        if (!stack.hasTagCompound() || !stack.getTagCompound().hasKey("display", 10)
+                || stack.getMaxStackSize() <= 1 || stack.getItem() instanceof IFluidContainerItem) return "";
+        return stack.getTagCompound().getCompoundTag("display").getString("Name");
+    }
+
+    private static String nameSuffix(String name) {
+        return "#named=" + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     public static ItemKey fromStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();
@@ -830,6 +842,8 @@ public final class ItemKeyAdapter {
             catch (RuntimeException | LinkageError ex) { display = regName; }
             return ItemKey.of(regName + exact, stack.getItemDamage(), display);
         }
+        String name = customName(stack);
+        if (!name.isEmpty()) return ItemKey.of(regName + nameSuffix(name), stack.getItemDamage(), name);
         regName += cropSuffix(stack, regName);
         String jarSuffix = filledJarSuffix(stack, regName);
         if (!jarSuffix.isEmpty()) {
@@ -911,6 +925,10 @@ public final class ItemKeyAdapter {
         if (!exact.isEmpty() || key.registryId.contains(ExactRecipeTags.PREFIX)) {
             return !exact.isEmpty() && key.registryId.equals(baseReg + exact) && stack.getItemDamage() == key.meta;
         }
+        String name = customName(stack);
+        if (!name.isEmpty() || key.registryId.contains("#named=")) {
+            return !name.isEmpty() && key.registryId.equals(baseReg + nameSuffix(name)) && key.meta == stack.getItemDamage();
+        }
         if (key.registryId.contains("#seed=")) {
             return key.registryId.equals(baseReg + cropSuffix(stack, baseReg))
                     && MatchLogic.metasMatch(stack.getItemDamage(), key.meta);
@@ -971,7 +989,8 @@ public final class ItemKeyAdapter {
     public static boolean stackMatchesRecipeOutput(ItemStack stack, ItemKey target) {
         if (stack == null || stack.getItem() == null || target == null) return false;
         if (stackMatches(stack, target)) return true;
-        if (target.registryId.contains(ExactRecipeTags.PREFIX) || !ExactRecipeTags.suffix(stack).isEmpty()) return false;
+        if (target.registryId.contains(ExactRecipeTags.PREFIX) || !ExactRecipeTags.suffix(stack).isEmpty()
+                || target.registryId.contains("#named=") || !customName(stack).isEmpty()) return false;
         ItemKey outKey = fromRecipeOrNeiStack(stack);
         if (MatchLogic.matchesRecipeOutput(outKey, target)) return true;
         if (GtMachineInspector.isGregTechLoaded() && !target.isFluid() && !target.isSmelteryFluid()) {
@@ -1039,6 +1058,10 @@ public final class ItemKeyAdapter {
             ItemStack out = new ItemStack(item, 1, meta);
             if (hashIdx > 0 && key.registryId.startsWith(ExactRecipeTags.PREFIX, hashIdx)) {
                 return ExactRecipeTags.restore(out, key.registryId.substring(hashIdx)) ? out : null;
+            }
+            if (hashIdx > 0 && key.registryId.startsWith("#named=", hashIdx)) {
+                if (!key.registryId.substring(hashIdx).equals(nameSuffix(key.displayName))) return null;
+                out.setStackDisplayName(key.displayName);
             }
             if (hashIdx > 0 && key.registryId.startsWith("#seed=", hashIdx) && reg.regionMatches(true, 0, "cropsnh:", 0, 8)) {
                 net.minecraft.nbt.NBTTagCompound tag = CropSeedKey.decode(key.registryId.substring(hashIdx));

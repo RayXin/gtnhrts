@@ -84,8 +84,18 @@ public final class TinkersCraftAction implements IExecutionStep {
     private String failureReason = "";
 
     public TinkersCraftAction(ProductionPlan.PlannedStage stage) {
+        this(stage, ToolReplacement.read(stage.recipe.primaryOutput, stage.recipe.recipeId));
+    }
+
+    /** 维修前后物品键可以相同，仅使用本次背包原件和工作站预演结果。 */
+    public static TinkersCraftAction repair(WorldStation station, ToolReplacement repair) {
+        return new TinkersCraftAction(new ProductionPlan.PlannedStage(0, repair.recipe(), station, 1, 1,
+                java.util.Map.of(), List.of()), repair);
+    }
+
+    private TinkersCraftAction(ProductionPlan.PlannedStage stage, ToolReplacement upgrade) {
         this.stage = stage;
-        this.upgrade = ToolReplacement.read(stage.recipe.primaryOutput, stage.recipe.recipeId);
+        this.upgrade = upgrade;
         this.station = stage.station;
         this.walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
     }

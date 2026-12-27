@@ -298,7 +298,21 @@ public final class RecipeStep {
     /** Bug #97b：在 GT5U mOutputs 中的 0 基物品输出槽位下标（例如 1+ 槽位要求 HV 研磨机或多输出槽机器！）。 */
     public final int primaryOutputSlotIndex;
     public final int durationTicks;
+    private int baseEUt;
     private EnderIoRecipe.Layout enderIo;
+
+    RecipeStep withBaseEUt(int value) {
+        baseEUt = value;
+        return this;
+    }
+
+    /** 青铜机耗时翻倍，高压机每刻耗量翻倍，两者都按每 EU 两升蒸汽计算。 */
+    public long steamPerBatch() {
+        if (kind == Kind.SMELTING) return 4L * 4 * 128;
+        if (baseEUt <= 0 || durationTicks <= 0) return 0;
+        long base = (long) baseEUt * durationTicks;
+        return base > Long.MAX_VALUE / 4 ? Long.MAX_VALUE : base * 4;
+    }
 
     public EnderIoRecipe.Layout enderIo() { return enderIo; }
 
@@ -413,6 +427,7 @@ public final class RecipeStep {
                 primaryOutputSlotIndex, durationTicks, resolved, grid, shaped, primaryOutput, primaryOutputCount,
                 extraOutputs, toolQualityScore);
         step.enderIo = enderIo;
+        step.baseEUt = baseEUt;
         step.controllerItems = controllerItems;
         step.toolMaterial = toolMaterial;
         step.toolIcon = toolIcon;
@@ -463,6 +478,7 @@ public final class RecipeStep {
                 primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
         copy.enderIo = enderIo;
+        copy.baseEUt = baseEUt;
         copy.controllerItems = controllerItems;
         copy.toolMaterial = toolMaterial;
         copy.toolIcon = toolIcon;

@@ -786,6 +786,8 @@ public final class ActiveMachineRun {
     public long estimateRemainingTicks(long nowTick) {
         if (stage == null) return 0L;
         if (steamWaveEnd >= 0) return Math.max(0L, steamWaveEnd - nowTick);
+        long wave = furnaceWaveTicks();
+        if (wave > 0) return Math.max(0L, wave - Math.max(0L, nowTick - lastVisitTick));
         long totalEst = estimatedAssignedDurationTicks();
         long elapsed = Math.max(0L, nowTick - loadedAtTick);
         return Math.max(0L, totalEst - elapsed);
@@ -857,25 +859,24 @@ public final class ActiveMachineRun {
                 + " 最近停机tick=" + controllerStoppedAt + " 上次访问tick=" + lastVisitTick;
     }
 
-    /**
-     * 判断当前异步运行的工作站是否应当前往访问，以收取已完成产物或补充剩余输入。
-     *
-     * <p>共用总线的机器可以先收取已完成的部分，其余机器按停机、补料或输出容量决定访问时间。
-     */
-    // A furnace can only hold one stack. The full order can be hours longer than
-    // the wave actually loaded, and the fire can stay lit after the last item.
-    boolean furnaceWaveDue(long now) {
-        if (!loadedOnce || assignedStation == null || assignedStation.type != StationType.VANILLA_FURNACE
+    // 熔炉一次只能装一组。原版熔炉烧完后火焰可能仍亮，需按已装入的数量回访。
+    private long furnaceWaveTicks() {
+        if (!loadedOnce || assignedStation == null
+                || (assignedStation.type != StationType.VANILLA_FURNACE && !assignedStation.isElectricFurnace())
                 || stage.recipe.kind != RecipeStep.Kind.SMELTING || stage.consumedInputs.size() != 1
-                || boundLine != null || isComplete()) return false;
+                || boundLine != null || isComplete()) return 0;
         var input = stage.consumedInputs.entrySet().iterator().next();
         long pending = Math.max(0, remainingItemsToLoad.getOrDefault(input.getKey(), 0));
         long total = Math.max(1, input.getValue());
         long unloaded = (pending * stage.batches + total - 1) / total;
         long queued = stage.batches - unloaded - collectedOutput / Math.max(1, stage.recipe.primaryOutputCount);
-        if (queued <= 0) return false;
-        int perBatch = WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
-        return now - lastVisitTick >= Math.max(10L, queued * perBatch);
+        return Math.max(0L, queued) * WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+    }
+
+    boolean furnaceWaveDue(long now) {
+        if (assignedStation == null || assignedStation.type != StationType.VANILLA_FURNACE) return false;
+        long wave = furnaceWaveTicks();
+        return wave > 0 && now - lastVisitTick >= Math.max(10L, wave);
     }
 
     public boolean isReadyForVisit(Minecraft mc, long nowTick) {

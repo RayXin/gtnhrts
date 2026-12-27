@@ -29,6 +29,7 @@ class MultiblockBindingTest {
         var file = dir.resolve("work.properties").toFile();
         var rules = StorageAccessConfig.createIsolatedForTest(file);
         rules.setMachineMode(StorageAccessConfig.MachineMode.BLACKLIST);
+        rules.setMachineRule(controller, StorageAccessConfig.MachineRule.WHITELIST);
         assertTrue(rules.setBinding(controller, binding));
         rules = StorageAccessConfig.createIsolatedForTest(file);
         assertEquals(binding, rules.binding(controller));
@@ -36,6 +37,7 @@ class MultiblockBindingTest {
         assertEquals(ALLOWED, rules.stationAccess(station(controller, true), null));
         assertEquals(ATTACHMENT, rules.stationAccess(station(controller, false), null));
         var second = controller.offset(3, 0, 0);
+        rules.setMachineRule(second, StorageAccessConfig.MachineRule.WHITELIST);
         assertEquals(ATTACHMENT, rules.stationAccess(station(second, false), null));
         assertTrue(rules.setBinding(second, binding));
         assertEquals(1, rules.otherBindingCount(controller, in));

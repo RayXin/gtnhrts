@@ -38,6 +38,27 @@ class StationProtectionTest {
     }
 
     @Test
+    void unassignedMachinesAreVisibleButRequireAnExplicitPublicMark() {
+        var machine = WorldStation.gtMachine(inside, "gt.recipe.lathe", "车床", 1, 10, -1);
+        access.setMachineMode(StorageAccessConfig.MachineMode.BLACKLIST);
+        access.addWhitelistRegion(region);
+        registry.registerScannedTile(machine, null, outside);
+        assertEquals(singletonList(machine), registry.getDiscoveredStationsForManagement(outside));
+        assertEquals(StorageAccessConfig.Access.NOT_LISTED, access.stationAccess(machine, outside));
+        assertFalse(access.canOperateDirectly(machine));
+        assertTrue(registry.getPlanningStations(null, outside).isEmpty());
+        access.setMachineRule(inside, StorageAccessConfig.MachineRule.WHITELIST);
+        assertEquals(singletonList(machine), registry.getPlanningStations(null, outside));
+        lines.putLine(ProductionLine.passive("test", "锁定产线", region, emptyList(), emptyList()));
+        assertFalse(access.canOperateDirectly(machine));
+        assertFalse(access.allowsFieldChange(inside));
+        assertFalse(access.canPutDirectly(inside));
+        assertTrue(access.allowsFieldChange(outside));
+        assertTrue(registry.getPlanningStations(null, outside).isEmpty());
+        assertEquals(0, access.allowUnlisted(singletonList(machine), outside));
+    }
+
+    @Test
     void lateBlastFurnaceUsesControllerWhitelistButStillChecksItsPorts() {
         var port = inside.offset(0, 0, 1);
         String ebf = "gt.recipe.blastfurnace";
@@ -92,6 +113,7 @@ class StationProtectionTest {
 
     @Test
     void discoveryListCannotReintroduceProtectedMachinesAndTogglingIsImmediate() {
+        access.setMachineRule(inside, StorageAccessConfig.MachineRule.WHITELIST);
         ProductionLine line = ProductionLine.passive("test", "隔离区", region, emptyList(), emptyList());
         lines.putLine(line);
         WorldStation machine = WorldStation.gtMachine(inside, "gt.recipe.mixer", "搅拌机", 2, 10, -1);
@@ -115,6 +137,7 @@ class StationProtectionTest {
 
     @Test
     void anAttachedHatchOrTheRealControllerCanVetoAnOtherwiseFreeStation() {
+        access.setMachineRule(outside, StorageAccessConfig.MachineRule.WHITELIST);
         WorldStation machine = new WorldStation(outside, StationType.GT_MULTIBLOCK, "gt.recipe.chemicalreactor",
                 "反应釜", 3, 5, -1, 0, false, emptyList(), emptyList(), emptyList(), emptyList(), singletonList(inside));
         WorldStation oven = new WorldStation(outside, inside, StationType.RAILCRAFT_COKE_OVEN, "test:oven",
@@ -226,6 +249,7 @@ class StationProtectionTest {
         for (boolean linked : new boolean[]{false, true, false}) {
             java.nio.file.Files.writeString(config, "serverUtilitiesClaims=true");
             access.loadFromFile(config.toFile());
+            access.setMachineRule(inside, StorageAccessConfig.MachineRule.WHITELIST);
             var cells = new java.util.HashSet<>(java.util.Set.of(new WorkChunks.Cell(0, 0), new WorkChunks.Cell(1, 0)));
             if (linked) cells.add(new WorkChunks.Cell(2, 0));
             assertTrue(access.updateClaims(access.workChunks(), cells));
@@ -248,6 +272,7 @@ class StationProtectionTest {
         var input = ProductionLine.PortBinding.generic(inside, ProductionLine.PortRole.INPUT_PORT);
         var output = ProductionLine.PortBinding.generic(edge, ProductionLine.PortRole.OUTPUT_PORT);
         var controller = WorldStation.gtMachine(outside, "gt.recipe.macerator", "研磨机", 1, 301, -1);
+        access.setMachineRule(outside, StorageAccessConfig.MachineRule.WHITELIST);
         registry.registerScannedTile(controller, null, outside);
         for (var line : java.util.List.of(
                 ProductionLine.passive("p", "被动", null, singletonList(output), singletonList(iron)),
@@ -338,6 +363,7 @@ class StationProtectionTest {
 
     @Test
     void proxyCannotOverrideANewPassiveZoneOrReuseOldPortBindings() {
+        access.setMachineRule(inside, StorageAccessConfig.MachineRule.WHITELIST);
         BlockPos3 input = new BlockPos3(7, 64, 8);
         BlockPos3 output = new BlockPos3(8, 64, 8);
         WorldStation machine = WorldStation.gtMachine(inside, "gt.recipe.mixer", "搅拌机", 2, 10, -1);
@@ -358,6 +384,7 @@ class StationProtectionTest {
 
     @Test
     void changingMaintenanceHatchProtectionAlsoStopsInFlightWork() {
+        access.setMachineRule(outside, StorageAccessConfig.MachineRule.WHITELIST);
         WorldStation machine = new WorldStation(outside, StationType.GT_MULTIBLOCK, "gt.recipe.mixer",
                 "搅拌机", 3, 5, -1, 0, false, singletonList("gt:maint=11,64,8"),
                 emptyList(), emptyList(), emptyList(), emptyList());
@@ -419,6 +446,7 @@ class StationProtectionTest {
 
     @Test void hostCanUseItsOwnHatchesButCannotExposeItsProtectedNeighbors() {
         var port = inside.offset(0,0,1);
+        access.setMachineRule(inside, StorageAccessConfig.MachineRule.WHITELIST);
         var furnace = WorldStation.gtMultiblock(inside,"gt.recipe.blastfurnace","EBF",3,1000,1801,false,
                 emptyList(),singletonList(port),singletonList(outside),emptyList(),emptyList());
         var setup = new ProductionLine.Setup(singletonList(ItemKey.fluid("oxygen")),emptyList(),-1);

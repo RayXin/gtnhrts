@@ -384,11 +384,12 @@ public final class GtnhOreSimulator {
                 roll -> observation == null ? terrain == TerrainCoverage.COMPLETE : knownEmptyBand(world, roll));
     }
 
-    private static Chunk loadedChunk(World world, int cx, int cz) {
+    static Chunk loadedChunk(World world, int cx, int cz) {
         if (world == null || world.getChunkProvider() == null || !world.getChunkProvider().chunkExists(cx, cz)) return null;
         Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
         // 1.7.10 客户端对未到达的区块也返回 chunkExists=true，并提供一个空占位区块。
-        return chunk != null && chunk.isChunkLoaded && !chunk.isEmpty() ? chunk : null;
+        return chunk != null && chunk.isChunkLoaded && !(chunk instanceof net.minecraft.world.chunk.EmptyChunk)
+                && !chunk.isEmpty() ? chunk : null;
     }
 
     public static boolean isSurveyChunkLoaded(World world, int blockX, int blockZ) {

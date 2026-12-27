@@ -17,7 +17,10 @@ import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.item.ItemStack;
 import net.minecraft.network.play.client.C03PacketPlayer;
+
+import java.util.function.Predicate;
 
 /**
  * 100% 合法生存模式的精准方块与 GT 机器拆卸挖掘步骤。
@@ -41,6 +44,7 @@ public final class MineBlockAction implements IExecutionStep {
     private enum Phase {
         WALKING,
         EQUIP_SYNC,
+        TOOL_SYNC,
         MINING,
         WAIT_INSTANT_SETTLE,
         POST_BREAK_COOLDOWN,
@@ -52,6 +56,9 @@ public final class MineBlockAction implements IExecutionStep {
     private final boolean enforceExactToolAndNoAoE;
     private Phase phase = Phase.WALKING;
     private boolean pathStarted;
+    private boolean unreachable;
+
+    public boolean unreachable() { return unreachable; }
     private boolean repositionExcludeCurrent;
     private int repositionAttempts;
     private BlockPos3 walkVantage;
@@ -59,13 +66,13 @@ public final class MineBlockAction implements IExecutionStep {
     private int vantageIndex;
     private int vantageNudgeTicks;
     private int swapWaitTicks;
+    private int toolSyncRetries;
     private int mineTicks;
     private boolean startedDamagePacket;
     private int instantSettleTicks;
     private int instantTapRetries;
     private int postBreakCooldownTicks;
-    private int collectTicks;
-    private boolean collectWalkStarted;
+    private CollectDropsAction pickup;
     /** 当前挖掘阶段选定并锁定的快捷栏工具槽位（0..8），防止多 tick 挖掘中途被意外切走。 */
     private int equippedHotbarSlot = -1;
     private GtnhToolMatcher.MatchResult lastToolMatch;
@@ -86,6 +93,15 @@ public final class MineBlockAction implements IExecutionStep {
     }
 
     private boolean requireMatchedTool;
+    private Predicate<ItemStack> selectedKind;
+    private String toolLabel;
+
+    public MineBlockAction withTool(Predicate<ItemStack> matches, String label) {
+        selectedKind = matches;
+        toolLabel = label;
+        requireMatchedTool = true;
+        return this;
+    }
     private DemolitionManager.DemolitionTarget original;
     private boolean queued;
     private net.minecraft.item.ItemStack selectedTool;
@@ -120,8 +136,23 @@ public final class MineBlockAction implements IExecutionStep {
         return Status.FAILED;
     }
 
-    /** 临时拆回带液体的储罐时，工具失效或切换失败都不能退回徒手挖掘。 */
-    MineBlockAction requireMatchedTool() {
+    private Status changedHand(Minecraft mc) {
+        var held = mc.thePlayer.getCurrentEquippedItem();
+        // 匠魂经验、耐久的同步可能先于方块更新。等方块同步，再从头匹配一次工具。
+        if (original == null && selectedTool != null && held != null && held.getItem() == selectedTool.getItem()
+                && held.hasTagCompound() && held.getTagCompound().hasKey("InfiTool")
+                && selectedTool.hasTagCompound() && selectedTool.getTagCompound().hasKey("InfiTool")
+                && GtnhToolMatcher.isToolStackUsable(held) && toolSyncRetries++ < 2) {
+            stopBreaking(mc);
+            swapWaitTicks = 2;
+            phase = Phase.TOOL_SYNC;
+            return Status.RUNNING;
+        }
+        return unsafe(mc);
+    }
+
+    /** 需要指定采掘等级的方块不能退回徒手挖掘。 */
+    public MineBlockAction requireMatchedTool() {
         requireMatchedTool = true;
         return this;
     }
@@ -193,9 +224,9 @@ public final class MineBlockAction implements IExecutionStep {
                     vantageIndex = 0;
                     walkVantage = vantageCandidates.isEmpty() ? null : vantageCandidates.get(0);
                     if (walkVantage != null) {
-                        NavigationEngine.get().setGoalAndPath(Goals.block(walkVantage));
+                        pathTo(Goals.block(walkVantage));
                     } else {
-                        NavigationEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 2));
+                        pathTo(Goals.near(pos.x, pos.y, pos.z, 2));
                     }
                     return Status.RUNNING;
                 }
@@ -227,13 +258,21 @@ public final class MineBlockAction implements IExecutionStep {
                         vantageIndex++;
                         vantageNudgeTicks = 0;
                         walkVantage = vantageCandidates.get(vantageIndex);
-                        NavigationEngine.get().setGoalAndPath(Goals.block(walkVantage));
+                        pathTo(Goals.block(walkVantage));
                         return Status.RUNNING;
                     }
+                    unreachable = true;
                     failureReason = "Arrived near " + pos + " but cannot aim at block";
                     return Status.FAILED;
                 }
                 if (st == NavigationEngine.State.FAILED) {
+                    if (vantageIndex + 1 < Math.min(3, vantageCandidates.size())) {
+                        walkVantage = vantageCandidates.get(++vantageIndex);
+                        vantageNudgeTicks = 0;
+                        pathTo(Goals.block(walkVantage));
+                        return Status.RUNNING;
+                    }
+                    unreachable = true;
                     failureReason = "Cannot path to mine @" + pos;
                     return Status.FAILED;
                 }
@@ -249,6 +288,11 @@ public final class MineBlockAction implements IExecutionStep {
                 return Status.RUNNING;
             }
 
+            case TOOL_SYNC: {
+                if (isAir) return finishBlockBroken(mc);
+                if (--swapWaitTicks > 0) return Status.RUNNING;
+                return prepareToolAndStartMining(mc);
+            }
             case MINING: {
                 if (isAir) {
                     return finishBlockBroken(mc);
@@ -270,7 +314,8 @@ public final class MineBlockAction implements IExecutionStep {
                                 mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                                         aim.rotation.yaw, aim.rotation.pitch, mc.thePlayer.onGround));
                             }
-                            if (!targetStillValid(mc) || !handStillSafe(mc)) return unsafe(mc);
+                            if (!targetStillValid(mc)) return unsafe(mc);
+                            if (!handStillSafe(mc)) return changedHand(mc);
                             ((MixinPlayerControllerMP) mc.playerController).gtnhrts$syncCurrentPlayItem();
                             mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
                             mc.thePlayer.swingItem();
@@ -289,38 +334,14 @@ public final class MineBlockAction implements IExecutionStep {
                     if (!walkToCollectDrops) {
                         return Status.DONE;
                     }
-                    collectTicks = 28;
-                    collectWalkStarted = false;
+                    pickup = new CollectDropsAction(pos, 2);
                     phase = Phase.COLLECT_WAIT;
                 }
                 return Status.RUNNING;
             }
 
-            case COLLECT_WAIT: {
-                if (!collectWalkStarted && collectTicks <= 24) {
-                    collectWalkStarted = true;
-                    net.minecraft.util.AxisAlignedBB box = net.minecraft.util.AxisAlignedBB.getBoundingBox(
-                            pos.x - 3.5, pos.y - 1.5, pos.z - 3.5, pos.x + 4.5, pos.y + 2.5, pos.z + 4.5);
-                    @SuppressWarnings("unchecked")
-                    java.util.List<net.minecraft.entity.item.EntityItem> drops =
-                            mc.theWorld.getEntitiesWithinAABB(net.minecraft.entity.item.EntityItem.class, box);
-                    if (drops != null && !drops.isEmpty()) {
-                        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-                        for (net.minecraft.entity.item.EntityItem d : drops) {
-                            int dy = (int) Math.floor(d.posY);
-                            if (dy < feet.y - 1) continue;
-                            NavigationEngine.get().setGoalAndPath(Goals.near(
-                                    (int) Math.floor(d.posX), dy, (int) Math.floor(d.posZ), 1), false, false);
-                            break;
-                        }
-                    }
-                }
-                if (--collectTicks <= 0) {
-                    NavigationEngine.get().cancel();
-                    return Status.DONE;
-                }
-                return Status.RUNNING;
-            }
+            case COLLECT_WAIT:
+                return pickup.tick(mc);
         }
         return Status.RUNNING;
     }
@@ -332,13 +353,10 @@ public final class MineBlockAction implements IExecutionStep {
             mc.thePlayer.inventory.currentItem = equippedHotbarSlot;
             mc.playerController.updateController();
         }
-        // Bug #10：挖掘中途一旦检测到工具损坏或濒临碎裂立即中断重配，绝不傻傻空手硬撸 400 tick！
         if (requireMatchedTool && (mc.thePlayer.getCurrentEquippedItem() == null
-                || !GtnhToolMatcher.isToolStackUsable(mc.thePlayer.getCurrentEquippedItem())
-                || GtnhToolMatcher.isAreaOfEffectTool(mc.thePlayer.getCurrentEquippedItem())
-                || !GtnhToolMatcher.collectToolClasses(mc.thePlayer.getCurrentEquippedItem()).contains("wrench"))) {
+                || !GtnhToolMatcher.isToolStackUsable(mc.thePlayer.getCurrentEquippedItem()))) {
             stopBreaking(mc);
-            failureReason = "临时储罐拆卸工具已变化";
+            failureReason = RtsI18n.zhEn("采掘工具已变化", "Harvesting tool changed");
             return Status.FAILED;
         }
         if (lastToolMatch != null && lastToolMatch.slot >= 0) {
@@ -384,7 +402,8 @@ public final class MineBlockAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        if (!targetStillValid(mc) || !handStillSafe(mc)) return unsafe(mc);
+        if (!targetStillValid(mc)) return unsafe(mc);
+        if (!handStillSafe(mc)) return changedHand(mc);
         // 实时超速 / 秒破风险分级处理：
         // 1) 真正的 1-tick 瞬间秒破（liveRel >= 1.0F，例如金刚杵、效率 V + 急迫 II 挖软方块）：
         //    严禁按下 CLICK_LEFT！仅发送唯一一个锁定目标坐标的 clickBlock(pos) 并转入 WAIT_INSTANT_SETTLE，
@@ -474,19 +493,38 @@ public final class MineBlockAction implements IExecutionStep {
         if (!walkToCollectDrops) {
             return Status.DONE;
         }
-        collectTicks = 28;
-        collectWalkStarted = false;
+        pickup = new CollectDropsAction(pos, 2);
         phase = Phase.COLLECT_WAIT;
         return Status.RUNNING;
     }
 
+    private boolean preserveTerrain;
+
+    public MineBlockAction preserveTerrain() {
+        preserveTerrain = true;
+        return this;
+    }
+
+    private void pathTo(com.gtnhrts.navigation.api.Goal goal) {
+        if (preserveTerrain) NavigationEngine.get().setGoalAndPath(goal, false, false, false);
+        else NavigationEngine.get().setGoalAndPath(goal);
+    }
+
     private Status prepareToolAndStartMining(Minecraft mc) {
         EntityPlayerSP player = mc.thePlayer;
+        if (selectedKind != null) {
+            for (int i = 0; i < com.gtnhrts.production.execution.ProductionInventory.limit(player.inventory.mainInventory); i++) {
+                var tool = player.inventory.mainInventory[i];
+                if (tool != null && selectedKind.test(tool) && !ToolSet1710.isBrokenOrNearBreaking(tool)) return equip(mc, i);
+            }
+            failureReason = RtsI18n.zhEn("缺少可用工具 ", "Missing usable tool ") + toolLabel;
+            return Status.FAILED;
+        }
         GtnhToolMatcher.MatchResult match = GtnhToolMatcher.selectBestToolFromInventory(
                 player, mc.theWorld, pos, enforceExactToolAndNoAoE);
         this.lastToolMatch = match;
         if (requireMatchedTool && (match.slot < 0 || !match.matchedExactToolAndLevel)) {
-            failureReason = "没有可安全拆回临时储罐的工具";
+            failureReason = RtsI18n.zhEn("缺少能安全采收此方块的工具 ", "Missing a suitable harvesting tool at ") + pos;
             return Status.FAILED;
         }
         // 记录本次精准挖掘选出的工具槽位与匹配诊断摘要以便排查挖掘超时
@@ -525,11 +563,16 @@ public final class MineBlockAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        selectedTool = player.inventory.mainInventory[match.slot].copy();
-        if (match.slot < 9) {
-            player.inventory.currentItem = match.slot;
+        return equip(mc, match.slot);
+    }
+
+    private Status equip(Minecraft mc, int slot) {
+        EntityPlayerSP player = mc.thePlayer;
+        selectedTool = player.inventory.mainInventory[slot].copy();
+        if (slot < 9) {
+            player.inventory.currentItem = slot;
             // 锁定已切入的快捷栏目标工具槽位，供挖掘循环逐 tick 守护
-            equippedHotbarSlot = match.slot;
+            equippedHotbarSlot = slot;
             mc.playerController.updateController();
             startedDamagePacket = false;
             phase = Phase.MINING;
@@ -542,14 +585,14 @@ public final class MineBlockAction implements IExecutionStep {
                 break;
             }
         }
-        boolean swapped = HeadlessContainerHelper.swapMainInventoryToHotbar(mc, match.slot, hotbarSlot);
+        boolean swapped = HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, hotbarSlot);
         if (!swapped) {
             if (requireMatchedTool || enforceExactToolAndNoAoE) {
                 failureReason = "无法切换已选拆卸工具";
                 return Status.FAILED;
             }
             GtnhRtsMod.LOG.warn("[MineBlock] Failed to swap tool from inv slot {} to hotbar {} for @{}; falling back to safe non-AoE slot",
-                    match.slot, hotbarSlot, pos);
+                    slot, hotbarSlot, pos);
             if (!selectNonAoEHandSlot(mc)) return unsafe(mc);
             rememberHand(player);
             equippedHotbarSlot = player.inventory.currentItem;

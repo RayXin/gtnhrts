@@ -2,6 +2,8 @@ package com.gtnhrts.features.mining.seedcracker;
 
 import com.gtnhrts.features.mining.GtnhOreSimulator.DimensionVeinPool;
 import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.features.mining.VeinSurvey.Cell;
+import com.gtnhrts.features.mining.VeinSurvey.MapPeak;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.OregenMode;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath;
@@ -113,6 +115,8 @@ public final class WorldFeatureScanner {
     private final Set<Long> highConfidenceVillages = new HashSet<>();
     private record VeinCell(int dimension, int x, int z) {}
     private final Map<VeinCell, GtnhVeinObs> gtnhVeins = new LinkedHashMap<>();
+    private final Map<Cell, MapPeak> mapPeaks = new HashMap<>();
+    private long mapRevision;
     private long veinRevision;
     private GtnhVeinObs lastChange;
     private final Set<BiomeObs> biomes = new LinkedHashSet<>();
@@ -141,7 +145,27 @@ public final class WorldFeatureScanner {
         if (store != null) store.save(this, flush);
     }
 
-    long observationRevision() { return surveyRevision + veinRevision; }
+    long observationRevision() { return surveyRevision + veinRevision + mapRevision; }
+
+    public synchronized boolean rememberPeak(Cell cell, MapPeak latest) {
+        if (latest == null) {
+            if (mapPeaks.remove(cell) == null) return false;
+        } else {
+            if (latest.sameAs(mapPeaks.get(cell))) return false;
+            mapPeaks.put(cell, latest);
+        }
+        mapRevision++;
+        return true;
+    }
+
+    public synchronized List<MapPeak> mapPeaks(int x1, int z1, int x2, int z2) {
+        var result = new ArrayList<MapPeak>();
+        for (var peak : mapPeaks.values()) {
+            var p = peak.point;
+            if (p.x >= x1 && p.x <= x2 && p.z >= z1 && p.z <= z2) result.add(peak);
+        }
+        return result;
+    }
 
     SeedScanStore.Data snapshot(int dimension) {
         var data = new SeedScanStore.Data();
@@ -160,6 +184,7 @@ public final class WorldFeatureScanner {
             data.structures.add(entry);
         }
         data.veins = getGtnhVeins();
+        data.mapPeaks = List.copyOf(mapPeaks.values());
         data.biomes = getBiomes();
         data.dungeons = getDungeons();
         terrain.copyTo(data);
@@ -177,6 +202,8 @@ public final class WorldFeatureScanner {
             if (entry.game != null) lootGames.put(s, entry.game);
         }
         for (var v : data.veins) gtnhVeins.put(new VeinCell(v.dimId, v.oreseedX, v.oreseedZ), v);
+        if (data.mapPeaks != null) for (var peak : data.mapPeaks)
+            if (peak != null && peak.valid()) mapPeaks.put(Cell.at(peak.point.x, peak.point.z), peak);
         biomes.addAll(data.biomes);
         dungeons.addAll(data.dungeons);
         terrain.restore(data);
@@ -202,6 +229,7 @@ public final class WorldFeatureScanner {
         surveyRevision++;
         highConfidenceVillages.clear();
         gtnhVeins.clear();
+        mapPeaks.clear();
         lastChange = null;
         veinRevision++;
         biomes.clear();

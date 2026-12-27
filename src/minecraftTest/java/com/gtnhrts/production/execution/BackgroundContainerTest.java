@@ -16,6 +16,30 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class BackgroundContainerTest {
+    @Test void fieldWorkCanUseTheOverlayButNeverAnOccupiedInventory() {
+        var mc = mock(Minecraft.class);
+        mc.thePlayer = mock(EntityClientPlayerMP.class);
+        mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
+        mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer = mock(Container.class);
+        assertTrue(HeadlessContainerHelper.canUsePlayerInventory(mc));
+        mc.currentScreen = mock(GuiInventory.class);
+        assertFalse(HeadlessContainerHelper.canUsePlayerInventory(mc));
+        var commander = mock(com.gtnhrts.ui.screen.LiquidCommanderScreen.class);
+        mc.currentScreen = commander;
+        mc.thePlayer.openContainer = new com.gtnhrts.ui.planner.RtsDummyContainer();
+        assertTrue(HeadlessContainerHelper.canUsePlayerInventory(mc));
+        when(commander.holdingTerminalStack()).thenReturn(true);
+        assertFalse(HeadlessContainerHelper.canUsePlayerInventory(mc));
+        when(commander.holdingTerminalStack()).thenReturn(false);
+        mc.thePlayer.inventory.setItemStack(new ItemStack(new Item()));
+        assertFalse(HeadlessContainerHelper.canUsePlayerInventory(mc));
+        mc.thePlayer.inventory.setItemStack(null);
+        mc.thePlayer.openContainer = mock(Container.class);
+        assertFalse(HeadlessContainerHelper.canUsePlayerInventory(mc));
+        mc.thePlayer.openContainer.windowId = 6;
+        assertFalse(HeadlessContainerHelper.canUsePlayerInventory(mc));
+    }
+
     // Forge normally injects isCancelable at class load, outside the plain test JVM.
     private static GuiOpenEvent opening(GuiContainer gui) {
         return new GuiOpenEvent(gui) {

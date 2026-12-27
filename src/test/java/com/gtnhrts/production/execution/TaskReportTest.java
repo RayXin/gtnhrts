@@ -28,6 +28,7 @@ class TaskReportTest {
         var failed = ProductionPlan.fail(target, 16, Map.of(),
                 com.gtnhrts.production.recipe.ProductionPlanner.collectLeafMissingRequirements(root), root, "generic");
         var access = com.gtnhrts.world.StorageAccessConfig.createIsolatedForTest(dir.resolve("access.properties").toFile());
+        access.setMachineRule(station.pos, com.gtnhrts.world.StorageAccessConfig.MachineRule.WHITELIST);
         var lv = WorldStation.gtMachine(station.pos, "press", "LV Press", 1, 500, -1);
         var report = TaskReport.planning(target, 16, failed, "", true, r ->
                 com.gtnhrts.production.recipe.StationDiagnostics.explain(r, List.of(lv), access, station.pos));

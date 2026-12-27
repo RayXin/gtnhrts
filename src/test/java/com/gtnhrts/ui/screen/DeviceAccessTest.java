@@ -97,6 +97,8 @@ class DeviceAccessTest {
         assertEquals(DeviceAccess.STORAGE,DeviceAccess.restriction(rules,true));
         assertFalse(DeviceAccess.LINKED.restoreDefault(rules));
         assertTrue(DeviceAccess.MACHINES.restoreDefault(rules));
+        assertEquals(Access.NOT_LISTED,rules.stationAccess(machine,here));
+        assertTrue(DeviceAccess.allow(rules,machine,here));
         assertEquals(Access.ALLOWED,rules.stationAccess(machine,here));
         assertFalse(rules.isStorageReadable(here,here));
         assertFalse(DeviceAccess.allow(rules,chest,here));

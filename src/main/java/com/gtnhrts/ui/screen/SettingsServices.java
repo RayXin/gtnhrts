@@ -106,6 +106,14 @@ final class SettingsServices {
     void ai(SettingsRows r) {
         var ai = RtsUiApi.ai();
         r.toggle(AI_ENABLED,true,() -> RtsConfig.aiApiEnabled,ai::setApiEnabled);
+        r.toggle(FULL_ACCESS,false,() -> RtsConfig.fullAccess,v -> {
+            RtsConfig.fullAccess = v;
+            RtsConfig.save();
+        });
+        r.toggle(AUTO_EAT,true,() -> RtsConfig.autoEat,v -> {
+            RtsConfig.autoEat = v;
+            RtsConfig.save();
+        });
         r.heading(zhEn("模型与连接","Model and connection"));
         String provider = zhEn("自定义","Custom");
         for (var preset : AiProviderPreset.values()) if (preset.defaultBaseUrl.equals(RtsConfig.aiApiBaseUrl))

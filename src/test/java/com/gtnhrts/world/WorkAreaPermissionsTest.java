@@ -419,6 +419,8 @@ class WorkAreaPermissionsTest {
         assertFalse(planned.contains(mixer));
         assertFalse(planned.contains(chest));
         access.setMachineRule(c, MachineRule.DEFAULT);
+        assertFalse(registry.getPlanningStations(null, a).contains(mixer));
+        access.setMachineRule(c, MachineRule.WHITELIST);
         assertTrue(registry.getPlanningStations(null, a).contains(mixer));
         registry.clear();
         assertTrue(registry.getDiscoveredStationsForManagement(a).isEmpty());

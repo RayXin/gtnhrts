@@ -62,6 +62,20 @@ class StagePriorityTest {
         assertEquals(Integer.MAX_VALUE, StagePriority.remainingTicks(Integer.MAX_VALUE, 1, Integer.MAX_VALUE, 0));
     }
 
+    @Test void showTimeForOnlyTheLoadedStackInTheAssignedElectricFurnace() {
+        var furnace = WorldStation.gtMachine(new BlockPos3(0, 64, 0), "gt.recipe.furnace", "LV", 1, 261, -1);
+        var run = new ActiveMachineRun(stage(0, 100, true), furnace, 0);
+        run.loadedOnce = true;
+        run.lastVisitTick = 30;
+        run.remainingItemsToLoad.put(sand, 36);
+        assertEquals(64 * 128 - 100, run.estimateRemainingTicks(130));
+        assertFalse(run.furnaceWaveDue(10000));
+        run.collectedOutput = 64;
+        run.remainingItemsToLoad.clear();
+        run.lastVisitTick = 10000;
+        assertEquals(36 * 128, run.estimateRemainingTicks(10000));
+    }
+
     @Test void checkTheLoadedStackBeforeTheFullOrderEvenWhileFuelContinuesBurning() {
         var run = new ActiveMachineRun(stage(0, 240, true), 0);
         assertFalse(run.furnaceWaveDue(48000));

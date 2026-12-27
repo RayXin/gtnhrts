@@ -1,0 +1,87 @@
+package com.gtnhrts.features.mining.automation;
+
+import com.gtnhrts.world.BlockPos3;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+/** 从有顶巷道识别通入宽洞或落差的开口。沿墙补齐侧面，在进入正面洞穴前封住最窄处。 */
+final class TunnelSafety {
+    interface Terrain {
+        boolean air(BlockPos3 pos);
+        boolean solid(BlockPos3 pos);
+        default boolean passage(BlockPos3 pos) { return false; }
+        default boolean open(BlockPos3 pos) { return air(pos) && air(pos.up()); }
+    }
+
+    private static final int[][] SIDES = {{0,1},{1,0},{0,-1},{-1,0}};
+
+    /** 白天走地表可以借天光，到矿点或进入暗处后必须有自己的火把。 */
+    static boolean needsTorch(BlockPos3 feet, BlockPos3 ore, int daylight) {
+        return daylight < 11 || ore != null && feet.distSq(ore) <= 25;
+    }
+
+    static List<BlockPos3> breach(Terrain world, BlockPos3 feet, BlockPos3 next) {
+        if (!world.solid(feet.down()) || !roof(world, feet)) return List.of();
+        for (int[] side : SIDES) {
+            int dx = side[0], dz = side[1];
+            BlockPos3 mouth = feet.offset(dx, 0, dz);
+            if (!world.open(mouth) || world.passage(mouth)) continue;
+            boolean lateral = world.open(feet.offset(dz, 0, -dx)) || world.open(feet.offset(-dz, 0, dx));
+            boolean behind = world.open(feet.offset(-dx, 0, -dz));
+            var deep = mouth.offset(dx, 0, dz);
+            boolean cavern = chamber(world, deep, dx, dz);
+            if (!lateral && behind) {
+                boolean cliff = !world.solid(mouth.down()) && !world.solid(mouth.down(2));
+                if (!world.passage(deep) && (cliff || cavern)) return wall(world, List.of(mouth), dx, dz);
+                continue;
+            }
+            if (!lateral || behind && wider(world, mouth, dx, dz) || (behind || mouth.equals(next)) && !cavern) continue;
+            int first = 0, last = 0;
+            while (first > -4 && world.open(mouth.offset((first - 1) * dz, 0, -(first - 1) * dx))) first--;
+            while (last < 4 && world.open(mouth.offset((last + 1) * dz, 0, -(last + 1) * dx))) last++;
+            boolean cave = cavern;
+            List<BlockPos3> column = new ArrayList<>();
+            for (int i = first; i <= last; i++) {
+                BlockPos3 at = mouth.offset(i * dz, 0, -i * dx);
+                var beyond = at.offset(dx, 0, dz);
+                if (world.passage(beyond)) { cave = false; break; }
+                if (world.open(beyond) && (world.air(beyond.up(2)) || !world.solid(beyond.down())
+                        || i == first && world.open(beyond.offset(-dz, 0, dx))
+                        || i == last && world.open(beyond.offset(dz, 0, -dx)))) cave = true;
+                column.add(at);
+            }
+            if (!cave || column.stream().anyMatch(world::passage)) continue;
+            column.sort(Comparator.comparingDouble(feet::distSq));
+            return wall(world, column, dx, dz);
+        }
+        return List.of();
+    }
+
+    /** 低矮洞穴至少连续两排变宽，单排横向贯通可能只是交叉巷道。 */
+    private static boolean chamber(Terrain world, BlockPos3 p, int dx, int dz) {
+        if (!world.open(p) || !wider(world, p, dx, dz)) return false;
+        var far = p.offset(dx, 0, dz);
+        return world.air(p.up(2)) || !world.solid(p.down()) || world.open(far) && wider(world, far, dx, dz);
+    }
+
+    private static boolean wider(Terrain world, BlockPos3 p, int dx, int dz) {
+        return world.open(p.offset(-dz, 0, dx)) || world.open(p.offset(dz, 0, -dx));
+    }
+
+    private static List<BlockPos3> wall(Terrain world, List<BlockPos3> columns, int dx, int dz) {
+        List<BlockPos3> seal = new ArrayList<>();
+        for (var at : columns) {
+            seal.add(at);
+            seal.add(at.up());
+            // 只补到巷道顶。顶板外侧的空格已经隔断，站在里面无法点击。
+            for (int i = 2; i < 4 && world.air(at.up(i)) && !world.solid(at.offset(-dx, i, -dz)); i++)
+                seal.add(at.up(i));
+        }
+        return seal;
+    }
+
+    private static boolean roof(Terrain world, BlockPos3 feet) {
+        return world.solid(feet.up(2)) || world.solid(feet.up(3)) || world.solid(feet.up(4));
+    }
+}

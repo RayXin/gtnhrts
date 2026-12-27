@@ -15,11 +15,16 @@ import bq_standard.tasks.ITaskItemInput;
 import bq_standard.tasks.TaskCheckbox;
 import bq_standard.tasks.TaskCrafting;
 import bq_standard.tasks.TaskFluid;
+import bq_standard.tasks.TaskLocation;
 import bq_standard.tasks.TaskRetrieval;
 import bq_standard.tasks.TaskXP;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.production.execution.TaskManager;
 import cpw.mods.fml.common.registry.GameData;
+import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
 
@@ -32,6 +37,10 @@ final class BetterQuestingTools {
     private BetterQuestingTools() {}
 
     static JsonObject execute(EntityPlayer player, String tool, JsonObject args) {
+        return execute(player, tool, args, RtsConfig.fullAccess);
+    }
+
+    private static JsonObject execute(EntityPlayer player, String tool, JsonObject args, boolean approved) {
         UUID user = QuestingAPI.getQuestingUUID(player);
         JsonObject result = new JsonObject();
         result.addProperty("ok", true);
@@ -80,6 +89,7 @@ final class BetterQuestingTools {
             ITask task = quest.getTasks().getValue(taskId);
             if (!(task instanceof TaskCheckbox)) return error("指定的子任务不是复选框");
             if (task.isComplete(user)) return error("复选框已勾选");
+            if (!approved) return review(quest, tool, args, RtsI18n.zhEn("勾选任务 ", "Check the box for "));
             NetTaskCheckbox.requestClick(id, taskId);
             result.addProperty("taskId", taskId);
         } else {
@@ -87,11 +97,27 @@ final class BetterQuestingTools {
                     .map(DBEntry::getValue).anyMatch(task -> !task.isComplete(user) && consumes(task));
             if (pendingConsumption && "quest_detect".equals(tool)) return error("检测会提交材料，请使用 quest_submit");
             if (!pendingConsumption && "quest_submit".equals(tool)) return error("没有待提交的消耗项，请使用 quest_detect");
+            if (pendingConsumption && !approved)
+                return review(quest, tool, args, RtsI18n.zhEn("按任务书消耗材料 ", "Submit quest materials for "));
             NetQuestAction.requestDetect(Collections.singletonList(id));
         }
         result.addProperty("questId", id.toString());
         result.addProperty("sent", true);
         return result;
+    }
+
+    private static JsonObject review(IQuest quest, String tool, JsonObject args, String action) {
+        String label = action + quest.getProperty(NativeProps.NAME);
+        if (!GoalRunner.review(Minecraft.getMinecraft(), label, (mc, runner) -> {
+            var reply = execute(mc.thePlayer, tool, args, true);
+            runner.finish(reply.has("error") ? reply.get("error").getAsString()
+                    : RtsI18n.zhEn("已发送任务请求，请查收进度", "Request sent. Check the quest book for progress"));
+        })) return error(RtsI18n.zhEn("请先完成当前任务", "Finish the active task first"));
+        var response = new JsonObject();
+        response.addProperty("ok", true);
+        response.addProperty("awaitingConfirmation", true);
+        response.addProperty("notice", TaskManager.get().getLastNotice());
+        return response;
     }
 
     private static boolean consumes(ITask task) {
@@ -106,6 +132,8 @@ final class BetterQuestingTools {
         out.addProperty("name", quest.getProperty(NativeProps.NAME));
         out.addProperty("unlocked", quest.isUnlocked(user));
         out.addProperty("complete", quest.isComplete(user));
+        out.addProperty("taskLogic", quest.getProperty(NativeProps.LOGIC_TASK).name());
+        out.addProperty("claimed", quest.isComplete(user) && quest.hasClaimed(user));
         return out;
     }
 
@@ -115,6 +143,10 @@ final class BetterQuestingTools {
         out.addProperty("taskId", entry.getID());
         out.addProperty("type", task.getFactoryID().toString());
         out.addProperty("complete", task.isComplete(user));
+        out.addProperty("optional", task.ignored(user));
+        if (task instanceof TaskLocation location && TechnologyGoal.dimensionOnly(location))
+            out.addProperty("dimension", location.dim);
+        if (task instanceof TaskRetrieval r) out.addProperty("requireOnlyOneItem", r.requireOnlyOneItem);
         out.addProperty("consumes", consumes(task));
         if (task instanceof ITaskItemInput) {
             int[] progress = null;

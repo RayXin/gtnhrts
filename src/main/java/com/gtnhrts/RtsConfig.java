@@ -32,6 +32,11 @@ public final class RtsConfig {
     public static boolean allowPathPlaceBlocks = false;
     public static boolean allowSprint = true;
     public static boolean continueMiningWhenFull = false;
+    public static boolean autoEat = true;
+    public static boolean fullAccess = false;
+    public static int eatAt = 16;
+    public static String homeCommand = "/home home";
+    public static String backCommand = "/back";
     public static boolean freeLook = false;
     public static boolean showHud = true;
     public static boolean puzzleHints = true;
@@ -172,6 +177,11 @@ public final class RtsConfig {
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
             allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may place scaffold blocks.");
+            autoEat = cfg.getBoolean("autoEat", "survival", true, "Eat safe food when hungry.");
+            fullAccess = cfg.getBoolean("fullAccess", "agent", false, "Automatically approve layouts, tool materials, quest submissions, checkboxes and fixed item rewards.");
+            eatAt = cfg.getInt("eatAt", "survival", 16, 1, 19, "Eat at or below this many food points out of 20.");
+            homeCommand = cfg.getString("homeCommand", "survival", "/home home", "Command to reach the supply base.");
+            backCommand = cfg.getString("backCommand", "survival", "/back", "Command to return to the work site.");
             continueMiningWhenFull = cfg.getBoolean("continueMiningWhenFull", "mining", false,
                     "Keep mining when the inventory is full and leave items without space on the ground.");
             allowSprint = cfg.getBoolean("allowSprint", NAVIGATION, true,
@@ -301,6 +311,11 @@ public final class RtsConfig {
             cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get(NAVIGATION, "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
             cfg.get(NAVIGATION, "allowSprint", true).set(allowSprint);
+            cfg.get("survival", "autoEat", true).set(autoEat);
+            cfg.get("agent", "fullAccess", false).set(fullAccess);
+            cfg.get("survival", "eatAt", 16).set(eatAt);
+            cfg.get("survival", "homeCommand", "/home home").set(homeCommand);
+            cfg.get("survival", "backCommand", "/back").set(backCommand);
             cfg.get("mining", "continueMiningWhenFull", false).set(continueMiningWhenFull);
             cfg.get(NAVIGATION, "freeLook", false).set(freeLook);
             cfg.get("ui", "showHud", true).set(showHud);

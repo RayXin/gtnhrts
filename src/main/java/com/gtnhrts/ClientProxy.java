@@ -50,6 +50,7 @@ public class ClientProxy extends CommonProxy {
 
         // 先让游戏的按键设置显示 RTS 快捷键，再注册监听器处理按键、Tick、绘制等事件。
         RtsKeyHandler.registerKeyBindings();
+        com.gtnhrts.ai.RtsCommand.registerClientCommand();
         // 新增监听方法只需写 @SubscribeEvent。注册器根据方法参数选择 FML 或 Forge 总线。
         events.registerAll();
 
@@ -79,6 +80,14 @@ public class ClientProxy extends CommonProxy {
     public void postInit(FMLPostInitializationEvent event) {
         // 把 RTS 的配方操作接入 NEI 界面。
         NeiBridge.init();
+        if (cpw.mods.fml.common.Loader.isModLoaded("navigator")
+                && cpw.mods.fml.common.Loader.isModLoaded("journeymap")) {
+            try {
+                com.gtnhrts.compat.VeinMapLayer.register();
+            } catch (LinkageError | RuntimeException error) {
+                GtnhRtsMod.LOG.warn("Cannot register the JourneyMap vein layer", error);
+            }
+        }
         // 监听配方重载，让后续规划能用上修改后的配方。
         ClientWarmupManager.get().registerRecipeReloadListener();
         // 配置允许时才启动本地接口，供外部程序与指挥官交互。

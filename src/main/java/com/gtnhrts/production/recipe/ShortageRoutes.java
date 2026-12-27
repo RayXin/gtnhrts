@@ -179,6 +179,7 @@ final class ShortageRoutes {
                 .thenComparingDouble(cost -> cost.missingUnits)
                 .thenComparingInt(cost -> cost.missingKinds)
                 .thenComparingDouble(cost -> cost.materials)
+                .thenComparingLong(cost -> -Math.max(0, cost.work.oreBalance))
                 .thenComparingInt(cost -> cost.work.washes)
                 .thenComparingInt(cost -> cost.work.changes)
                 .thenComparingInt(cost -> cost.work.steps)
@@ -239,14 +240,21 @@ final class ShortageRoutes {
         private void accumulate(RecipeTreeNode node) {
             if (node.isLeaf() && node.hasUnverifiedBranch) unverified++;
             RecipeStep step = node.recipe;
-            if (step == null) return;
+            if (step == null) {
+                for (RecipeTreeNode child : node.children) accumulate(child);
+                return;
+            }
             if (node.isStationMissing()) {
                 missingStations.add(step.machineId);
                 missingTier = Math.max(missingTier, step.minTier);
             }
             if (step.outputChance < 10000) chanceSteps++;
             perOutput += step.consumedInputsPerOutput();
-            for (RecipeTreeNode child : node.children) accumulate(child);
+            for (RecipeTreeNode child : node.children) {
+                accumulate(child);
+                if (!child.catalyst && child.item != null && RawMaterials.isProcessedOre(child.item))
+                    work.oreBalance -= child.requiredCount;
+            }
             work.add(step, node.station, node.batches);
         }
     }

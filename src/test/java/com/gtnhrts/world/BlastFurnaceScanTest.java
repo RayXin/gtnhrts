@@ -36,6 +36,7 @@ class BlastFurnaceScanTest {
     void build(@TempDir Path dir) {
         rules = StorageAccessConfig.createIsolatedForTest(dir.resolve("machine.properties").toFile());
         rules.setMachineMode(StorageAccessConfig.MachineMode.BLACKLIST);
+        rules.setMachineRule(CTRL, StorageAccessConfig.MachineRule.WHITELIST);
         for (int x = -1; x <= 1; x++) for (int z = 0; z <= 2; z++) {
             boolean center = x == 0 && z == 1;
             parts.put(CTRL.offset(x, 0, z), new Part(Type.CASING));
