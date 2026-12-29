@@ -175,6 +175,7 @@ public final class GtnhToolMatchLogic {
         public final float relHardness;
         public final boolean aoeTool;
         public final boolean usable;
+        public final boolean tinkers;
 
         public ToolCandidate(int slotIndex,
                              Set<String> toolClasses,
@@ -184,7 +185,8 @@ public final class GtnhToolMatchLogic {
                              float digSpeed,
                              float relHardness,
                              boolean aoeTool,
-                             boolean usable) {
+                             boolean usable,
+                             boolean tinkers) {
             this.slotIndex = slotIndex;
             this.toolClasses = toolClasses != null ? toolClasses : Collections.emptySet();
             this.harvestLevelForReq = harvestLevelForReq;
@@ -194,6 +196,7 @@ public final class GtnhToolMatchLogic {
             this.relHardness = relHardness;
             this.aoeTool = aoeTool;
             this.usable = usable;
+            this.tinkers = tinkers;
         }
     }
 
@@ -275,6 +278,9 @@ public final class GtnhToolMatchLogic {
                 if (explicitClassMatch) score += 100.0;
                 if (!hasConflictingExplicitClass && c.effective) score += 200.0;
                 if (levelMatch) score += 100.0;
+                // 同等适用时，匠魂偏好高于速度和快捷栏加分之和，低于等级和类别匹配。
+                if (c.tinkers && !req.specialGtOrModTool && classMatch && levelMatch
+                        && (explicitClassMatch || c.effective)) score += 50.0;
                 score += Math.min(c.digSpeed, 40.0);
                 if (c.slotIndex >= 0 && c.slotIndex < 9) score += 0.5;
 

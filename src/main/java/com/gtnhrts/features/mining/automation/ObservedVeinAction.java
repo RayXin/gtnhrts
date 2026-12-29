@@ -325,6 +325,8 @@ public final class ObservedVeinAction implements FieldAction {
 
     @Override public WorkSupplies supplies() { return WorkSupplies.MINING; }
     @Override public BlockPos3 focus() { return target == null ? start : target; }
+    @Override public boolean betweenSteps() { return breaking == null && pickup == null; }
+
     @Override public void pause(Minecraft mc) {
         if (quota != null) quota.enough(mc.thePlayer.inventory.mainInventory);
         if (pickup != null) {

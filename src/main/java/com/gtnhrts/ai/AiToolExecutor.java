@@ -26,6 +26,7 @@ import com.gtnhrts.building.projection.PlannerLayout;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.compat.PlannerDraft;
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.api.ui.WorldNavUiApi;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
@@ -36,6 +37,7 @@ import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.features.survival.CultivationAction;
 import com.gtnhrts.features.survival.EarthworkAction;
+import com.gtnhrts.features.survival.SlimeTreeHarvest;
 import com.gtnhrts.features.survival.SupplyTrip;
 import com.gtnhrts.features.survival.WorkArea;
 import com.gtnhrts.features.mining.automation.ObservedVeinAction;
@@ -86,21 +88,36 @@ public final class AiToolExecutor {
 
     private AiToolExecutor() {}
 
+    private static boolean needsRespawn(Minecraft mc) {
+        return mc.thePlayer.isDead || mc.thePlayer.getHealth()<=0 || mc.currentScreen instanceof net.minecraft.client.gui.GuiGameOver;
+    }
+
     /** 在 Minecraft 客户端线程上执行 {@code toolName}，并返回紧凑的 UTF-8 JSON 字符串。 */
     public static String executeOnClientThread(String toolName, JsonObject rawArgs) {
         JsonObject args = rawArgs != null ? rawArgs : new JsonObject();
         Minecraft mc = Minecraft.getMinecraft();
+        if ("harness".equals(toolName)) return Harness.call(mc,args);
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             return errJson(RtsI18n.zhEn("玩家当前未进入世界，无法执行模组操作。",
                     "Player is not currently in a world; cannot execute mod actions."));
         }
         String name = toolName != null ? toolName.trim().toLowerCase(Locale.ROOT) : "";
         try {
-            if (BuildReview.waiting() && !name.equals("get_status") && !name.equals("stop_all")
-                    && !name.equals("quest_status")) return errJson(BuildReview.prompt());
-            if ((GoalRunner.active() || BuildReview.building()) && !name.equals("get_status") && !name.equals("stop_all")
-                    && !name.equals("quest_status") && !name.equals("get_stock"))
+            if (needsRespawn(mc) && !name.equals("get_status") && !name.equals("stop_all"))
+                return errJson(RtsI18n.zhEn("请先重生，再核对背包和任务进度", "Respawn and check inventory and progress first"));
+            boolean query = WorkshopSchema.query(name);
+            if (BuildReview.waiting() && !query && !name.equals("stop_all")) return errJson(BuildReview.prompt());
+            if ((Harness.active() || GoalRunner.active() || BuildReview.building()) && !query && !name.equals("stop_all")
+                    && !Harness.controlsField(name,args) && !(name.equals("rush_order") && TaskManager.get().waitingOrder() != null))
                 return errJson(RtsI18n.zhEn("已有自动任务，请先停止当前任务", "Stop the active goal first"));
+            if (WorkshopSchema.contains(name)) {
+                try {
+                    WorkshopSchema.validate(name,args);
+                    return WorkshopTools.execute(mc,name,args);
+                } catch (IllegalArgumentException e) {
+                    return errJson("请检查 " + e.getMessage());
+                }
+            }
             if (AgentPlan.ACTIONS.contains(name)) {
                 try { AgentPlan.validate(name, args); }
                 catch (IllegalArgumentException e) {
@@ -116,6 +133,7 @@ public final class AiToolExecutor {
 
     private static String dispatch(Minecraft mc, String name, JsonObject args) {
         switch (name) {
+            case "quest_route":
             case "quest_status":
             case "quest_detect":
             case "quest_submit":
@@ -130,10 +148,23 @@ public final class AiToolExecutor {
                 return toolSearchItems(mc, args);
             case "get_stock":
                 return toolGetStock(mc, args);
+            case "inspect_storage":
+                return toolInspectStorage(mc, args);
             case "scan_stations":
                 return toolScanStations(mc);
             case "index_storages":
                 return toolIndexStorages(args);
+            case "plan_base":
+            case "harvest_slime_trees":
+                if (!args.entrySet().isEmpty()) return errJson(RtsI18n.zhEn("请面向目标，直接发送指令，无需参数",
+                        "Face the target and send the command without arguments"));
+                if (name.equals("plan_base"))
+                    return reviewResult(BuildReview.planBase(mc), RtsI18n.zhEn("起步基地", "Starter base"));
+                try {
+                    return startOperation(RtsI18n.zhEn("采收史莱姆树", "Harvest slime trees"), SlimeTreeHarvest.ahead(mc));
+                } catch (IllegalArgumentException e) {
+                    return errJson(e.getMessage());
+                }
             case "organize_storage":
                 int radius = getInt(args, "radius", 16);
                 if (radius < 1 || radius > 256) return errJson(RtsI18n.zhEn("范围应为 1 至 256 格", "Radius must be 1 to 256 blocks"));
@@ -152,6 +183,7 @@ public final class AiToolExecutor {
             case "plan_line":
                 return toolPlanLine(mc, args);
             case "power_machine":
+            case "ensure_item":
             case "run_plan":
             case "prepare_meals":
             case "advance_technology":
@@ -247,7 +279,7 @@ public final class AiToolExecutor {
         return sb.toString();
     }
 
-    private static String startOperation(String label, com.gtnhrts.production.execution.actions.IExecutionStep step) {
+    static String startOperation(String label, com.gtnhrts.production.execution.actions.IExecutionStep step) {
         if (!TaskManager.get().startOperation(label, step))
             return errJson(RtsI18n.zhEn("请先结束当前任务并清空光标", "Finish the current task and clear the cursor first"));
         JsonObject out = okObj();
@@ -273,7 +305,7 @@ public final class AiToolExecutor {
         }
     }
 
-    private static CultivationAction cultivation(Minecraft mc, JsonObject args) {
+    static CultivationAction cultivation(Minecraft mc, JsonObject args) {
         String mode = getString(args, "mode", "crops");
         if (mode.equals("resin"))
             return CultivationAction.resin(area(mc, args, getInt(args, "height", 4)), getInt(args, "passes", 1));
@@ -332,6 +364,7 @@ public final class AiToolExecutor {
             } else {
                 goals.add(planStep(mc, name, args));
                 label = switch (name) {
+                    case "ensure_item" -> RtsI18n.zhEn("核对背包与仓库", "Checking inventory and storage");
                     case "power_machine" -> RtsI18n.zhEn("准备机器能源", "Preparing machine power");
                     case "prepare_meals" -> RtsI18n.zhEn("准备治愈之斧所需的六种大餐", "Preparing six Healing Axe meals");
                     default -> RtsI18n.zhEn("按任务书推进科技", "Advancing quest progression");
@@ -360,7 +393,7 @@ public final class AiToolExecutor {
                     java.util.UUID.fromString(getString(args, "chapterId", new java.util.UUID(0, 0).toString())),
                     getInt(args, "limit", args.has("questId") ? 100 : 8), getBool(args, "claimRewards", true));
         }
-        if (name.equals("start_craft")) {
+        if (name.equals("start_craft") || name.equals("ensure_item")) {
             int count = getInt(args, "count", 1);
             if (count < 1 || count > 1024) throw new IllegalArgumentException("count");
             return new GoalRunner.Goal() {
@@ -377,6 +410,14 @@ public final class AiToolExecutor {
                         item = result.key;
                         required = bag.getOrDefault(item, 0) + count;
                     }
+                    if (name.equals("ensure_item")) {
+                        var target = new GoalRunner.Need(item, "", count, false);
+                        if (runner.supply(game,target)) {
+                            Harness.held(runner,target.count(bag));
+                            runner.complete(item.displayName + " × " + count);
+                        }
+                        return;
+                    }
                     int missing = required - bag.getOrDefault(item, 0);
                     if (missing <= 0) runner.complete(item.displayName + " × " + count);
                     else runner.supply(game, new GoalRunner.Need(item, "", missing, true));
@@ -387,7 +428,7 @@ public final class AiToolExecutor {
             private boolean started;
             @Override public void advance(Minecraft game, GoalRunner runner) {
                 if (started) {
-                    runner.complete(TaskManager.get().getLastNotice());
+                    runner.completeVerified(TaskManager.get().getLastNotice());
                     return;
                 }
                 var result = new JsonParser().parse(dispatch(game, name, args)).getAsJsonObject();
@@ -395,6 +436,13 @@ public final class AiToolExecutor {
                     runner.finish(result.get("error").getAsString());
                     return;
                 }
+                if (name.equals("place_projection") || name.equals("plan_line")) {
+                    if (!BuildReview.waiting() && !BuildReview.building() && !runner.preparingBuild()) {
+                        runner.complete(TaskManager.get().getLastNotice());
+                        return;
+                    }
+                    runner.expect(BuildReview.class);
+                } else runner.expect(TaskManager.get().harnessOwner());
                 started = true;
             }
         };
@@ -405,24 +453,55 @@ public final class AiToolExecutor {
         int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         TaskManager tm = TaskManager.get();
         JsonObject out = okObj();
-        JsonObject pos = new JsonObject();
-        pos.addProperty("x", feet.x);
-        pos.addProperty("y", feet.y);
-        pos.addProperty("z", feet.z);
+        JsonObject pos = position(feet);
         pos.addProperty("dim", dim);
         out.add("playerPos", pos);
+        out.addProperty("yaw", mc.thePlayer.rotationYaw);
+        out.addProperty("pitch", mc.thePlayer.rotationPitch);
+        out.addProperty("health", mc.thePlayer.getHealth());
+        out.addProperty("needsRespawn",needsRespawn(mc));
+        out.addProperty("food", mc.thePlayer.getFoodStats().getFoodLevel());
+        out.addProperty("gamePaused", mc.isGamePaused());
+        out.addProperty("screenOpen", mc.currentScreen != null);
+        out.addProperty("pauseOnLostFocus", mc.gameSettings.pauseOnLostFocus);
+        var hand = mc.thePlayer.getHeldItem();
+        var heldItem = ItemKeyAdapter.fromStack(hand);
+        if (heldItem != null) out.add("heldItem", stockItem(heldItem, hand.stackSize));
+        var target = WorldNavUiApi.get().getLookedBlockPos();
+        if (target != null && mc.theWorld.blockExists(target.x, target.y, target.z)) {
+            var block = mc.theWorld.getBlock(target.x, target.y, target.z);
+            var lookedAt = position(target);
+            lookedAt.addProperty("registryId", net.minecraft.block.Block.blockRegistry.getNameForObject(block));
+            lookedAt.addProperty("meta", mc.theWorld.getBlockMetadata(target.x, target.y, target.z));
+            var station = StationRegistry.get().getStationAt(target);
+            if (station != null) lookedAt.addProperty("station", station.displayName);
+            out.add("targetBlock", lookedAt);
+        }
         out.addProperty("autoActive", tm.isAutoControlActive() || BuildReview.building() || GoalRunner.active());
         out.addProperty("fullAccess", RtsConfig.fullAccess);
+        out.addProperty("autoClaimBestRewards", RtsConfig.autoClaimBestRewards);
         out.addProperty("planStep", GoalRunner.step());
         out.addProperty("planSize", GoalRunner.total());
         out.addProperty("previewBlocks", BuildReview.ghosts(mc.theWorld).size());
         out.addProperty("awaitingConfirmation", BuildReview.waiting() || GoalRunner.waiting());
         out.addProperty("lastNotice", tm.getLastNotice());
+        var report = tm.taskReport();
+        if (report != null) {
+            var task = new JsonObject();
+            task.addProperty("state", report.state().name());
+            task.addProperty("name", report.task());
+            task.addProperty("step", report.step());
+            task.addProperty("reason", report.reason());
+            task.addProperty("advice", report.advice());
+            out.add("task", task);
+        }
         out.addProperty("hasAe2WirelessTerminal", UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer));
         out.addProperty("stationCount", StationRegistry.get().getStations().size());
         out.addProperty("readableStorageCount", StationRegistry.get().getStorageContentsSnapshot().size());
         out.addProperty("queuedProjections", ProjectionManager.get().size());
+        out.addProperty("autoBuild", ProjectionManager.get().isAutoBuildEnabled());
         out.addProperty("queuedDemolitions", DemolitionManager.get().size());
+        out.addProperty("autoDemolish", DemolitionManager.get().isAutoDemolishEnabled());
         out.addProperty("storageConfig", StorageAccessConfig.get().getStatusSummary());
         out.addProperty("hasRecoverableJob", tm.hasRecoverableJob());
         if (tm.hasRecoverableJob()) {
@@ -444,6 +523,18 @@ public final class AiToolExecutor {
             jo.addProperty("target", job.getPlan().target.displayName);
             jo.addProperty("count", job.getPlan().targetCount);
             jo.addProperty("step", job.getCurrentStepText());
+            var time = job.timeline();
+            jo.addProperty("remainingTicks",time.remainingTicks());
+            jo.addProperty("overdue",time.overdue());
+            jo.addProperty("canInsert",tm.waitingOrder()!=null);
+            var machines = new JsonArray();
+            for (var run : job.getRunningRunsSnapshot()) if (run.assignedStation!=null) {
+                var input = run.assignedStation.getTelemetryPos();
+                machines.add(WorkshopTools.row("pos",input,"name",run.assignedStation.displayName,
+                        "loaded",StationRegistry.loadedStorageChunk(mc.theWorld,input.x,input.y,input.z)!=null,
+                        "loadedInputs",run.loadedOnce,"timing",time.step(run.stage.stageIndex)));
+            }
+            jo.add("machines",machines);
             out.add("activeJob", jo);
         }
         return out.toString();
@@ -455,10 +546,14 @@ public final class AiToolExecutor {
         if (query.isEmpty()) {
             return errJson(RtsI18n.zhEn("缺少搜索关键词 query", "Missing search keyword 'query'"));
         }
-        List<ScoredItem> ranked = searchItemsRanked(mc, query, limit);
+        int offset=getInt(args,"offset",0);
+        if (offset<0 || offset>1000000) return errJson("offset");
+        var matches=searchItemsRanked(mc,query,offset+limit+1);
+        var ranked=matches.stream().skip(offset).limit(limit).toList();
         JsonObject out = okObj();
         out.addProperty("query", query);
         out.addProperty("count", ranked.size());
+        if (matches.size()>offset+limit) out.addProperty("nextOffset",offset+limit);
         JsonArray arr = new JsonArray();
         for (ScoredItem si : ranked) {
             arr.add(itemToJson(si.key, si.craftable, si.stock, si.score));
@@ -481,20 +576,67 @@ public final class AiToolExecutor {
             }
             list.add(e);
         }
-        list.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        int offset=getInt(args,"offset",0);
+        if (offset<0 || offset>1000000) return errJson("offset");
+        list.sort(Comparator.<Map.Entry<ItemKey,Integer>>comparingInt(Map.Entry::getValue).reversed()
+                .thenComparing(e->e.getKey().canonicalKey()));
         JsonObject out = okObj();
         out.addProperty("totalMatchedTypes", list.size());
         JsonArray arr = new JsonArray();
-        for (int i = 0; i < Math.min(limit, list.size()); i++) {
+        if (offset+limit<list.size()) out.addProperty("nextOffset",offset+limit);
+        for (int i = offset; i < Math.min(offset+limit, list.size()); i++) {
             Map.Entry<ItemKey, Integer> e = list.get(i);
-            JsonObject row = new JsonObject();
-            row.addProperty("name", e.getKey().displayName);
-            row.addProperty("registryId", e.getKey().registryId);
-            row.addProperty("meta", e.getKey().meta);
-            row.addProperty("count", e.getValue());
-            arr.add(row);
+            arr.add(stockItem(e.getKey(), e.getValue()));
         }
         out.add("items", arr);
+        return out.toString();
+    }
+
+    private static JsonObject position(BlockPos3 pos) {
+        var row = new JsonObject();
+        row.addProperty("x", pos.x);
+        row.addProperty("y", pos.y);
+        row.addProperty("z", pos.z);
+        return row;
+    }
+
+    static JsonObject stockItem(ItemKey key, int count) {
+        var row = new JsonObject();
+        row.addProperty("name", key.displayName);
+        row.addProperty("registryId", key.registryId);
+        row.addProperty("meta", key.meta);
+        row.addProperty("count", count);
+        return row;
+    }
+
+    private static String toolInspectStorage(Minecraft mc, JsonObject args) {
+        var registry = StationRegistry.get();
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        int radius = getInt(args, "radius", 16), offset = getInt(args, "offset", 0), limit = getInt(args, "limit", 64);
+        if (radius < 1 || radius > 256 || offset < 0 || limit < 1 || limit > 128)
+            return errJson(RtsI18n.zhEn("请检查仓储半径和分页范围", "Check storage radius and page bounds"));
+        var page = StoragePage.read(registry.getStorageContentsSnapshot(), feet, radius, offset, limit);
+        var out = okObj();
+        out.addProperty("cachedLocations", page.locations());
+        if (page.nextOffset() >= 0) out.addProperty("nextOffset", page.nextOffset());
+        var boxes = new JsonArray();
+        for (var box : page.boxes()) {
+            var pos = box.pos();
+            var row = position(pos);
+            var station = registry.getStationAt(pos);
+            if (station != null) row.addProperty("name", station.displayName);
+            row.addProperty("needsInspection", registry.needsStorageInspection(pos));
+            boolean canDeposit = registry.acceptsTerminalDeposit(pos, feet);
+            row.addProperty("canDeposit", canDeposit);
+            int empty = registry.getKnownFreeSlots(pos);
+            if (canDeposit && empty >= 0 && empty < 9999) row.addProperty("knownFreeSlots", empty);
+            row.addProperty("visibleTypes", box.types());
+            var items = new JsonArray();
+            for (var e : box.items()) items.add(stockItem(e.getKey(), e.getValue()));
+            row.add("items", items);
+            boxes.add(row);
+        }
+        out.add("locations", boxes);
         return out.toString();
     }
 
@@ -531,7 +673,7 @@ public final class AiToolExecutor {
         StationRegistry.get().scanAroundPlayer();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         List<WorldStation> stations = StationRegistry.get().getPlanningStations(mc.theWorld, feet);
-        Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> stock = StationRegistry.get().planningStock(mc);
 
         ProductionPlan plan = ProductionPlanner.plan(
                 res.key, count, true, stock, stations,
@@ -540,6 +682,7 @@ public final class AiToolExecutor {
 
         JsonObject out = okObj();
         out.addProperty("craftable", plan.success);
+        out.add("materials",WorkshopTools.row("items",WorkshopTools.items(plan.baseResourcesUsed)).get("items"));
         out.addProperty("targetName", res.key.displayName);
         out.addProperty("registryId", res.key.registryId);
         out.addProperty("meta", res.key.meta);
@@ -640,7 +783,7 @@ public final class AiToolExecutor {
         return out.toString();
     }
 
-    private static String toolPlaceProjection(Minecraft mc, JsonObject args) {
+    static String toolPlaceProjection(Minecraft mc, JsonObject args) {
         if (!args.has("x") || !args.has("y") || !args.has("z")) {
             return errJson(RtsI18n.zhEn("缺少目标坐标 x, y, z", "Missing target coordinates x, y, z"));
         }
@@ -685,7 +828,10 @@ public final class AiToolExecutor {
     }
 
     private static String present(Minecraft mc, List<GhostProjection> batch, String name, boolean shared, int batches) {
-        var result = BuildReview.propose(mc, name, batch, shared, batches);
+        return reviewResult(BuildReview.propose(mc, name, batch, shared, batches), name);
+    }
+
+    static String reviewResult(BuildReview.Result result, String name) {
         if (!result.ok()) return errJson(result.message());
         var out = okObj();
         out.addProperty("targetName", name);
@@ -1288,9 +1434,15 @@ public final class AiToolExecutor {
         return new ResolvedItem(null, amb.toString());
     }
 
-    private static ItemKey resolveExactRegistryKey(String regId, int meta) {
+    static ItemKey resolveExactRegistryKey(String regId, int meta) {
         if (regId.startsWith("fluid:")) {
             return ItemKey.of(regId, 0, regId.substring("fluid:".length()));
+        }
+        if (regId.contains("#fluid=")) {
+            var exact=new ItemKey(regId,meta);
+            var cell=ItemKeyAdapter.toStack(exact);
+            var key=ItemKeyAdapter.fromRecipeOrNeiStack(cell);
+            return exact.equals(key)?key:null;
         }
         Item item = GameData.getItemRegistry().getObject(regId);
         if (item == null) return null;
@@ -1333,7 +1485,7 @@ public final class AiToolExecutor {
         }
 
         results.sort(Comparator.comparingInt((ScoredItem s) -> s.score).reversed()
-                .thenComparingInt(s -> s.key.displayName.length()));
+                .thenComparingInt(s -> s.key.displayName.length()).thenComparing(s -> s.key.canonicalKey()));
         if (results.size() > limit) {
             return new ArrayList<>(results.subList(0, limit));
         }
@@ -1361,14 +1513,14 @@ public final class AiToolExecutor {
         return o;
     }
 
-    private static String errJson(String msg) {
+    static String errJson(String msg) {
         JsonObject o = new JsonObject();
         o.addProperty("ok", false);
         o.addProperty("error", msg != null ? msg : "error");
         return o.toString();
     }
 
-    private static String getString(JsonObject obj, String key, String def) {
+    static String getString(JsonObject obj, String key, String def) {
         if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return def;
         try {
             return obj.get(key).getAsString();
@@ -1377,7 +1529,7 @@ public final class AiToolExecutor {
         }
     }
 
-    private static int getInt(JsonObject obj, String key, int def) {
+    static int getInt(JsonObject obj, String key, int def) {
         if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return def;
         try {
             return obj.get(key).getAsInt();
@@ -1386,7 +1538,7 @@ public final class AiToolExecutor {
         }
     }
 
-    private static boolean getBool(JsonObject obj, String key, boolean def) {
+    static boolean getBool(JsonObject obj, String key, boolean def) {
         if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return def;
         try {
             return obj.get(key).getAsBoolean();

@@ -152,7 +152,8 @@ public final class CraftStationAction implements IExecutionStep {
     private static final int RECEIPT_TIMEOUT_TICKS = 20;
     private int pickupTicks;
     private CraftResultPickup pickup;
-    private ClickReceipts.Confirmation shiftConfirmation;
+    private ClickReceipts.Confirmation pickupConfirmation;
+    private TinkersGridReadback readback;
     private Container window;
     private int windowId;
     private final Ae2WindowCache terminal = new Ae2WindowCache();
@@ -206,7 +207,7 @@ public final class CraftStationAction implements IExecutionStep {
             return CursorReturn.backpack(mc, window, () -> sameCraftWindow(mc), () -> {
                 pickup.returnedResult(result);
                 pickupTicks = 0;
-                shiftConfirmation = null;
+                pickupConfirmation = null;
             });
         }
         if (phase == Phase.FILL_GRID && !expectedFill.isEmpty()) {
@@ -331,6 +332,18 @@ public final class CraftStationAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        if (readback != null) {
+            Container fresh = readback.tick(mc);
+            if (fresh == null) return Status.RUNNING;
+            if (!pickup.matchesReadback(inspectActive(mc, fresh), mc.thePlayer.inventory.getItemStack()))
+                throw unconfirmedReclaim();
+            GtnhRtsMod.LOG.info("[CraftStation] Confirmed reclaim after refreshing {} window {} -> {}",
+                    station.pos, windowId, fresh.windowId);
+            bindWindow(fresh);
+            readback = null;
+            finishPickup();
+            return Status.RUNNING;
+        }
         if (window != null) {
             if (HeadlessContainerHelper.isPlayerOwnedWindow(mc))
                 throw new ClickReceipts.Hold("合成窗口已交还玩家，请核对持物和合成格");
@@ -731,7 +744,7 @@ public final class CraftStationAction implements IExecutionStep {
                     dispatchNow(mc);
                     if (!pickup.direct) {
                         pickup.recordShift();
-                        shiftConfirmation = ClickReceipts.live().confirmation(open);
+                        pickupConfirmation = ClickReceipts.live().confirmation(open);
                     }
                 }
                 return Status.RUNNING;
@@ -859,10 +872,11 @@ public final class CraftStationAction implements IExecutionStep {
             throw new ClickReceipts.Hold("背包放不下合成格内物品，请腾出空间并核对材料和工具");
         if (++cleanupGridRetries > 24)
             throw new ClickReceipts.Hold("合成格反复出现余料，请核对材料和工具");
-        pickup = CraftResultPickup.reclaim(slots.playerSlots, source);
+        pickup = CraftResultPickup.reclaim(slots, source);
         pickupTicks = 0;
         clicker.enqueueLeftClick(window, source.slotNumber);
         dispatchNow(mc);
+        pickupConfirmation = ClickReceipts.live().confirmation(window);
         return Status.RUNNING;
     }
 
@@ -877,10 +891,29 @@ public final class CraftStationAction implements IExecutionStep {
         if (destination != null) {
             clicker.enqueueLeftClick(window, destination.slotNumber);
             dispatchNow(mc);
+            // 只有取出及每次放入都收到回执，才允许自动重读合成站。
+            pickupConfirmation = pickupConfirmation != null && pickupConfirmation.settled()
+                    ? ClickReceipts.live().confirmation(window) : null;
             pickupTicks = 0;
             return Status.RUNNING;
         }
+        if (pickupTicks >= SETTLE_TICKS && pickupConfirmation != null && pickupConfirmation.settled()
+                && !pickup.returnedDirectly(cursor) && pickup.staleReclaim(cursor)) {
+            readback = TinkersGridReadback.start(mc, station, nextTargetHint, window);
+            pickupConfirmation = null;
+            if (readback != null) return Status.RUNNING;
+        }
         return observePickup(cursor);
+    }
+
+    private void finishPickup() {
+        pickup = null;
+        pickupConfirmation = null;
+        pickupTicks = 0;
+    }
+
+    static ClickReceipts.Hold unconfirmedReclaim() {
+        return new ClickReceipts.Hold("材料或工具回收未确认，请核对背包、光标和合成格");
     }
 
     Status observePickup(ItemStack cursor) {
@@ -889,21 +922,19 @@ public final class CraftStationAction implements IExecutionStep {
         ++pickupTicks;
         if (received <= 0) {
             if (pickupTicks < RECEIPT_TIMEOUT_TICKS) return Status.RUNNING;
-            throw new ClickReceipts.Hold(reclaim ? "材料或工具回收未确认，请核对背包、光标和合成格"
-                    : stage.recipe.primaryOutput.displayName + " 入包或材料消耗未确认，已停止补做，请核对合成格和背包");
+            if (reclaim) throw unconfirmedReclaim();
+            throw new ClickReceipts.Hold(stage.recipe.primaryOutput.displayName + " 入包或材料消耗未确认，已停止补做，请核对合成格和背包");
         }
         // When every transaction has settled AND the full Shift result, grid deductions,
         // tool/container returns and destinations match, another six ticks cannot add evidence.
-        boolean settledShift = !pickup.direct && shiftConfirmation != null && shiftConfirmation.settled()
+        boolean settledShift = !pickup.direct && pickupConfirmation != null && pickupConfirmation.settled()
                 && received == pickup.limit;
         if (!reclaim && !settledShift && pickupTicks < SETTLE_TICKS && (pickup.direct || BatchSafetyPolicy.waitForInventorySync(
                 station == null, SETTLE_TICKS - pickupTicks, received * stage.recipe.primaryOutputCount,
                 stage.recipe.primaryOutputCount, stage.batches - batchesCompleted, pickup.limit))) return Status.RUNNING;
         if (!reclaim && received > stage.batches - batchesCompleted)
             throw new ClickReceipts.Hold("合成实收超出剩余批数，请核对背包和合成格");
-        pickup = null;
-        shiftConfirmation = null;
-        pickupTicks = 0;
+        finishPickup();
         if (reclaim) return Status.RUNNING;
         batchesCompleted += received;
         missingToolTicks = cleanupGridRetries = 0;
@@ -1073,7 +1104,8 @@ public final class CraftStationAction implements IExecutionStep {
                 + " phase=" + phase + " batches=" + batchesCompleted + "/" + stage.batches
                 + " fillAttempts=" + fillAttempts + " resultWait=" + resultWaitTicks
                 + " fillPending=" + (neiPending || !expectedFill.isEmpty()) + " pickupWait=" + pickupTicks
-                + " pickupLimit=" + (pickup == null ? 0 : pickup.limit);
+                + " pickupLimit=" + (pickup == null ? 0 : pickup.limit)
+                + (readback == null ? "" : " readback=" + readback.detail());
     }
 
     @Override
@@ -1094,7 +1126,9 @@ public final class CraftStationAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
-        if (phase == Phase.WALK_AND_OPEN && walkAction != null) {
+        if (readback != null) {
+            readback.cancel(mc);
+        } else if (phase == Phase.WALK_AND_OPEN && walkAction != null) {
             walkAction.cancel(mc);
         } else if (station != null && window != null && HeadlessContainerHelper.getOpenServerContainer(mc) == window
                 && window.windowId == windowId) {

@@ -31,6 +31,7 @@ final class CropRotation {
     private BlockPos3 lastFeet;
     private int lastMoved;
     String error = "";
+    boolean completed;
 
     static final class State {
         Map<String,String> zones = new LinkedHashMap<>();
@@ -361,6 +362,7 @@ final class CropRotation {
             }
             if (CropsNhPlanner.cropIdMatches(job.step.target(),state.goal)
                     && (job.step.work() == Work.LEVEL || state.mode == Mode.SEED || state.mode == Mode.BULK)) {
+                completed = true;
                 discard();
                 return false;
             }

@@ -1672,7 +1672,13 @@ final class WorkAreaPage {
     }
 
     private String accessLabel(Device row) {
-        return switch (row.reason()) {
+        if (row.reason() == Access.ALLOWED && row.fetch() != row.deposit())
+            return row.fetch() ? zhEn("只能取出", "Take") : zhEn("只能存入", "Put");
+        return accessLabel(row.reason());
+    }
+
+    static String accessLabel(Access access) {
+        return switch (access) {
             case OUTSIDE_AREA -> zhEn("基地范围外", "Outside area");
             case MACHINE_DENIED, STORAGE_DENIED -> zhEn("已停用", "Denied");
             case PROTECTED -> zhEn("受保护", "Protected");
@@ -1683,8 +1689,7 @@ final class WorkAreaPage {
             case TRANSFER_DISABLED -> zhEn("禁止存取", "Disabled");
             case WIRELESS_DISABLED -> zhEn("无线终端已关闭", "Offline");
             case UNKNOWN -> zhEn("待确认", "Unknown");
-            case ALLOWED -> row.fetch() != row.deposit()
-                    ? (row.fetch() ? zhEn("只能取出", "Take") : zhEn("只能存入", "Put")) : zhEn("可用", "Usable");
+            case ALLOWED -> zhEn("可用", "Usable");
         };
     }
 

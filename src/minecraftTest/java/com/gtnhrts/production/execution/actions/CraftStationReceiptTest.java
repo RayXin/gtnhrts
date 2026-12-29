@@ -275,6 +275,52 @@ class CraftStationReceiptTest {
         return stack;
     }
 
+    @Test void craftingWearDoesNotPermitAnotherMaterialOrUpgrade() {
+        var hammer=new HammerItem();
+        var before=worn(hammer,30);
+        var after=worn(hammer,29);
+        assertTrue(CraftResultPickup.sameReturningTool(before,after));
+        assertFalse(CraftResultPickup.sameReturningTool(after,before));
+        after.getTagCompound().getCompoundTag("GT.ToolStats").setString("PrimaryMaterial","Iron");
+        assertFalse(CraftResultPickup.sameReturningTool(before,after));
+        after=worn(hammer,29);
+        after.getTagCompound().setString("custom","other");
+        assertFalse(CraftResultPickup.sameReturningTool(before,after));
+    }
+
+    @Test void directServerReturnNeedsExactNetGainAndClearedSource() {
+        var source=new Slot(inventory,6,0,0);
+        source.putStack(output.copy());
+        slots.playerSlots.addAll(List.of(first,second));
+        slots.craftGridSlots.add(source);
+        var pickup=CraftResultPickup.reclaim(slots,source);
+        first.putStack(output.copy());
+        assertFalse(pickup.returnedDirectly(null));
+        source.putStack(null);
+        assertFalse(pickup.returnedDirectly(output));
+        second.putStack(output.copy());
+        assertFalse(pickup.returnedDirectly(null));
+        second.putStack(null);
+        assertTrue(pickup.returnedDirectly(null));
+        assertEquals(1,pickup.received(null,true));
+        assertNull(pickup.nextDestination(null));
+    }
+
+    @Test void aDifferentToolWithTheSameMetaCannotConfirmAReclaim() {
+        var source = new Slot(inventory, 6, 0, 0);
+        var hammer = new HammerItem();
+        source.putStack(worn(hammer, 40));
+        slots.playerSlots.addAll(List.of(first, second));
+        slots.craftGridSlots.add(source);
+        var pickup = CraftResultPickup.reclaim(slots, source);
+        var cursor = source.decrStackSize(1);
+        assertSame(first, pickup.nextDestination(cursor));
+        first.putStack(worn(hammer, 39));
+        assertEquals(0, pickup.received(null, true));
+        source.putStack(cursor.copy());
+        assertFalse(pickup.staleReclaim(null));
+    }
+
     @Test void eachGtPickupReadsRealWearAndLastUseCanBreak() {
         var action = stage(table, 64, 32);
         var hammer = new HammerItem();
@@ -345,7 +391,9 @@ class CraftStationReceiptTest {
         hotbar.putStack(input(32, 3));
         Slot source = new Slot(inventory, 1, 0, 0);
         source.putStack(output.copy());
-        var reclaim = CraftResultPickup.reclaim(List.of(hotbar, first), source);
+        slots.playerSlots.addAll(List.of(hotbar, first));
+        slots.craftGridSlots.add(source);
+        var reclaim = CraftResultPickup.reclaim(slots, source);
         assertSame(first, reclaim.nextDestination(output.copy()));
         first.putStack(output.copy());
         assertEquals(0, reclaim.received(null, true));

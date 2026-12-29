@@ -369,6 +369,10 @@ public final class AutoInputGuard {
      * 确保 lwjgl3ify / NEI 容器事件循环绝不会因按下 Esc/E 而意外关闭容器）。
      */
     public static boolean handleBotContainerKey(Minecraft mc, int keyCode, boolean shiftDown) {
+        if (keyCode == Keyboard.KEY_ESCAPE && com.gtnhrts.ai.Harness.active()) {
+            TaskManager.get().takeOverHarness(mc);
+            return true;
+        }
         int stopCode = RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
         int invCode = (mc != null && mc.gameSettings != null)
                 ? mc.gameSettings.keyBindInventory.getKeyCode() : Keyboard.KEY_E;
@@ -496,6 +500,12 @@ public final class AutoInputGuard {
             }
         }
 
+        if (com.gtnhrts.ai.Harness.active() && !watchLocked && mc.thePlayer != null && mc.gameSettings!=null
+                && (mc.currentScreen instanceof net.minecraft.client.gui.GuiIngameMenu
+                || mc.currentScreen==null && mc.inGameHasFocus && (movementKeysDown(mc) || isPhysicalKeyDown(Keyboard.KEY_ESCAPE)))) {
+            TaskManager.get().takeOverHarness(mc);
+            return;
+        }
         boolean autoActive = TaskManager.get().isAutoControlActive();
         if (!autoActive || com.gtnhrts.features.lootgames.PuzzleController.get().running()) {
             return;
@@ -538,6 +548,11 @@ public final class AutoInputGuard {
         if (inWorld && !watchLocked && event.button >= 0 && event.buttonstate
                 && RtsKeyHandler.inspectionKey(mc, event.button - 100)) {
             event.setCanceled(true);
+            return;
+        }
+        if (inWorld && !watchLocked && mc!=null && mc.inGameHasFocus && com.gtnhrts.ai.Harness.active()
+                && (event.buttonstate && event.button>=0 || event.dwheel!=0)) {
+            TaskManager.get().takeOverHarness(mc);
             return;
         }
         boolean playerUse = mc != null && mc.gameSettings != null && event.button >= 0

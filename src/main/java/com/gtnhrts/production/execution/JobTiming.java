@@ -8,9 +8,9 @@ import java.util.Arrays;
 
 /** Uses job ticks (frozen while paused). Only observed machine activity advances estimated processing. */
 final class JobTiming {
-    private final long[] started, finished, working;
-    private final int[] receipts, controllers;
-    private final WorldStation[] assigned;
+    private long[] started, finished, working;
+    private int[] receipts, controllers;
+    private WorldStation[] assigned;
     private ProductionPlan cachedPlan;
     private ProductionTimeline cached;
     private long cachedTick;
@@ -24,6 +24,20 @@ final class JobTiming {
         assigned = new WorldStation[size];
         Arrays.fill(started, -1);
         Arrays.fill(finished, -1);
+    }
+
+    void extend(int size) {
+        int old = started.length;
+        if (size <= old) return;
+        started = Arrays.copyOf(started, size);
+        finished = Arrays.copyOf(finished, size);
+        working = Arrays.copyOf(working, size);
+        receipts = Arrays.copyOf(receipts, size);
+        controllers = Arrays.copyOf(controllers, size);
+        assigned = Arrays.copyOf(assigned, size);
+        Arrays.fill(started, old, size, -1);
+        Arrays.fill(finished, old, size, -1);
+        cached = null;
     }
 
     void begin(int index, long tick) {

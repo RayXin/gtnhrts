@@ -420,7 +420,7 @@ public final class CraftingUiApi {
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
-        Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
+        Map<ItemKey, Integer> stock = registry.planningStock(mc);
         // 右键时屏幕上的树可能是只读预览，前序订单必须按同一批次预留，不能重复使用材料。
         if (snapshotBatch != null && snapshotBatch.snapshotFor(entry) == displayed) {
             QueuePreviewBatch.reserveEarlier(queue, entry, stock, snapshotBatch::snapshotFor);
@@ -507,7 +507,7 @@ public final class CraftingUiApi {
         StationRegistry registry = StationRegistry.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
-        Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
+        Map<ItemKey, Integer> stock = registry.planningStock(mc);
         Map<String, String> pins = new LinkedHashMap<>(ProductionQueue.get().getEffectivePinnedRecipes(target, count));
         if (pinned != null && !pinned.isBlank()) pins.put(target.canonicalKey(), pinned);
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
@@ -538,7 +538,7 @@ public final class CraftingUiApi {
                 target,
                 qty,
                 true,
-                StationRegistry.get().collectAvailableStock(mc.thePlayer),
+                StationRegistry.get().planningStock(mc),
                 stations,
                 InGameRecipeSource.get(),
                 ProductionQueue.get().getEffectivePinnedRecipes(target, qty),
@@ -814,7 +814,7 @@ public final class CraftingUiApi {
         final int generation = ClientWarmupManager.currentSessionGeneration();
         // 迟到的机型同步可能替换同坐标旧箱子，先核对站点再取得本次订单库存。
         List<WorldStation> stations = new ArrayList<>(registry.getPlanningStations(mc.theWorld, feet));
-        Map<ItemKey, Integer> stock = registry.getAvailableStockReadOnly(mc.thePlayer);
+        Map<ItemKey, Integer> stock = registry.planningStock(mc);
         ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
         List<?> context = previewContext(generation, feet, cell, stations);
         if (automatic && lastPreview != null && lastPreview.skipAutomatic(queue, context, stock)) return;
@@ -935,7 +935,7 @@ public final class CraftingUiApi {
             List<?> liveContext = previewContext(generation, liveFeet, ItemKeyAdapter.getUniversalFluidCellKey(),
                     registry.getPlanningStations(mc.theWorld, liveFeet));
             QueuePreviewBatch.Result result = batch.finish(queue, plans, context, liveContext,
-                    stock, registry.getAvailableStockReadOnly(mc.thePlayer), demand);
+                    stock, registry.planningStock(mc), demand);
             if (result == QueuePreviewBatch.Result.SUPERSEDED) return;
             if (result == QueuePreviewBatch.Result.ORDER_CHANGED) {
                 snapshotBatch = null;

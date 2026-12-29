@@ -13,9 +13,13 @@ import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.SurplusDeposit;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.StorageSearch;
+import com.gtnhrts.production.execution.actions.MachineVisitAction;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.OutputOpportunity;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import net.minecraft.client.Minecraft;
@@ -83,13 +87,40 @@ public final class GoalRunner {
     private int delay;
     private boolean indexed;
     private Need pending;
+    private String pendingOrder;
     private Need planning;
     private CompletableFuture<ProductionPlan> estimate;
     private final Map<Supply, StorageSearch> searches = new java.util.HashMap<>();
+    private final java.util.Set<ItemKey> checkedOutputs = new java.util.HashSet<>();
     private final java.util.Set<Need> staged = new java.util.HashSet<>();
     private final java.util.Set<BlockPos3> deposits = new java.util.HashSet<>();
     private int previous;
     private String consent;
+    private Object expected;
+    private boolean verified;
+
+    boolean preparingBuild() { return prepareBuild!=null; }
+
+    void expect(Object action) {
+        expected = action;
+        verified = false;
+    }
+
+    public static void trialStarted(IExecutionStep trial) {
+        if (active!=null && active.expected==BuildReview.class) active.expect(trial);
+    }
+
+    public static void verified(Object action) {
+        if (active!=null && active.expected!=null && active.expected==action) active.verified=true;
+    }
+
+    boolean previousSucceeded() { return expected==null || verified; }
+
+    void completeVerified(String message) {
+        if (verified) complete(message);
+        else finish(zhEn("没有收到上一步完成回执，请检查现场","No completion receipt. Check the previous step."));
+    }
+
     private final java.util.Set<String> approved = new java.util.HashSet<>();
 
     private GoalRunner(List<Goal> goals, int dimension) {
@@ -98,8 +129,11 @@ public final class GoalRunner {
         this.dimension = dimension;
     }
 
+    static GoalRunner current() { return active; }
     public static boolean active() { return active != null; }
+    public static boolean tasting() { return active!=null && active.goals.get(active.step) instanceof TasteGoal; }
     public static boolean waiting() { return active != null && active.consent != null; }
+    public static String pendingAction() { return waiting() ? active.consent : ""; }
     static int step() { return active == null ? 0 : active.step + 1; }
     static int total() { return active == null ? 0 : active.goals.size(); }
 
@@ -127,6 +161,7 @@ public final class GoalRunner {
         active.searches.clear();
         active.deposits.clear();
         active.dimension = dimension;
+        active.checkedOutputs.clear();
         active.indexed = false;
     }
 
@@ -151,13 +186,19 @@ public final class GoalRunner {
             return;
         }
         if (waiting() && RtsConfig.fullAccess) approve();
-        if (waiting() || run.tasks.terminalBusy() || BuildReview.waiting()
-                || BuildReview.building() || NavigationEngine.get().isBusy()
-                || !HeadlessContainerHelper.canUsePlayerInventory(mc) || run.delay-- > 0) return;
-        run.delay = 8;
+        if (waiting() || BuildReview.waiting() || BuildReview.building()) return;
         try {
             Goal next = run.excursion != null ? run.excursion
                     : run.prepareBuild == null ? run.goals.get(run.step) : run.prepareBuild;
+            if (run.tasks.terminalBusy()) {
+                if (run.pendingOrder != null && next instanceof TechnologyGoal quest)
+                    quest.pendingOrder(mc,run.pendingOrder);
+                return;
+            }
+            run.pendingOrder = null;
+            if (NavigationEngine.get().isBusy() || !HeadlessContainerHelper.canUsePlayerInventory(mc)
+                    || run.delay-- > 0) return;
+            run.delay = 8;
             next.advance(mc, run);
         } catch (RuntimeException | LinkageError error) {
             com.gtnhrts.GtnhRtsMod.LOG.warn("Could not advance the current goal", error);
@@ -167,7 +208,8 @@ public final class GoalRunner {
 
     void complete(String message) {
         progressed();
-        if (++step == goals.size()) {
+        Harness.progress(this,++step);
+        if (step == goals.size()) {
             finish(goals.size() == 1 ? message : zhEn("已完成全部步骤 ", "All steps completed ") + step + " · " + message);
         } else {
             tasks.setNotice(zhEn("准备执行下一步 ", "Starting next step ") + (step + 1) + "/" + goals.size());
@@ -176,6 +218,7 @@ public final class GoalRunner {
     }
 
     void finish(String message) {
+        Harness.goal(this,step == goals.size(),message);
         tasks.setNotice(message);
         FailureLog.event(message);
         cancel();
@@ -206,8 +249,11 @@ public final class GoalRunner {
         clearEstimate();
         pending = null;
         searches.clear();
+        checkedOutputs.clear();
         staged.clear();
         deposits.clear();
+        expected=null;
+        verified=false;
         approved.clear();
     }
 
@@ -240,17 +286,21 @@ public final class GoalRunner {
     /** OR 的一个选项可能包含多种物品。优先整组已备齐、其次能从仓库或已知采集点补齐的选项。 */
     static int chooseGroup(List<List<Need>> groups, Map<ItemKey, Integer> bag, Map<ItemKey, Integer> stock, List<Source> sources) {
         int selected = 0, best = Integer.MAX_VALUE;
+        long smallestGap = Long.MAX_VALUE;
         for (int i = 0; i < groups.size(); i++) {
             int rank = 0;
+            long gap = 0;
             for (var need : groups.get(i)) {
+                gap += need.craft ? need.amount : Math.max(0,need.amount-need.count(stock));
                 if (!need.craft && need.count(bag) >= need.amount) continue;
                 int cost = !need.craft && need.count(stock) >= need.amount ? 1
                         : !need.craft && sources.stream().anyMatch(s -> need.matches(s.item)) ? 2 : 3;
                 rank = Math.max(rank, cost);
             }
-            if (rank < best) {
+            if (rank < best || rank == best && gap < smallestGap) {
                 selected = i;
                 best = rank;
+                smallestGap = gap;
             }
         }
         return selected;
@@ -389,6 +439,19 @@ public final class GoalRunner {
         return remaining.stream().anyMatch(n -> n.craft && n.key.equals(crafted.key) && n.amount > crafted.amount - gain);
     }
 
+    private boolean collectOutput(Minecraft mc, ItemKey item, int missing) {
+        var recipes = InGameRecipeSource.get();
+        if (item.isFluid() || !recipes.isIndexed() || !checkedOutputs.add(item)) return false;
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var available = StationRegistry.get().getStationsSortedByDistance(feet);
+        var route = MachineVisitAction.sources(item, available, recipes).stream()
+                .filter(s -> MachineVisitAction.allowed(mc, s, true)).toList();
+        if (route.isEmpty()) return false;
+        var action = new MachineVisitAction(route, item, missing);
+        if (!tasks.startOperation(action.getStatusText(), action)) finish(tasks.getLastNotice());
+        return true;
+    }
+
     /** 合成任务要求新产出，收集任务优先取库存。计数依据为服务端同步的背包和任务进度。 */
     boolean supply(Minecraft mc, Need need) {
         staged.add(need);
@@ -413,6 +476,10 @@ public final class GoalRunner {
             var plan = estimate.join();
             clearEstimate();
             if (!plan.success) {
+                for (var gap : plan.missing) {
+                    if (gap.item != null && !gap.stationMissing && gap.missingCount > 0
+                            && !gap.unavailablePin() && !gap.missingPattern() && collectOutput(mc, gap.item, gap.missingCount)) return false;
+                }
                 boolean missingMaterial = false;
                 for (var shortage : plan.missing) {
                     if (shortage.item != null && !shortage.stationMissing && shortage.missingCount > 0
@@ -433,10 +500,17 @@ public final class GoalRunner {
                 (prepareBuild == null ? goals.get(step) : prepareBuild).shortage(this, plan.summary);
                 return false;
             }
+            var pins = ProductionQueue.get().getEffectivePinnedRecipes(need.key, plan.targetCount);
+            if (ProductionQueue.lookupPinnedValue(pins, need.key) == null) {
+                for (var option : OutputOpportunity.find(plan,InGameRecipeSource.get(),checkedOutputs)) {
+                    if (collectOutput(mc, option.item(),option.missing())) return false;
+                }
+            }
             pending = need;
             previous = held;
             if (!tasks.enqueueOrStart(need.key, ItemKeyAdapter.toStack(need.key), plan.targetCount, null))
                 finish(tasks.getLastNotice());
+            else pendingOrder = tasks.pendingOrderId();
             return false;
         }
         clearEstimate();
@@ -450,7 +524,7 @@ public final class GoalRunner {
             if (!tasks.startFetchFromStorage(entry.getKey(), Math.min(available, missing))) finish(tasks.getLastNotice());
             return false;
         }
-        if (!need.craft && gather(mc, need, missing, false)) return false;
+        if (!need.craft && (collectOutput(mc, need.key, missing) || gather(mc, need, missing, false))) return false;
         int batch = Math.min(missing, 64);
         planning = need;
         estimate = tasks.planGoal(mc, need.key, batch, stock);

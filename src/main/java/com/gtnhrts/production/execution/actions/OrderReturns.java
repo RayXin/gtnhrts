@@ -40,6 +40,15 @@ public final class OrderReturns {
         tools.forEach(key -> initial.put(key, 0));
     }
 
+    public void include(Minecraft mc, ProductionPlan.PlannedStage stage) {
+        for (var tool : stage.requiredTools) {
+            tools.add(tool);
+            initial.computeIfAbsent(tool, k -> ProductionInventory.countSolidIncludingCursor(mc, k));
+        }
+        for (var extra : stage.recipe.extraOutputs) if (!extra.item.matches(stage.recipe.primaryOutput))
+            initial.computeIfAbsent(extra.item, k -> ProductionInventory.countSolidIncludingCursor(mc, k));
+    }
+
     private static boolean eligible(ProductionPlan plan, ItemKey key) {
         return key != null && !key.isFluid() && !key.isSmelteryFluid() && !key.matches(plan.target);
     }

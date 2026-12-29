@@ -171,11 +171,214 @@ String url = ai.getLocalServerBaseUrl(); // "http://127.0.0.1:25575/api/v1"
 
 外部 HTTP 端点一览（`127.0.0.1:<port>`）：
 - `GET /api/v1/health` — 健康检查与版本
-- `GET /api/v1/tools` — 获取当前 OpenAI Function Calling 工具定义
+- `GET /api/v1/tools` — 返回当前工具定义 `tools` 和查询动作名 `queries`，包含外部助手专用的工坊工具
 - `GET /api/v1/status` — 获取实时游戏状态 JSON
+- `POST /api/v1/harness` — 提交一次动作、查询现场或按任务号读取回执，见 [Minecraft Harness](#minecraft-harness)
 - `POST /api/v1/tools/call` — Body `{"name":"start_craft","arguments":{"query":"砖高炉","count":1}}`
 - `POST /api/v1/tool/<toolName>` — 快捷路径直调指定工具
 - `POST /api/v1/chat` — Body `{"message":"帮我合成砖高炉"}`（触发内置 LLM 多轮思考与调用）
+
+[DeepSeek Harness 插件](plugins/dsh-gtnhrts/README.md)按 `queries` 区分查询和执行，直接使用健康检查、状态、工具清单和工具调用接口。模型、对话和计划留在 DSH。启用令牌时，健康检查之外的请求使用 Bearer 令牌。
+
+`get_status` 返回 `playerPos`、`yaw`、`pitch`、生命值、饥饿值和当前作业。手持物和准星目标存在时才返回 `heldItem` 和 `targetBlock`。查看 `needsRespawn`、`gamePaused`、`pauseOnLostFocus`、`awaitingConfirmation` 和 `task` 可以区分游戏暂停、等待确认、等待操作和失败。任务报告提供 `state`、`name`、`step`、`reason` 和 `advice`。队列里有投影或拆除目标时，还要看 `autoBuild` 和 `autoDemolish` 是否开启。空闲不代表上一个任务成功。
+
+`inspect_storage` 只读取已有仓储快照，默认半径 16 格。返回 `cachedLocations` 和按距离排序的 `locations`，每处给出坐标、可见物品、`visibleTypes`、`needsInspection` 和 `canDeposit`。已知且可存入时才报告 `knownFreeSlots`，不把网络存储折算成箱子格数。每个位置的每种物品占一条，无可见物品的位置也占一条。每页默认 64 条，最多 128 条。同一个位置可能跨页，按坐标合并。保持玩家位置和半径不变，将 `nextOffset` 传给下次调用的 `offset`，直到不再返回它。巡查或搬运后从第一页重读。
+
+#### Minecraft Harness
+
+使用配套客户端，在 **B → 设置 → AI 助手 → 本机访问** 开启本地接口。仓库里的命令使用 Node.js，建议 22 或更新版本，无需安装 npm 包。macOS 在项目根目录运行 `./gtnh`，Windows 用 `.\gtnh.cmd`。端口默认 `25575`，可用环境变量 `GTNH_RTS_PORT` 和 `GTNH_RTS_TOKEN` 指定端口和令牌。只连接 `127.0.0.1`。Python、JS 和其他脚本在游戏外运行。
+
+**从现场选目标**
+
+```sh
+./gtnh status
+./gtnh tools machine
+./gtnh help observe machine_status trial_batch
+./gtnh query observe
+./gtnh query observe '{"view":"bag","detail":true,"limit":36}'
+./gtnh query observe '{"view":"window","detail":true}'
+./gtnh query observe '{"view":"drops","radius":5}'
+```
+
+`tools` 默认一页 12 个名称，下一页用 `./gtnh tools machine 12`。物品和设备列表按返回的 `nextOffset` 续查。`observe` 默认看准星，支持 `blocks`、`entities` 等视图和 `query` 筛选。用 `slot` 指定背包格，用 `pos` 指定方块。带标签的物品先读 `detail`，把完整 `nbt` 和 `registryId`、`meta` 一起传回。槽位不确定时先观察。
+
+**任务书和现场**
+
+```sh
+./gtnh quest chapters '{"query":"LV"}'
+./gtnh quest search '{"chapter":"LV","ready":true,"limit":6}'
+./gtnh quest read '{"quest":"759"}'
+./gtnh query map_area '{"plane":"xz","radius":5,"detail":true}'
+./gtnh query machine_list '{"radius":12,"detail":true,"limit":4}'
+./gtnh query crop_survey '{"view":"mutations","limit":4}'
+./gtnh query bee_survey '{"view":"mutations","query":"Imperial"}'
+./gtnh query research_status '{"detail":true}'
+```
+
+`pos` 可填坐标或现场返回的 `{"ref":"引用值"}`。换世界、换维度或方块改变后重新观察。GT 方块的 `meta` 是世界中的方块数据，`machineMeta` 对应机器物品的 meta。机器状态中的 `front` 是主面，`outputFacing` 是输出或排汽方向。未同步的主面留空。
+
+`open_device` 走到指定面并核实打开的设备。只有对应的 `openedBy` 能关闭这个窗口。玩家接管后，原任务停止编辑，保留窗口和草稿。蜂箱视图给出蜂后、雄蜂、产物槽和当前环境问题。代数在观察到新蜂后时增加。
+
+```sh
+./gtnh act open_device '{"pos":{"ref":"蜂箱引用"}}' hive-1 20
+./gtnh query bee_survey '{"view":"housing"}'
+./gtnh act close_device '{"openedBy":"hive-1"}' close-hive-1
+./gtnh query crop_survey '{"view":"plots","detail":true,"limit":6}'
+./gtnh query aspect_sources '{"tag":"metallum","limit":4}'
+```
+
+向空的单作物架播种可用 `./gtnh act use_block '{"pos":{"ref":"作物架引用"},"slot":6,"registryId":"minecraft:wheat_seeds"}' sow-1 15`。先核对种子槽、土壤和湿度。回执会核实作物和种子消耗。神秘研究台也使用 `open_device`，检查 `research_status` 后才调用 `tc4_solve_research`。要素材料页区分已选来源、预留和可用数量。
+
+Agent 选择场地、朝向和部件。下面的例子先在本地展开相对坐标并统计用料。用 `preview` 将图纸交给游戏内建造预览，施工沿用玩家确认流程。
+
+```sh
+./gtnh blueprint plan '{"origin":{"x":10,"y":64,"z":12},"parts":[{"from":[0,0,0],"to":[2,0,0],"registryId":"minecraft:stone"}],"rotate":90,"copies":2,"step":[0,0,3]}'
+```
+
+**发起动作和取回实收**
+
+下面的例子假定背包第 11 格有 6 个圆石、第 12 格为空。所有坐标、物品、槽位和设备均按现场替换。最后两个参数是自定任务号和本地等待秒数。
+
+```sh
+./gtnh act move_stack '{"from":11,"to":12,"count":2,"registryId":"minecraft:cobblestone"}' split-1 10
+./gtnh status split-1
+./gtnh wait split-1 30
+```
+
+正常结果有 `"phase":"completed","received":2`，两格各有 4 和 2 件。服务器只确认一件且剩余已放回时，返回 `partial` 和 `received:1`。同一次请求始终用相同任务号，换参数会报冲突。进程内保留最近 256 份回执，执行中的回执保留到结束，过期的号不能再次执行。客户端重启后先盘点实物。切换存档时也要用新任务号。
+
+| 回执 | 脚本如何处理 |
+|---|---|
+| `started`、`running` | 继续查原任务。等候到期不取消作业 |
+| `awaiting_player`、`paused` | 按 `next` 或 `detail` 处理。玩家接管后由玩家继续 |
+| `deferred` | 角色已空闲。保留 `remaining`，条件满足后以新号补做剩余份数 |
+| `completed` | 读取动作的 `received`、`held`、`done` 或尝鲜记录 |
+| `partial`、`failed`、`blocked` | 先核实已完成的部分、光标、现场和缺料 |
+| `idle`、`acknowledged`、`unverified`、`unknown` | 分别表示当前空闲、请求已应答、缺少完成证据、回执不确定。都不能据此认定产物已入包 |
+
+`./gtnh stop` 停止作业。玩家可以直接接管，停止不会退回已消耗的材料。中断生产先用 `./gtnh query recovery_check` 检查区块、库存和待收产物，再用 `./gtnh resume recover-1` 发起一次恢复。手动暂停需玩家在游戏内继续。
+
+**外部脚本**
+
+`run` 从标准输入读一个 JSON 对象或 1 至 64 步的数组。`stream` 按行收发 JSON。步骤可带 `query` 指明读写，省略时查本地动作目录。`select` 选取返回字段，`until` 在本地等待查询字段等于指定值，`waitSeconds` 范围为 0 到 3600。遇到失败、暂停或未结束的异步任务，批次停在该步并返回 `remaining`。检查各步的 `phase`，进程退出码不能代替实收。
+
+```python
+import json, os, subprocess
+
+steps = [
+    {"name": "live_recipes", "query": True, "arguments": {
+        "registryId": "minecraft:iron_block", "machine": "compressor",
+        "input": "minecraft:iron_ingot", "limit": 1}, "select": ["rows.0.inputs"]},
+    {"name": "workshop_plan", "query": True, "arguments": {"orders": [{
+        "registryId": "minecraft:iron_block", "count": 2,
+        "route": {"$ref": "0.rows.0.route"}}]}, "select": ["orders.0.steps"]},
+]
+cli = r".\gtnh.cmd" if os.name == "nt" else "./gtnh"
+reply = subprocess.run([cli, "run"], input=json.dumps(steps), text=True,
+                       encoding="utf-8", capture_output=True)
+print(json.loads(reply.stdout))
+```
+
+`$ref` 从前面步骤的完整结果取值，步骤和数组下标从 0 开始。`select` 只精简返回给调用方的字段。上例只计算，不投料。流体目标传 `registryId` 如 `fluid:oxygen`，数量用 mB。查询 `material_check` 带 `items` 时只返回所选物品的数量、手动预留和扣除保护后可用量，省略 `items` 查全部预留。
+
+核对 `ready`、设备和原料后，用返回的计划号执行 `./gtnh act trial_batch '{"plan":"计划号","order":1,"stage":1}' press-1 60`。订单号和工序号从 1 开始。试产成功时读 `verified`、`position`、`received`、`remaining` 和 `ticks`。有余量时可用回执中的 `receipt` 调用 `finish_trial`，只在当前试产仍有效时接受。试产和续单各有独立任务号，入库时分别指定。
+
+直接用 HTTP 时，向 `/api/v1/harness` 发送单个 `{"name":"machine_list","query":true,"arguments":{"limit":4}}`，执行动作时带 `id`。传 `{"id":"split-1"}` 查回执，传 `{}` 查当前状态。批处理、字段选择和轮询在 CLI 或 DSH 进程内完成。
+
+**指定 GT 设备、试产和恢复**
+
+```sh
+./gtnh query quest_read '{"quest":"759"}' needs.0.task.key,needs.0.task.stock,needs.0.contents,claimed
+./gtnh factory routes '{"registryId":"gregtech:gt.metaitem.99#fluid=molten.plastic","meta":874,"machine":"gt.recipe.chemicalreactor","input":"压缩空气单元","maxTier":1,"circuit":1,"count":2,"limit":1}'
+./gtnh factory inspect '{"id":"inspect-1","pos":{"ref":"反应釜引用"},"registryId":"gregtech:gt.metaitem.99#fluid=molten.plastic","meta":874,"input":"压缩空气单元","count":2,"limit":1}'
+```
+
+- `routes` 查实时配方。带 `count` 时按整批展开，`required` 是直接用量，`usable` 已扣除预留，`short` 是可搬运库存缺口。非消耗品只需备一套。多种原料共用库存时标记 `shared`，由 `workshop_plan` 统一分配。概率配方的 `nominalOutput` 是标称产量。
+- `inspect` 会走到指定的单方块机器开窗。按实测机型和电压筛选，`inTank` 是输入罐读数，`bring` 是需携带的 mB，`shortHere` 是这台机器计入罐存后的缺口。输入冲突看 `conflict`。换机或想刷新读数时用新巡查号。工坊仍按可搬运库存备料，巡查不锁定派工设备。
+- `machine_status` 的 `euInputFaces` 表示机型允许的进电面。实际接线、覆盖板和供电情况另行核对。停机时检查 `recovery_check`、`lastTanks` 和 `ageSeconds`。缺少 `underpowered`、`stuttering` 或 `lastProgress` 时供电和进度可能尚未同步。
+- 单元保持完整的 `registryId` 和 `meta`，任务需求中的 `contents.eachMb` 表示每件容量。任务库存、任务完成和领奖分别读取，查询不会提交物品或领奖。
+
+从 `workshop_plan` 取计划号，核对工序、设备、`hot` 和 `requiresProtection`。替换示例中的计划号和箱子引用。
+
+```sh
+./gtnh factory batch '{"plan":"计划号","order":1,"stage":1,"id":"pe-01","box":{"ref":"箱子引用"},"waitSeconds":60}'
+./gtnh status pe-01
+./gtnh query recovery_check
+```
+
+`batch` 先核实首批实收和返还物，再以 `pe-01.rest` 续产。传 `box` 时，每段由客户端先将本段实收入箱。CLI 超时后已启动的入库仍会继续。同一客户端进程内用相同的计划号、任务号、工序和目的箱接续。终端断线、回执不明或游戏重启时先盘点，不要直接换号重下。
+
+仅在确有中断订单且已核对现场时执行 `./gtnh factory recover '{"id":"recover-01","box":{"ref":"箱子引用"},"waitSeconds":60}'`。`accounted` 是订单已核对的总进度，`received` 是本次新增实收，`stored` 是本次实际入库。恢复首批后，按仍缺的数量重新备料。直接用 HTTP、`run` 或 DSH 时，`trial_batch`、`finish_trial`、`resume_interrupted_job` 可在 `arguments` 同级传 `storeAt`。仅接受可按件搬运的物品和已获授权的普通箱子。
+
+**ME 终端下单**
+
+打开允许读写的 ME 终端。用 `stock` 找到目标的 `goods`，带标签时加 `detail:true` 并把完整 `nbt` 传给 `quote`。算料、核对、提交分别执行。把下列示例里的核对号换成算料结果的 `quote`。
+
+```sh
+./gtnh ae stock '{"query":"iron","craftable":true,"limit":5}'
+./gtnh ae quote '{"goods":"i:minecraft:iron_ingot:0","count":16,"id":"calc-1"}'
+./gtnh ae review '{"quote":"核对号"}'
+./gtnh ae submit '{"quote":"核对号","id":"send-1"}'
+./gtnh ae delivery '{"quote":"核对号","waitSeconds":60}'
+```
+
+算料的 `completed` 表示已读到用料表。检查 `ready`、`blocked` 和 `missing`。提交后 `unverified` 仅表示已发出请求。回到同一终端核实 `delta`，达到所需净增量时 `reached=true`。其他玩家存取和产线消耗也会影响净增量，不能靠它证明某个 CPU 完工。失联先查提交任务号和网络，避免重复下单。
+
+也可以用唯一任务号一次完成算料、提交和库存核对。写加工样板前用 `recipe_browser` 核对配方序号、固定工具和电路，再用 `ae draft` 查看输入和产出。
+
+```sh
+./gtnh ae open '{"pos":{"ref":"终端引用"},"face":"north","id":"term-1"}'
+./gtnh ae order '{"id":"planks-1","goods":"i:minecraft:planks:0","count":2,"waitSeconds":60}'
+./gtnh ae draft '{"patterns":[{"goods":"i:minecraft:iron_block:0","recipe":0}]}'
+./gtnh ae encode '{"id":"blocks-1","patterns":[{"goods":"i:minecraft:iron_block:0","recipe":0}]}'
+./gtnh ae close '{"openedBy":"term-1"}'
+```
+
+`order` 使用 `id.quote` 算料和 `id` 提交。库存证据见 `evidence=netStock`。遇到用料保护或算料不足时查看 `ae review`。`encode` 要求由 Agent 打开的可写样板终端，空白样板可放终端或单独放在快捷栏。终端空闲时可切换到加工模式。每张样板都核实空白消耗、编码结果和草稿清空后再处理下一张。`written` 和 `skipped` 为从 0 开始的序号。去重范围包括当前窗口、背包、本批以及调用方提供的 `installed`。编码成功后样板在背包里，仍需安装到对应的接口。
+
+**备料、合成和尝鲜**
+
+```sh
+./gtnh query plan_craft '{"registryId":"minecraft:torch","count":4}'
+./gtnh act ensure_item '{"registryId":"minecraft:torch","count":4}' torches-1 90
+./gtnh query kitchen '{"detail":true}'
+./gtnh query food_status '{"limit":4}'
+./gtnh act taste_food '{"count":8,"fuelSlot":15,"field":{"pos":{"x":32,"y":64,"z":10},"width":3,"length":4}}' meal-1 120
+./gtnh query food_status '{"limit":4}'
+```
+
+`ensure_item` 把背包补到目标量，优先用现货。要新制指定数量用 `start_craft`。用 `transfer` 从准星箱子、冰箱或橱柜按量取放，`direction` 选 `take` 或 `store`。用 `approach` 对准方块面，`use_block` 的 `rackSlot` 指定锅架挂位 0 或 1。右键后等待服务器同步该方块和命中面外侧邻格，再核对方块、工具或锅架库存变化。未收到同步时先检查现场，避免重复点击。持续使用、放置、拆除和拾取分别用 `hold_item`、`place_block`、`break_block`、`collect_drops`。
+
+`field` 可省略，指定时先收一遍田里的成熟作物。`taste_food` 从原版和 HarvestCraft 中选能安全食用、符合 Spice of Life 计分条件且未预留的新菜，先找现货，再查可用食材和厨具能做的单道配方。`cook:false` 限制为现货。指定 `fuelSlot` 才会尝试用空烤箱和随身食材。每种只吃一份，背包消耗、永久记录和积分都核对后才增加 `eaten` 和 `pointsGained`。饱了释放控制权，可先做其他任务。用 `material_check` 查看保留量，`reserve_material` 和 `reserve_quest` 指定额外保护。尝鲜和矿处流程不切换领奖设置。
+
+**青铜大型蒸汽矿处**
+
+```sh
+./gtnh ore
+./gtnh help ore machine_status check_structure
+./gtnh query machine_status
+./gtnh ore '{"action":"layout","roles":["macerate","wash","hammer"],"id":"layout-1"}'
+```
+
+- 巡查返回本局注册的机型、现有工位和控制器存量。设备分开报告 `discovered`、`readable`、`controllable`、`formed` 和上次 `lastTrialVerified`。未知设备只观察。布局按现场朝向和模板生成投影，列出 `reuse` 和 `missing`。先核对建材与仓室，按游戏提示确认。
+- 用 `pipes` 规划管线。每段提供两端 `from` 和 `to`、介质 `fluid` 和从库存查到的管材 `block`。蒸汽和水分别用 `steam`、`water`。施工后按端点和中间格顺序查 `line_inspection`，确认介质和支路后才用 `connect_line` 补接。
+- 用 `plan` 按矿种备料。每种给 `raw`、`product` 和目标存量 `count`。下面的 Python 示例沿用上面的 `cli`，变量 `pipe`、`raw`、`product` 只传所选物品的 `registryId` 和 `meta`，两端用现场返回的 `pos`。管线投影和矿料规划分开调用。
+
+```python
+def ore(**args):
+    command = {"op": "ore", "arguments": args}
+    reply = subprocess.run([cli, "run"], input=json.dumps(command), text=True,
+                           encoding="utf-8", capture_output=True)
+    return json.loads(reply.stdout)
+
+preview = ore(action="pipes", id="pipe-1",
+              lines=[{"from": boiler, "to": steam_in, "fluid": "steam", "block": pipe}])
+plan = ore(action="plan", ores=[{"raw": raw, "product": product, "count": 16}])
+```
+
+- 核对 `routes` 中的预留、可用量、在制和待取。已有可用的冶炼炉和浇铸设备时，优先试算指定矿料直接熔炼和浇铸，保留玩家指定的配方。仅 `next` 为 `cast` 的订单可以使用 `./gtnh ore '{"action":"cast","plan":"本局计划号","order":1,"id":"cast-1","waitSeconds":120}'`。投产后重新盘点和规划下一种矿。
+- `./gtnh ore '{"action":"trial","plan":"本局计划号","order":1,"stage":1,"id":"ore-1","waitSeconds":120}'` 先检查控制器和仓室，只试固定产量的蒸汽多方块工序。未成形、供能不足、运行中或端口不明时停止。遇堵塞核对 `machine_status`、`trial_receipt` 和待取出料，避免重复投料。
+- 有余量和验证通过的回执时，用 `./gtnh ore '{"action":"finish","receipt":"试产回执号","id":"ore-2","waitSeconds":120}'` 续单。用 `./gtnh ore '{"action":"store","task":"ore-1","box":{"x":5,"y":64,"z":3},"id":"store-1"}'` 将这笔生产实收存入指定箱子。限同一世界和维度内的普通无标签物品。每笔生产只允许发起一次入库，部分成功时先核对箱内和背包。
 
 #### 连续任务
 
@@ -191,14 +394,16 @@ String url = ai.getLocalServerBaseUrl(); // "http://127.0.0.1:25575/api/v1"
 }
 ```
 
-收到 `started: true` 表示计划已开始。客户端自行执行、等待并核对结果，执行期间无需模型轮询。`GET /api/v1/status` 返回 `planStep`、`planSize`、`lastNotice` 和 `autoActive`。若 `awaitingConfirmation` 为真，玩家可用 `/rts confirm` 继续，或用 `/rts cancel` 取消。`/rts full on` 开启完全授权，`/rts full off` 恢复逐次确认。外部计划不能切换授权。用 `stop_all` 或 `/rts stop` 停止，已放置或消耗的物品不会自动退回。
+收到 `started: true` 表示计划已开始。客户端自行执行、等待并核对结果，执行期间无需模型轮询。`GET /api/v1/status` 返回 `planStep`、`planSize`、`lastNotice`、`autoActive` 和 `autoClaimBestRewards`。若 `awaitingConfirmation` 为真，玩家可用 `/rts confirm` 继续，或用 `/rts cancel` 取消。`/rts full on` 开启完全授权，`/rts full off` 恢复逐次确认。外部计划不能切换授权。用 `stop_all` 或 `/rts stop` 停止，已放置或消耗的物品不会自动退回。
 
 | 步骤或单独调用的工具 | 参数与行为 |
 |---|---|
 | `plan_line` | `x,y,z` 为起点。用 `graphIndex` 选择本地 Planner 图纸，或用 `steps` 指定有序的配方步骤。每步包含 `map,output`，可指定 `input,circuit,tier`，物品格式为 `registryId@meta`，流体为 `fluid:name`。使用 `preset: "lv_polyethylene"` 建造相邻的专用压缩机与反应釜，`batches` 为 0 时只建造，1 至 6 时自动试产。试产要求南北朝向、间距 1。 |
 | `place_projection` | `x,y,z,registryId,meta` 指定位置和方块。可传 `width,height,length` 及 `shape`，支持 `solid`、`shell`、`walls`。用 `shape: "multiblock"` 时坐标指控制器，省略尺寸。支持确定的完整结构，如 GT 焦炉和砖高炉。仓室位置未定时停止。GT 机器默认专用，指定 `publicMachine: true` 才供日常合成使用。 |
 | `power_machine` | `x,y,z` 指定公共机器。GT 电力单机保留有电的电池，回收用尽的电池。从背包或可读仓库取同电压的已充电电池，装入前核实电量。GT 小型燃煤锅炉先读水位和温度，仅在冷却停机时按需补水并点火。`count` 指定煤或木炭数量，允许 1 至 3，默认为 1。运行中不追加燃料。面板同时显示温度达到 100 °C 且开始耗水，才继续下一步。对已摆成 2×2 的 Ender IO 蓄水库，指定西北角（X、Z 最小），省略 `count`，用原版水桶补满 2,000 mB 启动槽并验证产水。 |
-| `organize_storage` | 在 `radius` 格内整理允许读写的容器，优先归入已有同种物品的抽屉和桶。 |
+| `organize_storage` | 整理 `radius` 格内允许读写的仓储，默认 16 格。先归入匹配的抽屉和桶，再按用途分箱，同类尽量相邻。不可堆叠或带特殊数据的物品只在原箱整理。位置不足时估算缺少的普通单箱数。 |
+| `harvest_slime_trees` | 单独调用，无参数。锁定前方 16 格内树干可见的成熟史莱姆树，用匠魂伐木斧采收并拾取，不补种。 |
+| `plan_base` | 单独调用，无参数。在前方平地预览 7×9 起步基地。即使开启完全授权，也要由玩家输入 `/rts confirm` 建造或 `/rts cancel` 取消。 |
 | `mine_vein` | `x,y,z` 指定矿石，省略时在附近选择能接近的露头。`limit` 默认 128，最多 4096 块。准备火把、填洞方块和单格镐。可清理紧贴露头、阻挡视线或拾取的天然岩石。结束时报告实际开采数量和未能拾取的地点数。 |
 | `visit_home` | 通过 `/home` 前往已设好的作业点。填写家点名称 `name`、维度 `dimension` 和脚下坐标 `x,y,z`。收到服务器定位并核对落点后才执行下一步。 |
 | `return_home` | 结束采集时回基地，核实落地后执行下一步。默认保留背包，传 `unload: true` 卸下矿物等收获。仅发送本地设置的回家指令。 |
@@ -206,7 +411,7 @@ String url = ai.getLocalServerBaseUrl(); // "http://127.0.0.1:25575/api/v1"
 | `tend_field` | `x,y,z` 为作物层最小点，`width,length` 为范围。用 `mode: "resin"` 和 IC2 木龙头采胶，`height` 为检查的层数（1 至 5，默认 4），跳过干胶口。用 `mode: "crops"` 收割，提供 `seed,meta` 可播种。用 `mode: "trees"` 和树苗 `seed`、指定工具 `tool` 砍树补种。`passes` 默认为 1，0 表示持续工作，只能放在最后一步。 |
 | `start_craft` | 指定 `registryId,meta,count` 或用 `query` 选择物品，计划核对背包新增数量。 |
 | `prepare_meals` | `count` 为六种大餐各自的目标存量，默认 20。提供 `x,y,z,width,length` 时先采收这块田地。 |
-| `advance_technology` | 指定 `questId` 时先完成前置任务，`limit` 默认 100。也可用 `chapterId` 推进章节，默认从开局章节开始，每次最多 8 个任务。可用 `limit` 调整到 1 至 100。默认领取固定物品奖励，传 `claimRewards: false` 跳过领取。选择型奖励由玩家领取。 |
+| `advance_technology` | 指定 `questId` 时先完成前置任务，`limit` 默认 100。也可用 `chapterId` 推进章节，默认从开局章节开始，每次最多 8 个任务。可用 `limit` 调整到 1 至 100。是否自动领奖取决于玩家开关，初始关闭。省略 `claimRewards` 或传 `true` 沿用玩家设置，传 `false` 仅跳过本步领奖。 |
 
 可在 `jobs` 旁添加 `sources`。客户端先数背包物品，再检查附近 64 格内允许读取的库存。只有目标物品或原料不足时才执行指定的采集动作。涉及布局的步骤要等确认后才会算料。示例中的任务需要 128 份沙子，角色会从指定区域挖够缺少的部分。
 
@@ -255,7 +460,9 @@ String url = ai.getLocalServerBaseUrl(); // "http://127.0.0.1:25575/api/v1"
 
 `quest.taskLogic` 为 `AND` 时需要完成所有必选子任务，为 `OR` 时只需完成一组。自动推进遇到不扣料的物品检测或制作选项时，优先尝试可备齐的一组，缺料时再换组。子任务的 `optional` 表示任务书允许跳过该项。物品检测的 `requireOnlyOneItem` 为真时，只需满足其中一种。纯维度到访任务用 `dimension` 标出目的地。若 `sources` 声明了该维度的矿点家，角色会到访、等待任务书检测后回家，后续采矿仍可使用原矿点。指定坐标、群系或建筑的探索任务留给玩家。
 
-默认需要确认交料、勾选和领取固定物品奖励。收到 `awaitingConfirmation: true` 时在客户端确认。操作返回 `sent: true` 后，等服务器同步，再用 `quest_status` 查看 `complete`、`claimed` 和物品进度。只读查询不会触发提交。
+默认需要确认交料和勾选。收到 `awaitingConfirmation: true` 时在客户端确认。操作返回 `sent: true` 后，等服务器同步，再用 `quest_status` 查看 `complete`、`claimed` 和物品进度。只读查询不会触发提交。
+
+`advance_technology` 单独遵守客户端的「主动领取最佳奖励」设置。只有玩家可以通过设置或 `/rts rewards on`、`/rts rewards off` 切换。完全授权和外部计划均不能覆盖关闭状态。开启后自动领取固定物品，可同时包含非负经验奖励。单组选项只有在能补缺且有唯一最佳选择时才会自动选择，收到相同选项的服务器回传后再领奖。并列、均无用、背包空格不足、含多组选项或其他效果时，整项留给玩家。`quest_detect`、`quest_submit` 和 `quest_checkbox` 不代领。
 
 ### 5. 模组工具发现与直调（可供 UI 工具面板/调试器/快捷宏使用）
 

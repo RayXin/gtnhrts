@@ -385,12 +385,6 @@ public final class AiAgentController {
     }
 
     private OpenAiCompatClient.ChatOutcome runTurnInternal(String prompt) {
-        String liveCtx = runOnClientThreadBlocking(() ->
-                AiToolExecutor.buildCompactContextSummary(Minecraft.getMinecraft()),
-                RtsI18n.zhEn("未在世界中", "Not in world"));
-        String systemPrompt = AiToolSchema.buildDefaultSystemPrompt(liveCtx, RtsConfig.aiSystemPromptExtra);
-        List<JsonObject> history = getHistorySnapshot();
-
         OpenAiCompatClient.TurnListener progressListener = new OpenAiCompatClient.TurnListener() {
             @Override
             public void onPhaseChanged(String phaseText) {
@@ -411,17 +405,9 @@ public final class AiAgentController {
             }
         };
 
-        OpenAiCompatClient.ChatOutcome outcome = OpenAiCompatClient.runConversation(
-                RtsConfig.aiApiBaseUrl,
-                RtsConfig.aiApiKey,
-                RtsConfig.aiModel,
-                systemPrompt,
-                history,
-                prompt,
-                RtsConfig.aiMaxToolRounds,
-                this::executeToolOnClientThread,
-                cancelRequested::get,
-                progressListener);
+        var action = AssistantAction.match(prompt);
+        var outcome = action == null ? askModel(prompt, progressListener)
+                : action.run(this::executeToolOnClientThread, progressListener);
 
         if (outcome.success && !outcome.reply.isEmpty()) {
             synchronized (this) {
@@ -433,6 +419,26 @@ public final class AiAgentController {
             }
         }
         return outcome;
+    }
+
+    private OpenAiCompatClient.ChatOutcome askModel(String prompt, OpenAiCompatClient.TurnListener progressListener) {
+        String liveCtx = runOnClientThreadBlocking(() ->
+                AiToolExecutor.buildCompactContextSummary(Minecraft.getMinecraft()),
+                RtsI18n.zhEn("未在世界中", "Not in world"));
+        String systemPrompt = AiToolSchema.buildDefaultSystemPrompt(liveCtx, RtsConfig.aiSystemPromptExtra);
+        List<JsonObject> history = getHistorySnapshot();
+
+        return OpenAiCompatClient.runConversation(
+                RtsConfig.aiApiBaseUrl,
+                RtsConfig.aiApiKey,
+                RtsConfig.aiModel,
+                systemPrompt,
+                history,
+                prompt,
+                RtsConfig.aiMaxToolRounds,
+                this::executeToolOnClientThread,
+                cancelRequested::get,
+                progressListener);
     }
 
     private void recordOutcomeToUiLog(OpenAiCompatClient.ChatOutcome outcome) {
@@ -510,15 +516,18 @@ public final class AiAgentController {
     private String runOnClientThreadBlocking(java.util.concurrent.Callable<String> task, String fallbackOnTimeout) {
         CompletableFuture<String> fut = new CompletableFuture<>();
         clientThreadQueue.add(() -> {
+            if (fut.isCancelled()) return;
             try {
                 fut.complete(task.call());
             } catch (Throwable t) {
-                fut.complete("{\"ok\":false,\"error\":\"" + t.getClass().getSimpleName() + ": " + t.getMessage() + "\"}");
+                GtnhRtsMod.LOG.warn("Client request failed",t);
+                fut.complete(AiToolExecutor.errJson("客户端执行异常，请先核对回执"));
             }
         });
         try {
             return fut.get(10, TimeUnit.SECONDS);
         } catch (Throwable t) {
+            fut.cancel(false);
             return fallbackOnTimeout;
         }
     }
@@ -527,6 +536,7 @@ public final class AiAgentController {
     public void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
         clientThreadRef = Thread.currentThread();
+        Harness.tick(Minecraft.getMinecraft());
         int processed = 0;
         Runnable r;
         while (processed < 32 && (r = clientThreadQueue.poll()) != null) {

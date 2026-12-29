@@ -10,5 +10,6 @@ public interface FieldAction extends IExecutionStep {
     default String toolId() { return ""; }
     BlockPos3 focus();
     void pause(Minecraft mc);
+    boolean betweenSteps();
     default boolean canPause() { return true; }
 }

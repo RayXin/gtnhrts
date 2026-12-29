@@ -52,6 +52,7 @@ public final class AiLocalApiServer {
         hs.createContext("/api/v1/tools/call", this::handleToolCallBody);
         hs.createContext("/api/v1/tools", this::handleListTools);
         hs.createContext("/api/v1/tool/", this::handleToolByPath);
+        hs.createContext("/api/v1/harness", this::handleHarness);
         hs.createContext("/api/v1/status", this::handleStatus);
         hs.createContext("/api/v1/chat", this::handleChat);
 
@@ -108,8 +109,24 @@ public final class AiLocalApiServer {
         if (!checkAuth(ex)) return;
         JsonObject out = new JsonObject();
         out.addProperty("ok", true);
-        out.add("tools", AiToolSchema.buildOpenAiToolsJson());
+        var tools = AiToolSchema.buildOpenAiToolsJson();
+        WorkshopSchema.append(tools);
+        out.add("tools", tools);
+        var queries = new com.google.gson.JsonArray();
+        for (var entry : tools) {
+            var name = entry.getAsJsonObject().getAsJsonObject("function").get("name");
+            if (WorkshopSchema.query(name.getAsString())) queries.add(name);
+        }
+        out.add("queries", queries);
         sendJson(ex, 200, out.toString());
+    }
+
+    private void handleHarness(HttpExchange ex) throws IOException {
+        if (handleCorsPreflight(ex) || !checkAuth(ex)) return;
+        if (!"POST".equals(ex.getRequestMethod())) { sendError(ex,405,"Use POST"); return; }
+        JsonObject body = parseBodyObject(ex);
+        if (body == null || backend == null) { sendError(ex,400,"Invalid request"); return; }
+        sendJson(ex,200,backend.executeTool("harness",body));
     }
 
     private void handleStatus(HttpExchange ex) throws IOException {
@@ -158,7 +175,7 @@ public final class AiLocalApiServer {
             return;
         }
         JsonObject args = "POST".equalsIgnoreCase(ex.getRequestMethod()) ? parseBodyObject(ex) : new JsonObject();
-        if (args == null) args = new JsonObject();
+        if (args == null) { sendError(ex,400,"Invalid request"); return; }
         String res = backend != null
                 ? backend.executeTool(toolName, args)
                 : "{\"ok\":false,\"error\":\"Backend unavailable\"}";
@@ -218,13 +235,13 @@ public final class AiLocalApiServer {
             int total = 0;
             while ((n = is.read(buf)) != -1) {
                 total += n;
-                if (total > 1024 * 1024) break;
+                if (total > 1024 * 1024) return null;
                 out.write(buf, 0, n);
             }
             String raw = new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
             if (raw.isEmpty()) return new JsonObject();
             JsonElement el = new JsonParser().parse(raw);
-            return el.isJsonObject() ? el.getAsJsonObject() : new JsonObject();
+            return el.isJsonObject() ? el.getAsJsonObject() : null;
         } catch (Throwable ignored) {
             return null;
         }

@@ -160,6 +160,7 @@ public final class EarthworkAction implements FieldAction {
 
     @Override public WorkSupplies supplies() { return WorkSupplies.EARTHWORK; }
     @Override public BlockPos3 focus() { return remaining.peek(); }
+    @Override public boolean betweenSteps() { return step == null; }
     @Override public boolean canPause() { return !(step instanceof StorageFetchAction); }
     @Override public void pause(Minecraft mc) {
         if (product != null && mc != null && mc.thePlayer != null) accountForDrops(mc);

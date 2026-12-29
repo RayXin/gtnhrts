@@ -46,6 +46,7 @@ public final class SupplyTrip implements IExecutionStep {
     private int positionsBefore;
     private Phase phase = Phase.HOME;
     private IExecutionStep step;
+    private StorageSearch tools;
     private String text = zhEn("停下准备回家", "Stopping before returning home"), error = "";
 
     SupplyTrip(Minecraft mc, WorkSupplies work, Predicate<ItemStack> required, boolean evacuate) {
@@ -147,8 +148,11 @@ public final class SupplyTrip implements IExecutionStep {
             phase = Phase.BACK;
             return Status.RUNNING;
         }
-        if (need == Need.TOOL && repair(mc, bag)) return Status.RUNNING;
-        if (need != Need.ROOM && fetch(mc, work.match(need, required), switch (need) {
+        if (need == Need.TOOL) {
+            if (repair(mc, bag)) return Status.RUNNING;
+            if (tools == null) tools = StorageSearch.forTool(required);
+            if (fetch(mc, tools, 1)) return Status.RUNNING;
+        } else if (need != Need.ROOM && fetch(mc, work.match(need, required), switch (need) {
             case FILL -> 48;
             case LIGHT -> 32;
             case FOOD -> 8;
@@ -271,9 +275,13 @@ public final class SupplyTrip implements IExecutionStep {
     }
 
     private boolean fetch(Minecraft mc, Predicate<ItemStack> accepts, int amount) {
+        return fetch(mc, new StorageSearch(accepts, null), amount);
+    }
+
+    private boolean fetch(Minecraft mc, StorageSearch search, int amount) {
         if (fetches >= 32) return false;
-        step = phase == Phase.PREPARE ? new StorageSearch(accepts, null).inWorkspace(mc, amount)
-                : fetchNearby(mc, accepts, amount);
+        step = phase == Phase.PREPARE ? search.inWorkspace(mc, amount)
+                : search.nearby(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), amount);
         if (step == null) return false;
         fetches++;
         return true;

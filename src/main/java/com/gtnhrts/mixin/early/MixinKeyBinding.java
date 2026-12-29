@@ -17,7 +17,8 @@ public class MixinKeyBinding {
      */
     @Inject(method = "getIsKeyPressed", at = @At("HEAD"), cancellable = true, require = 0)
     private void gtnhrts$overrideKeyPressed(CallbackInfoReturnable<Boolean> cir) {
-        if (com.gtnhrts.features.survival.AutoEat.get().holds((KeyBinding) (Object) this)) {
+        if (com.gtnhrts.features.survival.AutoEat.get().holds((KeyBinding) (Object) this)
+                || com.gtnhrts.production.execution.TaskManager.get().holdsUse((KeyBinding) (Object) this)) {
             cir.setReturnValue(true);
             return;
         }

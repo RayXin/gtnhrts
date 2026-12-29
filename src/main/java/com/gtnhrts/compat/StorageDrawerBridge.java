@@ -447,6 +447,29 @@ public final class StorageDrawerBridge {
         }
     }
 
+    /** 只为玩家选定物品的单格抽屉创建首次存入目标，普通存入不占用未设置的抽屉。 */
+    public static FunctionalDrawer.Slot emptySingle(TileEntity tile, ItemStack stack) {
+        if (stack==null || !stack.isStackable() || stack.hasTagCompound() || !isDrawerTile(tile)
+                || FunctionalDrawer.isDrawer(tile) || ItemKeyAdapter.getCachedRegistryId(stack.getItem()).startsWith("StorageDrawers:")) return null;
+        var view=depositView(tile);
+        if (view==null || view.creative() || view.voidOverflow() || view.slots().size()!=1
+                || view.slots().get(0).template()!=null || view.slots().get(0).amount()!=0) return null;
+        try {
+            Class<?> lock=Class.forName("com.jaquadro.minecraft.storagedrawers.api.storage.attribute.LockAttribute");
+            if ((boolean)clsTileDrawers.getMethod("isLocked",lock).invoke(tile,lock.getField("LOCK_EMPTY").get(null))
+                    || (boolean)clsTileDrawers.getMethod("isSealed").invoke(tile)) return null;
+            Object drawer=mGetDrawer.invoke(tile,0);
+            Class<?> type=mCapacity.getDeclaringClass();
+            if (drawer==null || mIsDrawerEnabled!=null && !(boolean)mIsDrawerEnabled.invoke(tile,0)
+                    || mIsVendingUnlimited!=null && (boolean)mIsVendingUnlimited.invoke(drawer)
+                    || !(boolean)type.getMethod("canItemBeStored",ItemStack.class).invoke(drawer,stack)) return null;
+            int capacity=(int)type.getMethod("getMaxCapacity",ItemStack.class).invoke(drawer,stack);
+            return capacity<stack.stackSize?null:new FunctionalDrawer.Slot(0,null,0,capacity,false);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
     public static FunctionalDrawer.Slot destination(TileEntity tile, ItemStack stack) {
         if (FunctionalDrawer.isDrawer(tile)) return FunctionalDrawer.destination(tile, stack);
         var view = depositView(tile);

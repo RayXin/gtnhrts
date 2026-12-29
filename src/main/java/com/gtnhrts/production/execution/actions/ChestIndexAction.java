@@ -332,6 +332,9 @@ public final class ChestIndexAction {
         return nextFindItHintIdx;
     }
 
+    public int readCount() { return readCount; }
+    public int skipped() { return inspection == null ? 0 : Math.max(0,visitedCount-readCount); }
+
     public boolean isDone() {
         return done;
     }

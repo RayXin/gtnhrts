@@ -10,6 +10,7 @@ import com.gtnhrts.building.projection.DemolitionManager;
 import com.gtnhrts.building.projection.GhostProjection;
 import com.gtnhrts.building.projection.BuildReview;
 import com.gtnhrts.ai.GoalRunner;
+import com.gtnhrts.ai.Harness;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.building.projection.StructureLibBridge;
 import com.gtnhrts.client.RtsI18n;
@@ -23,9 +24,11 @@ import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.features.survival.AutoEat;
 import com.gtnhrts.features.survival.FieldAction;
 import com.gtnhrts.features.survival.FieldCare;
+import com.gtnhrts.features.survival.SlimeTreeHarvest;
 import com.gtnhrts.features.survival.SupplyTrip;
 import com.gtnhrts.compat.nei.RtsRecipeButton;
 import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
 import com.gtnhrts.features.bloodmagic.BloodMagicAutoController;
 import com.gtnhrts.features.botania.BotaniaAutoController;
 import com.gtnhrts.features.crops.CropsNhAutoController;
@@ -42,6 +45,7 @@ import com.gtnhrts.production.execution.actions.BlockPlaceAction;
 import com.gtnhrts.production.execution.actions.BlueprintAssemblyAction;
 import com.gtnhrts.production.execution.actions.BlueprintReadAction;
 import com.gtnhrts.production.execution.actions.ChestIndexAction;
+import com.gtnhrts.production.execution.actions.WarehouseAction;
 import com.gtnhrts.production.execution.actions.DirectFetchAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.MachineRecoveryHarvestAction;
@@ -558,6 +562,37 @@ public final class TaskManager {
         return activeJob;
     }
 
+    /** 自动重排、开箱和在途回收期间继续使用同一个订单号。 */
+    public Object harnessOwner() {
+        if (activeOperation != null) return activeOperation;
+        if (pendingResumeSnapshot != null) return pendingResumeSnapshot.entryId;
+        if (pendingPlan != null && pendingPlan.recovery != null) return pendingPlan.recovery.entryId;
+        if (pendingOrderId() != null) return pendingOrderId();
+        if (activeJob != null && activeOrder != null) return activeOrder.entryId;
+        if (activeDirectFetch != null) return activeDirectFetch;
+        if (activeDirectDeposit != null) return activeDirectDeposit;
+        if (activeDirectStructureBuild != null) return activeDirectStructureBuild;
+        if (activeCleanupOrRecovery != null) return activeCleanupOrRecovery;
+        return activeChestIndex;
+    }
+
+    public String pendingOrderId() {
+        return pendingPlan != null && pendingPlan.recovery == null && pendingPlan.projection == null
+                && pendingPlan.entry != null ? pendingPlan.entry.entryId : entryIdAfterStorageIndex;
+    }
+
+    /** 任务书重算只撤回这次发出的未开工单。索引后的重试用相同订单标识。 */
+    public boolean cancelUnstarted(String id) {
+        if (id == null || !id.equals(pendingOrderId())) return false;
+        discardProductionEntry(id);
+        return true;
+    }
+
+    public ProductionJob waitingOrder() {
+        return activeJob != null && activeQueueEntryId != null && !activeJobIsForProjection
+                && !TrialBatch.active(activeQueueEntryId) && activeJob.waitingForOutput() ? activeJob : null;
+    }
+
     public GhostProjection getActiveProjection() {
         return activeProjection;
     }
@@ -581,6 +616,11 @@ public final class TaskManager {
     /** 中断订单的数量仍与恢复快照绑定，但允许玩家在重试前修正配方。 */
     public boolean isQuantityLocked(ProductionQueue.QueueEntry row) {
         return row != null && (isExecutingEntry(row) || heldOrders.containsKey(row.entryId));
+    }
+
+    public boolean holdsUse(net.minecraft.client.settings.KeyBinding key) {
+        return activeOperation instanceof com.gtnhrts.production.execution.actions.HandAction hand
+                && hand.holds(Minecraft.getMinecraft(),key);
     }
 
     public static boolean isReservedProductionHotbarSlot(int slot) {
@@ -627,6 +667,7 @@ public final class TaskManager {
                 || activeDirectStructureBuild != null
                 || CropsNhAutoController.get().isActive()
                 || BeeBreedingAutoController.get().isActive()
+                || Tc4ResearchAutoController.get().isBusy()
                 || BotaniaAutoController.get().isActive()
                 || BloodMagicAutoController.get().isActive()
                 || Tc4CrucibleAutoController.get().isActive()
@@ -734,6 +775,19 @@ public final class TaskManager {
                     : RtsI18n.zhEn("暂时无法开始合成", "Cannot start production queue");
         }
         return "";
+    }
+
+    public void takeOverHarness(Minecraft mc) {
+        if (!Harness.active()) return;
+        HeadlessContainerHelper.requestPlayerHandoff(mc);
+        com.gtnhrts.ai.StockWatch.clear();
+        if (activeJob != null && !activeJobIsForProjection) {
+            if (!activeJob.isUserPaused()) pauseActiveJob();
+            return;
+        }
+        if (BuildReview.building()) ProjectionManager.get().setAutoBuildEnabled(false);
+        Harness.stopped();
+        stopAll(false);
     }
 
     public boolean hasRecoverableJob() {
@@ -1313,14 +1367,21 @@ public final class TaskManager {
 
     /** 采集前的缺料检查与正式派工使用同一份异步规划缓存，避免在客户端 tick 展开配方树。 */
     public CompletableFuture<ProductionPlan> planGoal(Minecraft mc, ItemKey target, int count, Map<ItemKey, Integer> stock) {
+        return planGoal(mc,target,count,stock,false);
+    }
+
+    public CompletableFuture<ProductionPlan> planGoal(Minecraft mc, ItemKey target, int count,
+                                                     Map<ItemKey,Integer> stock, boolean spareOnly) {
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         var stations = StationRegistry.get().getPlanningStations(mc.theWorld, feet);
+        if (spareOnly) stations = stations.stream().filter(s -> ParallelOrder.spare(s,feet,mc.theWorld)).toList();
         var pins = ProductionQueue.get().getEffectivePinnedRecipes(target, count);
         var cell = ItemKeyAdapter.getUniversalFluidCellKey();
         var context = QueuePlanCache.context(ClientWarmupManager.currentSessionGeneration(),
                 InGameRecipeSource.get().getIndexRevision(), StorageAccessConfig.get().getRevision(),
                 RtsI18n.activeLanguageCode(), feet, cell, stations);
-        return CraftPlanning.submit(++planSerial, target, count, false, stock, List.copyOf(stations), pins, cell, feet, context);
+        var available = com.gtnhrts.production.recipe.MaterialReserves.get().available(mc,stock);
+        return CraftPlanning.submit(++planSerial, target, count, false, available, List.copyOf(stations), pins, cell, feet, context);
     }
 
     /**
@@ -1557,7 +1618,7 @@ public final class TaskManager {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         StationRegistry registry = StationRegistry.get();
         List<WorldStation> stations = registry.getPlanningStations(mc.theWorld, feet);
-        Map<ItemKey, Integer> stock = registry.collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> stock = registry.planningStock(mc);
         Map<String, String> pins = request.entry == null && request.recovery != null && request.recovery.recipePins != null
                 ? queue.planningPins(request.recovery.recipePins) : queue.getEffectivePinnedRecipes(request.entry);
         int needed;
@@ -1585,6 +1646,8 @@ public final class TaskManager {
             else {
                 String id = request.entry != null ? request.entry.entryId
                         : request.recovery != null ? request.recovery.entryId : null;
+                if (request.recovery!=null) Harness.product(id,request.target,mc.thePlayer.dimension);
+                Harness.order(id,true,request.recovery == null ? -1 : request.recovery.originalCount,"已核对库存",null);
                 JobRecoveryManager.get().clearForOrder(mc, id, request.target);
                 if (request.entry != null) {
                     heldOrders.remove(request.entry.entryId);
@@ -1624,7 +1687,7 @@ public final class TaskManager {
         if (request.result == null) {
             request.count = needed;
             request.stationCount = stations.size();
-            request.stock = stock; // collectAvailableStock 已经返回独立副本
+            request.stock = stock;
             request.pins = new LinkedHashMap<>(pins);
             request.context = context;
             GtnhRtsMod.LOG.info("[CraftPlan] {} {} x{} stations={} refresh={}",
@@ -1711,6 +1774,7 @@ public final class TaskManager {
             activeQueueEntryIndex = -1;
             activeQueueEntryId = null;
             String notice = plan.availabilitySummary();
+            TrialBatch.failed(entry.entryId,notice);
             logPlanningFailure(request, notice, null, plan);
             setNotice(notice);
             String problem = queue.requiresPatterns() ? RtsI18n.zhEn("请检查已存配方、手选配方和库存", "Review saved recipes, chosen recipes and stock")
@@ -1726,6 +1790,15 @@ public final class TaskManager {
             return;
         }
 
+        if (!TrialBatch.verifyPlan(mc,entry.entryId,plan)) {
+            activeQueueEntryIndex = -1;
+            activeQueueEntryId = null;
+            runningQueue = false;
+            queue.discardEntry(entry.entryId);
+            setNotice(TrialBatch.receipt().message());
+            sendChat(getLastNotice());
+            return;
+        }
         activeQueueEntryIndex = index;
         activeQueueEntryId = entry.entryId;
         if (ProductionQueue.get().getLastDiagnosticEntry() == entry) ProductionQueue.get().clearLastDiagnosticPlan();
@@ -1770,6 +1843,10 @@ public final class TaskManager {
     }
 
     public void stopAll(boolean notify) {
+        if (notify) {
+            Harness.stopped();
+            com.gtnhrts.ai.StockWatch.clear();
+        }
         GoalRunner.cancel();
         BuildReview.reset();
         fieldCare.cancel(Minecraft.getMinecraft());
@@ -1928,6 +2005,7 @@ public final class TaskManager {
             Tc4InfusionAutoController.get().pause();
         }
         BeeBreedingAutoController.get().stop();
+        Tc4ResearchAutoController.get().cancelPackets();
         if (notify) {
             AiAgentController.get().cancelCurrentRequest();
         }
@@ -1999,6 +2077,8 @@ public final class TaskManager {
                     + " " + FailureLog.describe(step::getStatusText), step.getFailureReason());
         }
         if (result == IExecutionStep.Status.FAILED || result == IExecutionStep.Status.DONE) {
+            if (result == IExecutionStep.Status.DONE) GoalRunner.verified(step);
+            Harness.step(step,result);
             liveAction = null;
             if (result == IExecutionStep.Status.DONE) stoppedReport.clearTemporary();
         }
@@ -2030,6 +2110,7 @@ public final class TaskManager {
             ClickReceipts.live().reset();
             ProductionHotbar.forget();
             if (wasInWorld) {
+                Harness.disconnected();
                 wasInWorld = false;
                 tracedWorld = tracedPlayer = tracedAction = null;
 
@@ -2110,14 +2191,18 @@ public final class TaskManager {
         else if (applied > 0) setNotice(RtsI18n.zhEn("产线更改已生效 × ", "Line changes applied × ") + applied);
     }
 
-    private boolean recoverHeldItem(Minecraft mc, ClickReceipts receipts, String reason) {
-        if (activeJob == null || mc.thePlayer.inventory.getItemStack() == null) return false;
+    boolean recoverHeldItem(Minecraft mc, ClickReceipts receipts, String reason) {
+        if (mc.thePlayer.inventory.getItemStack() == null) return false;
         var open = mc.thePlayer.openContainer;
         if (receipts.owns(mc.thePlayer.inventoryContainer) && (open == null || open.windowId == 0))
             open = mc.thePlayer.inventoryContainer;
         if (!receipts.canReturnCursor(mc.getNetHandler(), open, open == null ? -1 : open.windowId)) return false;
         try {
-            if (!activeJob.recoverCursor(mc)) return false;
+            boolean recovered = activeOperation instanceof com.gtnhrts.production.execution.actions.MoveStackAction move
+                    ? move.reconcileCursor(mc)
+                    : activeOperation instanceof com.gtnhrts.production.execution.actions.TransferAction transfer
+                    ? transfer.reconcileCursor(mc) : activeJob!=null && activeJob.recoverCursor(mc);
+            if (!recovered) return false;
         } catch (RuntimeException | LinkageError changed) {
             FailureLog.record(mc, "无法确认光标来源", receipts.detail(), reason, changed);
             return false;
@@ -2125,7 +2210,7 @@ public final class TaskManager {
         NavigationEngine.get().input().stopAll(mc);
         FailureLog.event("光标归位前保留当前工序 " + receipts.detail() + " " + reason);
         receipts.reset();
-        setNotice(activeJob.getCurrentStepText());
+        setNotice(activeOperation!=null?activeOperation.getStatusText():activeJob.getCurrentStepText());
         return true;
     }
 
@@ -2148,6 +2233,29 @@ public final class TaskManager {
         MuoniumIslandBridge.publishNotice("请核对物品", reason, "warn");
     }
 
+    void tickOperation(Minecraft mc) {
+        if (mc.thePlayer.isDead || operationDimension != mc.thePlayer.dimension && !(activeOperation instanceof SupplyTrip)) {
+            stopAll(false);
+            setNotice(RtsI18n.zhEn("玩家或维度已变化，任务已停止", "Player or dimension changed. Task stopped"));
+            return;
+        }
+        var action = activeOperation;
+        var state = tickAction(mc, action, operationName);
+        if (action != activeOperation) return;
+        setNotice(state == IExecutionStep.Status.FAILED ? action.getFailureReason() : action.getStatusText());
+        if (state != IExecutionStep.Status.RUNNING) {
+            if (action instanceof WarehouseAction || action instanceof SlimeTreeHarvest)
+                AiAgentController.get().appendSystemNotice(getLastNotice());
+            if (state == IExecutionStep.Status.FAILED) {
+                action.cancel(mc);
+                GoalRunner.cancel();
+            } else if (action instanceof SupplyTrip) {
+                GoalRunner.arrived(mc.thePlayer.dimension);
+            }
+            activeOperation = null;
+        }
+    }
+
     private void tickAutomation(Minecraft mc) {
 
         PuzzleController.get().tick(mc);
@@ -2159,11 +2267,11 @@ public final class TaskManager {
         // 0. 干净地关闭停止/取消后刚被拦截的迟到自动化服务端容器窗口
         HeadlessContainerHelper.tickDeferredCleanup(mc);
         HeadlessContainerHelper.tickInventoryRequest(mc);
-        if (!fieldCare.busy() && (AutoEat.get().busy() || mc.thePlayer.getFoodStats().getFoodLevel() <= RtsConfig.eatAt)
-                && (activeOperation instanceof FieldAction || MiningManager.get().getMiner().isActive())
-                && FieldCare.emergency(mc)) {
-            if (AutoEat.get().busy()) AutoEat.get().cancel(mc);
-        } else if (!fieldCare.busy() && AutoEat.get().tick(mc)) return;
+        var miner = MiningManager.get().getMiner();
+        boolean workBreak = activeOperation instanceof FieldAction work
+                ? work.betweenSteps() && operationDimension == mc.thePlayer.dimension
+                : miner.isActive() && !miner.isActivelyBreakingBlock();
+        if (AutoEat.get().tick(mc, workBreak && !fieldCare.busy() && !GoalRunner.tasting())) return;
         observeDeliveries(mc);
         if (activeJob != null) activeJob.observeManualOutput(mc);
         ProductionHotbar.observeInventory(mc, HeadlessContainerHelper.isPersonalInventoryScreen(mc.currentScreen)
@@ -2174,6 +2282,7 @@ public final class TaskManager {
         StationRegistry.get().ensureDiskCacheLoaded(mc);
         StationRegistry.get().flushStorageCacheIfNeeded(false);
         GoalRunner.tick(mc);
+        com.gtnhrts.ai.StockWatch.tick(mc);
         if (RtsConfig.autoSleep && !GoalRunner.active() && !terminalBusy() && pendingResumeSnapshot == null
                 && !MiningManager.get().getMiner().isActive() && !hasWorkspaceOperations()) {
             var sleep = com.gtnhrts.features.survival.AutoSleep.nearby(mc);
@@ -2247,24 +2356,7 @@ public final class TaskManager {
             }
         }
         if (activeOperation != null) {
-            if (mc.thePlayer.isDead || operationDimension != mc.thePlayer.dimension && !(activeOperation instanceof SupplyTrip)) {
-                stopAll(false);
-                setNotice(RtsI18n.zhEn("玩家或维度已变化，任务已停止", "Player or dimension changed. Task stopped"));
-                return;
-            }
-            var action = activeOperation;
-            var state = tickAction(mc, action, operationName);
-            if (action != activeOperation) return;
-            setNotice(state == IExecutionStep.Status.FAILED ? action.getFailureReason() : action.getStatusText());
-            if (state != IExecutionStep.Status.RUNNING) {
-                if (state == IExecutionStep.Status.FAILED) {
-                    action.cancel(mc);
-                    GoalRunner.cancel();
-                } else if (action instanceof SupplyTrip) {
-                    GoalRunner.arrived(mc.thePlayer.dimension);
-                }
-                activeOperation = null;
-            }
+            tickOperation(mc);
             NavigationEngine.get().onClientTick();
             return;
         }
@@ -2293,6 +2385,7 @@ public final class TaskManager {
             activeChestIndex.tick(mc);
             setNotice(activeChestIndex.getStatusText());
             if (activeChestIndex.isDone()) {
+                Harness.indexed(activeChestIndex,activeChestIndex.readCount(),activeChestIndex.skipped(),getLastNotice());
                 activeChestIndex = null;
                 boolean resumeOrder = entryIdAfterStorageIndex != null;
                 int launchIdx = ProductionQueue.get().indexOfEntryId(entryIdAfterStorageIndex);
@@ -2339,6 +2432,8 @@ public final class TaskManager {
                     sendChat(msg);
                 } else if (resumeSnap != null) {
                     finishResumeAfterHarvest(mc, resumeSnap);
+                } else if (cst == IExecutionStep.Status.FAILED) {
+                    setNotice(failure);
                 } else {
                     setNotice(RtsI18n.tr("gtnhrts.cleanup.done", "Container residual cleanup complete"));
                 }
@@ -2483,6 +2578,15 @@ public final class TaskManager {
             if (st == ProductionJob.State.COMPLETED) {
                 FailureLog.event("合成完成 " + activeJob.getCurrentStepText());
                 if (!activeJobIsForProjection) {
+                    var trial = TrialBatch.complete(mc,activeQueueEntryId,activeJob.getPlan());
+                    if (Harness.active()) {
+                        int received = Math.max(activeOrder.confirmedOutput,
+                                JobRecoveryManager.countTargetInInventory(mc,activeOrder.target) - activeOrder.baselineInvCount);
+                        Harness.product(activeOrder.entryId,activeOrder.target,mc.thePlayer.dimension);
+                        boolean delivered=received>=activeOrder.originalCount;
+                        Harness.order(activeOrder.entryId,delivered,received,delivered?activeJob.getCurrentStepText():
+                                "背包增量不足，请核对防烫转存、箱子和机器余料，勿重复生产",trial);
+                    }
                     Map<String, String> route = activeJob.getSuccessfulRoute();
                     if (!route.isEmpty() && activeJob.getPlan().stages.stream()
                             .noneMatch(s -> ToolReplacement.isReplacement(s.recipe.recipeId))) {
@@ -2549,10 +2653,12 @@ public final class TaskManager {
                             || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount));
                 // 长单取料期间库存可能改变。沿用 F6 的剩余量计算，保留已完成的产物和手动钉选。
                 boolean retryInputs = activeJob.shouldReplanInputStall(activeJobAutoReplanCount, reviewedShortfalls);
-                if ((isChancedShortfall && activeJobChancedReplanCount < 10)
+                boolean trial = TrialBatch.active(activeQueueEntryId);
+                if (trial) TrialBatch.failed(activeQueueEntryId,failMsg);
+                if (!trial && ((isChancedShortfall && activeJobChancedReplanCount < 10)
                         || retryGui
                         || retryInputs
-                        || (isToolOrMissShortfall && activeJobAutoReplanCount < StopAndRecoveryPolicy.MAX_MATERIAL_REPLANS)) {
+                        || (isToolOrMissShortfall && activeJobAutoReplanCount < StopAndRecoveryPolicy.MAX_MATERIAL_REPLANS))) {
                     if (isChancedShortfall) activeJobChancedReplanCount++;
                     else if (retryGui) activeJobGuiClosedReplanCount++;
                     else activeJobAutoReplanCount++;
@@ -2578,7 +2684,9 @@ public final class TaskManager {
                 } else {
                     // 已投料的订单可能仍有产物在机器里。终止外层计划，避免按背包差额重复投料。
                     GoalRunner.cancel();
-                    rememberOrder(mc, checkpointJob());
+                    var snapshot = checkpointJob();
+                    Harness.order(snapshot.entryId,false,snapshot.confirmedOutput,failMsg,null);
+                    rememberOrder(mc, snapshot);
                     ProductionQueue queue = ProductionQueue.get();
                     int failedIndex = queue.indexOfEntryId(activeQueueEntryId);
                     if (failedIndex >= 0) queue.setSelectedIndex(failedIndex);
@@ -3392,6 +3500,14 @@ public final class TaskManager {
     }
 
     private StockCheck checkStorage(boolean forceRefreshWireless, boolean nearby) {
+        return checkStorage(forceRefreshWireless,nearby,null);
+    }
+
+    public StockCheck inspectBoxes(java.util.Set<BlockPos3> positions) {
+        return checkStorage(false,false,positions);
+    }
+
+    private StockCheck checkStorage(boolean forceRefreshWireless, boolean nearby, java.util.Set<BlockPos3> positions) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return StockCheck.UNAVAILABLE;
         if (terminalBusy()) {
@@ -3402,6 +3518,7 @@ public final class TaskManager {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         var inspection = StationRegistry.get().planStorageInspection(mc.theWorld, feet);
         List<WorldStation> targets = inspection.targets();
+        if (positions != null) targets.removeIf(s -> !positions.contains(s.pos));
         if (nearby) targets.removeIf(s -> !WorldStation.isZeroWalkVirtualStorage(s.pos) && feet.distSq(s.pos) > 64 * 64);
         if (forceRefreshWireless && StorageAccessConfig.get().isStorageReadable(StationRegistry.AE2_WIRELESS_POS, feet)
                 && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)
@@ -3507,8 +3624,8 @@ public final class TaskManager {
             } else {
                 lastLookedStoragePos = null;
             }
-        } else if (activeJob == null && activeChestIndex == null
-                && activeProjectionStep == null && activeDemolitionStep == null
+        } else if (activeJob == null && activeOperation == null && activeChestIndex == null
+                && activeCleanupOrRecovery == null && activeProjectionStep == null && activeDemolitionStep == null
                 && activeDirectFetch == null && activeDirectDeposit == null && activeDirectPut == null
                 && mc.thePlayer.openContainer.windowId != 0) {
             net.minecraft.inventory.Container open = mc.thePlayer.openContainer;

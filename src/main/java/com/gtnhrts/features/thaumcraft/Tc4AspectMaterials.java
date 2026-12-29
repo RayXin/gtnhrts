@@ -92,7 +92,7 @@ public final class Tc4AspectMaterials {
         }
     }
 
-    /** 仅在材料界面打开时调用。TC4 与物品注册表查询必须在游戏线程执行。 */
+    /** 材料界面和按需查询共享增量快照。TC4 与物品注册表查询必须在游戏线程执行。 */
     public Snapshot snapshot(Minecraft mc) {
         if (!bind(mc)) return EMPTY;
         String lang = mc.gameSettings == null ? "" : mc.gameSettings.language;

@@ -36,7 +36,28 @@ final class ChestSortAction implements IExecutionStep {
     private ItemStack afterFrom, afterTo;
     final Map<ItemKey, ItemStack> samples = new LinkedHashMap<>();
     final Map<ItemKey, Integer> stock = new LinkedHashMap<>();
-    int empty;
+    private final Map<String, String> orderKeys = new LinkedHashMap<>();
+    int empty, localOnly;
+
+    WarehouseLayout.Box box() {
+        var used = new java.util.EnumMap<WarehouseLayout.Group, Integer>(WarehouseLayout.Group.class);
+        stock.forEach((key, count) -> {
+            if (count > 0) {
+                int limit = samples.get(key).getMaxStackSize();
+                used.merge(WarehouseLayout.group(key), (count - 1) / limit + 1, Integer::sum);
+            }
+        });
+        return new WarehouseLayout.Box(pos, empty + used.values().stream().mapToInt(Integer::intValue).sum(), used);
+    }
+
+    private String orderKey(ItemStack stack) {
+        String id = ItemKeyAdapter.getCachedRegistryId(stack.getItem()) + "#" + stack.getItemDamage() + "#" + stack.getTagCompound();
+        return orderKeys.computeIfAbsent(id, k -> {
+            var key = ItemKeyAdapter.fromStack(stack);
+            var group = key == null ? WarehouseLayout.Group.OTHER : WarehouseLayout.group(key);
+            return group.name() + "#" + k;
+        });
+    }
 
     ChestSortAction(BlockPos3 pos, TileEntity tile, boolean sort) {
         this.pos = pos;
@@ -76,8 +97,7 @@ final class ChestSortAction implements IExecutionStep {
             if (s != null && (s.stackSize <= 0 || s.stackSize > s.getMaxStackSize()
                     || s.stackSize > slot.getSlotStackLimit() || !slot.isItemValid(s))) continue;
             slots.add(slot);
-            if (sort) contents.add(s == null ? null : new ChestOrder.Stack(ItemKeyAdapter.getCachedRegistryId(s.getItem())
-                    + "#" + s.getItemDamage() + "#" + s.getTagCompound(), s.stackSize,
+            if (sort) contents.add(s == null ? null : new ChestOrder.Stack(orderKey(s), s.stackSize,
                     Math.min(s.getMaxStackSize(), slot.getSlotStackLimit())));
         }
         if (slots.isEmpty()) return fail(mc, zhEn("未发现可整理的格子", "No usable slots"));
@@ -88,13 +108,15 @@ final class ChestSortAction implements IExecutionStep {
             for (Slot slot : slots) {
                 var stack = slot.getStack();
                 if (stack == null) { empty++; continue; }
-                if (stack.hasTagCompound() || stack.getMaxStackSize() <= 1) continue;
+                if (stack.hasTagCompound() || stack.getMaxStackSize() <= 1
+                        || stack.getMaxStackSize() > slot.getSlotStackLimit()) { localOnly++; continue; }
                 var key = ItemKeyAdapter.fromStack(stack);
                 if (key != null && !key.isFluid()) {
                     stock.merge(key, stack.stackSize, Integer::sum);
                     samples.putIfAbsent(key, stack.copy());
-                }
+                } else localOnly++;
             }
+            orderKeys.clear();
             HeadlessContainerHelper.closeServerContainerSafely(mc);
             return Status.DONE;
         }

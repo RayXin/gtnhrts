@@ -2341,7 +2341,7 @@ public final class StorageFetchAction implements IExecutionStep {
         return frontStandPos;
     }
 
-    static int countInPlayerMainInv(Minecraft mc, ItemKey key) {
+    public static int countInPlayerMainInv(Minecraft mc, ItemKey key) {
         if (mc == null || mc.thePlayer == null || key == null) return 0;
         int total = 0;
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {

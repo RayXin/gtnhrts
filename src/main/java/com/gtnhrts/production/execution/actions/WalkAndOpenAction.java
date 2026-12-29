@@ -144,6 +144,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
     private boolean matchesStorage(net.minecraft.inventory.Container window) {
         if (requestedStorage == null || requestedStorage.isInvalid()) return false;
+        if (com.gtnhrts.compat.Kitchen.storage(com.gtnhrts.compat.Kitchen.kind(requestedStorage.getClass().getName())))
+            return com.gtnhrts.compat.Kitchen.matches(requestedStorage,window);
         if (window instanceof com.cleanroommc.modularui.screen.ModularContainer modular
                 && modular.getGuiData() instanceof com.cleanroommc.modularui.factory.PosGuiData data) {
             return data.getTileEntity() == requestedStorage;
@@ -584,12 +586,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
      * （否则可能误旋转机器朝向、切换设置、灌入流体或在机器表面放上方块，而不是打开 GUI）。
      * 点击前通过 {@code updateController()}（C09PacketHeldItemChange）同步快捷栏选中槽位。
      */
-    private boolean selectSafeInteractionHotbarSlot(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+    public static int safeHotbarSlot(Minecraft mc) {
         int cur = mc.thePlayer.inventory.currentItem;
         ItemStack held = (cur >= 0 && cur < 9) ? mc.thePlayer.inventory.mainInventory[cur] : null;
         if (!isRiskyRightClickItem(held)) {
-            return true;
+            return cur;
         }
         int bestSlot = -1;
         for (int i = 0; i < 9; i++) {
@@ -602,7 +603,14 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 bestSlot = i;
             }
         }
-        if (bestSlot >= 0 && bestSlot != cur) {
+        return bestSlot;
+    }
+
+    private boolean selectSafeInteractionHotbarSlot(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        int bestSlot=safeHotbarSlot(mc);
+        if (bestSlot==mc.thePlayer.inventory.currentItem) return true;
+        if (bestSlot>=0) {
             mc.thePlayer.inventory.currentItem = bestSlot;
             if (mc.playerController != null) {
                 mc.playerController.updateController();

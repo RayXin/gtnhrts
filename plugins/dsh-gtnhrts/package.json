@@ -1,0 +1,17 @@
+{
+  "name": "dsh-gtnhrts",
+  "version": "0.1.0",
+  "description": "在 DeepSeek Harness 中查看 GTNH 世界、安排作业并核对结果",
+  "private": true,
+  "type": "module",
+  "bin": { "gtnh": "./cli.js" },
+  "main": "index.js",
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

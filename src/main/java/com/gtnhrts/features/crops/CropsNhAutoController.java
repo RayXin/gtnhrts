@@ -164,7 +164,7 @@ public final class CropsNhAutoController {
     }
 
     private boolean attach(CropRotation next, boolean started) {
-        if (started) rotation = next;
+        if (started) { rotation = next; completed = false; }
         else {
             next.cancel();
             statusText = next.error;
@@ -172,6 +172,7 @@ public final class CropsNhAutoController {
         return started;
     }
 
+    public boolean completed() { return completed; }
     public boolean hasCheckpoint() { return CropRotation.hasSave(); }
     public boolean resumeBreeding() {
         if (isActive()) return false;
@@ -499,6 +500,7 @@ public final class CropsNhAutoController {
         if (rotation != null) {
             if (mc == null || mc.thePlayer == null || mc.theWorld == null) { pauseBreeding(); return; }
             if (!rotation.tick(mc)) {
+                completed = rotation.completed;
                 statusText = rotation.error;
                 rotation.cancel();
                 rotation = null;

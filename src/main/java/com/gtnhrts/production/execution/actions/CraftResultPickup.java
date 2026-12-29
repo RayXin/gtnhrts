@@ -3,6 +3,7 @@ package com.gtnhrts.production.execution.actions;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
@@ -17,6 +18,7 @@ final class CraftResultPickup {
     private final boolean[] blocked;
     private final List<Slot> grid;
     private final ItemStack[] inputs;
+    private Slot reclaimSource;
     private final List<ToolReturn> tools = new ArrayList<>();
     private record ToolReturn(ItemStack tool, int count) {}
     private final List<ContainerReturn> containers = new ArrayList<>();
@@ -82,8 +84,46 @@ final class CraftResultPickup {
     }
 
     /** Reclaim grid contents directly instead of letting Shift route tools into adjacent storage. */
-    static CraftResultPickup reclaim(List<Slot> players, Slot source) {
-        return new CraftResultPickup(players, source.getStack(), List.of(source), null, 1, true, false);
+    static CraftResultPickup reclaim(ContainerSlotAdapter slots, Slot source) {
+        var pickup = new CraftResultPickup(slots.playerSlots, source.getStack(), slots.craftGridSlots, null, 1, true, false);
+        pickup.reclaimSource = source;
+        // 匠魂的两个窗口共用方块库存，重开后旧 Slot 也会变。先保存回收后应剩下的材料。
+        for (int i = 0; i < pickup.grid.size(); i++) {
+            Slot slot = pickup.grid.get(i);
+            if (slot != source) pickup.inputs[i] = ItemStack.copyItemStack(slot.getStack());
+        }
+        return pickup;
+    }
+
+    /** 服务端已把整叠送回背包，且尚未发过任何落位点击。 */
+    boolean returnedDirectly(ItemStack cursor) {
+        if (reclaimSource==null || cursor!=null || reclaimSource.getHasStack() || outstanding!=output.stackSize) return false;
+        int delta=0;
+        for (int i=0;i<players.size();i++) {
+            int gain=count(players.get(i))-before[i];
+            if (gain<0 || gain>0 && blocked[i]) return false;
+            delta+=gain;
+        }
+        if (delta!=outstanding) return false;
+        for (int i=0;i<grid.size();i++) if (!ClickPrediction.same(grid.get(i).getStack(),inputs[i])) return false;
+        returnedResult(outstanding);
+        return true;
+    }
+
+    boolean staleReclaim(ItemStack cursor) {
+        return reclaimSource != null && ClickPrediction.same(reclaimSource.getStack(), output)
+                && depositedBatches(cursor, players) == 1;
+    }
+
+    boolean matchesReadback(ContainerSlotAdapter fresh, ItemStack cursor) {
+        if (reclaimSource == null || fresh.craftResultSlot == null || grid.size() != 9
+                || fresh.craftGridSlots.size() != grid.size() || depositedBatches(cursor, fresh.playerSlots) != 1)
+            return false;
+        for (int i = 0; i < grid.size(); i++) {
+            Slot slot = fresh.craftGridSlots.get(i);
+            if (slot.slotNumber != grid.get(i).slotNumber || !ClickPrediction.same(slot.getStack(), inputs[i])) return false;
+        }
+        return true;
     }
 
     private int toolCount(ItemStack tool) {
@@ -94,15 +134,37 @@ final class CraftResultPickup {
         int total = 0;
         for (Slot slot : slots) {
             ItemStack current = slot.getStack();
-            if (current == null || current.getItem() != tool.getItem()) continue;
-            // Durability, charge and display NBT can change during crafting.
-            if (tool.getHasSubtypes() && current.getItemDamage() != tool.getItemDamage()
-                    && !(tool.hasTagCompound() && tool.getTagCompound().hasKey("GT.ToolStats")
-                        && tool.getItemDamage() >= 100 && current.getItemDamage() / 2 == tool.getItemDamage() / 2))
-                continue;
+            if (!sameReturningTool(tool,current)) continue;
             total += current.stackSize;
         }
         return total;
+    }
+
+    // 合成会扣除耐久或电量，材料、改造、名称和附魔仍须逐项相同。单纯搬运始终严格比较。
+    static boolean sameReturningTool(ItemStack tool, ItemStack current) {
+        if (current == null || current.getItem()!=tool.getItem()) return false;
+        if (same(tool,current)) return true;
+        var tag=tool.getTagCompound();
+        boolean gt=tag!=null && tag.hasKey("GT.ToolStats");
+        if (tool.getItemDamage()!=current.getItemDamage() && (tool.getHasSubtypes() || !tool.isItemStackDamageable())
+                && !(gt && tool.getItemDamage()>=100 && current.getItemDamage()/2==tool.getItemDamage()/2)) return false;
+        if (tag==null || !current.hasTagCompound()) return tag==current.getTagCompound();
+        var a=(net.minecraft.nbt.NBTTagCompound)tag.copy();
+        var b=(net.minecraft.nbt.NBTTagCompound)current.getTagCompound().copy();
+        for (var name:List.of("GT.ToolStats","InfiTool")) {
+            if (!a.hasKey(name,10) || !b.hasKey(name,10)) continue;
+            var old=a.getCompoundTag(name);
+            var now=b.getCompoundTag(name);
+            if (now.getLong("Damage") < old.getLong("Damage")) return false;
+            old.removeTag("Damage");
+            now.removeTag("Damage");
+        }
+        if (gt && a.getCompoundTag("GT.ToolStats").getBoolean("Electric")) {
+            if (a.getLong("GT.ItemCharge") < b.getLong("GT.ItemCharge")) return false;
+            a.removeTag("GT.ItemCharge");
+            b.removeTag("GT.ItemCharge");
+        }
+        return a.equals(b);
     }
 
     private int count(Slot slot) {
@@ -135,14 +197,18 @@ final class CraftResultPickup {
         recordShift();
         long total = 0;
         for (int value : credited) total += value;
-        if (total != expected || !accountedFor()) throw new ClickReceipts.Hold("归位后成品数量变化，请核对背包和合成格");
+        if (total != expected || !accountedFor(players)) throw new ClickReceipts.Hold("归位后成品数量变化，请核对背包和合成格");
         outstanding = 0;
     }
 
-    private boolean accountedFor() {
+    private boolean accountedFor(List<Slot> current) {
+        if (current.size() != before.length) return false;
         for (int i = 0; i < before.length; i++) {
+            Slot slot = current.get(i);
+            Slot previous = players.get(i);
+            if (slot.inventory != previous.inventory || slot.getSlotIndex() != previous.getSlotIndex()) return false;
             if (credited[i] < 0 || (blocked[i] && credited[i] > 0)
-                    || count(players.get(i)) - before[i] != credited[i]) return false;
+                    || count(slot) - before[i] != credited[i]) return false;
         }
         return true;
     }
@@ -154,7 +220,7 @@ final class CraftResultPickup {
             throw new ClickReceipts.Hold("合成取物后光标物品或数量变化，请核对持物");
         List<Slot> targets = destinations(players, cursor);
         if (targets.isEmpty()) throw new ClickReceipts.Hold("合成取物后背包空间变化，请核对持物");
-        if (!accountedFor()) return null;
+        if (!accountedFor(players)) return null;
         Slot slot = targets.get(0);
         int moved = Math.min(outstanding, space(slot, slot.getStack(), cursor));
         credited[players.indexOf(slot)] += moved;
@@ -162,15 +228,19 @@ final class CraftResultPickup {
         return slot;
     }
 
-    /** Called only after the transaction barrier. Zero always means wait, never replay. */
-    int received(ItemStack cursor, boolean reclaim) {
-        if (cursor != null || outstanding != 0 || (!direct && !shiftRecorded) || !accountedFor()) return 0;
+    private int depositedBatches(ItemStack cursor, List<Slot> current) {
+        if (cursor != null || outstanding != 0 || (!direct && !shiftRecorded) || !accountedFor(current)) return 0;
         long gained = 0;
         for (int value : credited) gained += value;
         if (gained > Integer.MAX_VALUE || gained > (long) limit * output.stackSize) return 0;
-        int batches = CraftStationAction.BatchSafetyPolicy.resolveCompletedBatches((int) gained, output.stackSize, false);
+        return CraftStationAction.BatchSafetyPolicy.resolveCompletedBatches((int) gained, output.stackSize, false);
+    }
+
+    /** Called only after the transaction barrier. Zero always means wait, never replay. */
+    int received(ItemStack cursor, boolean reclaim) {
+        int batches = depositedBatches(cursor, players);
         if (batches <= 0) return 0;
-        if (reclaim) return !grid.get(0).getHasStack() ? 1 : 0;
+        if (reclaim) return reclaimSource != null && !reclaimSource.getHasStack() ? 1 : 0;
         for (ToolReturn saved : tools) if (toolCount(saved.tool) < saved.count) return 0;
         // A terminal can replenish the exact same inputs. Its one server cursor result is required above.
         if (ae) return direct && batches == 1 ? 1 : 0;

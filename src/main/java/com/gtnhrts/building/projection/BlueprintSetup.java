@@ -39,6 +39,16 @@ public final class BlueprintSetup {
         this.covers = Collections.unmodifiableList(new ArrayList<>(covers));
     }
 
+    public static BlueprintSetup controls(net.minecraft.nbt.NBTTagCompound tag, ForgeDirection output, List<BlueprintCover> covers) {
+        int circuit = tag.getInteger("rtsCircuit");
+        boolean bus = tag.getBoolean("rtsCircuitOnly");
+        return new BlueprintSetup(circuit == 0 ? -1 : circuit,
+                !bus && tag.getBoolean("mFluidTransfer"), !bus && tag.getBoolean("mItemTransfer"),
+                !bus && tag.hasKey("rtsWorking", 99) ? tag.getBoolean("rtsWorking") : null,
+                !bus && tag.hasKey("rtsMuffled", 99) ? tag.getBoolean("rtsMuffled") : null,
+                output, Collections.emptyList(), covers);
+    }
+
     // 同一坐标的重复投影只能复用相同的施工单，不能静默丢掉新过滤规则。
     public static boolean sameSettings(BlueprintSetup a, BlueprintSetup b) {
         if (a == b) return true;

@@ -71,6 +71,7 @@ public enum SettingsId {
     CONTROLS_LINK(SettingsSectionId.KEYS, SettingsRowKind.ACTION),
     AI_ENABLED(SettingsSectionId.AI, SettingsRowKind.SIMPLE_TOGGLE),
     FULL_ACCESS(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
+    AUTO_CLAIM_BEST_REWARDS(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
     AUTO_SLEEP(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
     AUTO_EAT(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
     AI_PRESET(SettingsSectionId.AI, SettingsRowKind.ACTION, true),

@@ -1,6 +1,7 @@
 package com.gtnhrts.features.survival;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
@@ -19,8 +20,24 @@ public final class AutoEat {
     private static final AutoEat INSTANCE = new AutoEat();
     private final Deque<String> recent = new ArrayDeque<>();
     private int original = -1, slot, started, wait, retry;
-    private ItemStack serving;
-    private boolean using, holdingAxe;
+    private int sourceSlot = -1;
+    private ItemStack serving, displaced;
+    private boolean using, holdingAxe, single;
+
+    public boolean serve(Minecraft mc, ItemStack sample) {
+        if (busy() || !edible(sample) || !mc.thePlayer.canEat(false) || manualInput(mc)
+                || mc.thePlayer.isUsingItem() || mc.thePlayer.capabilities.isCreativeMode || !mc.thePlayer.onGround
+                || mc.thePlayer.isInWater() || mc.thePlayer.isBurning() || FieldCare.emergency(mc)
+                || !HeadlessContainerHelper.canUsePlayerInventory(mc)) return false;
+        var inv=mc.thePlayer.inventory;
+        for (int i=0;i<36;i++) {
+            if (!sameFood(sample,inv.mainInventory[i]) || TaskManager.isReservedProductionHotbarSlot(i)) continue;
+            retry=0;
+            single=true;
+            return equip(mc,i,mc.thePlayer.getFoodStats().getFoodLevel());
+        }
+        return false;
+    }
 
     private AutoEat() {}
     public static AutoEat get() { return INSTANCE; }
@@ -79,32 +96,43 @@ public final class AutoEat {
         return best < 0 ? axe : best;
     }
 
-    public boolean tick(Minecraft mc) {
+    public static boolean manualInput(Minecraft mc) {
+        var keys = mc.gameSettings;
+        if (mc.currentScreen != null || keys == null) return true;
+        if (AutoInputGuard.movementKeysDown(mc) || AutoInputGuard.physicalBindingDown(keys.keyBindAttack)
+                || AutoInputGuard.physicalBindingDown(keys.keyBindUseItem)
+                || AutoInputGuard.physicalBindingDown(keys.keyBindPickBlock)
+                || AutoInputGuard.physicalBindingDown(keys.keyBindDrop)) return true;
+        for (var key : keys.keyBindsHotbar) if (AutoInputGuard.physicalBindingDown(key)) return true;
+        return false;
+    }
+
+    public boolean tick(Minecraft mc, boolean workBreak) {
+        if (retry > 0) retry--;
+        if (!single && (!workBreak || !RtsConfig.autoEat)) {
+            if (busy()) cancel(mc);
+            return false;
+        }
         var player = mc.thePlayer;
         var inventory = player.inventory;
-        if (retry > 0) { retry--; return false; }
         int hunger = player.getFoodStats().getFoodLevel();
+        if (!busy() && hunger > RtsConfig.eatAt) return false;
+        if (manualInput(mc) || busy() && inventory.currentItem != slot) {
+            if (busy()) cancel(mc);
+            retry = 20;
+            return false;
+        }
+        if (retry > 0) return false;
+        if (player.capabilities.isCreativeMode || player.isDead || !player.onGround || player.isInWater()
+                || player.isBurning() || !HeadlessContainerHelper.canUsePlayerInventory(mc) || FieldCare.emergency(mc)) {
+            if (busy()) cancel(mc);
+            return false;
+        }
         if (!busy()) {
-            if (!RtsConfig.autoEat || hunger > RtsConfig.eatAt || player.capabilities.isCreativeMode
-                    || player.isDead || !player.onGround || player.isInWater() || player.isBurning()
-                    || player.isUsingItem() || !HeadlessContainerHelper.canUsePlayerInventory(mc)) return false;
+            if (player.isUsingItem()) return false;
             int source = choose(inventory.mainInventory, 20 - hunger, player.canEat(false));
             if (source < 0) { retry = 40; return false; }
-            original = inventory.currentItem;
-            serving = inventory.mainInventory[source].copy();
-            holdingAxe = healingAxe(serving);
-            started = hunger;
-            wait = 0;
-            NavigationEngine.get().input().stopAll(mc);
-            if (source >= 9 && !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, source, original == 8 ? 7 : 8)) {
-                cancel(mc);
-                retry = 40;
-                return false;
-            }
-            slot = source < 9 ? source : inventory.currentItem;
-            inventory.currentItem = slot;
-            mc.playerController.updateController();
-            return true;
+            return equip(mc,source,hunger);
         }
         ItemStack held = inventory.getCurrentItem();
         if (holdingAxe && hunger != started) {
@@ -122,9 +150,7 @@ public final class AutoEat {
             retry = 10;
             return true;
         }
-        if (!RtsConfig.autoEat || player.isDead || inventory.currentItem != slot
-                || !sameFood(serving, held) || !HeadlessContainerHelper.canUsePlayerInventory(mc)
-                || ++wait > Math.max(100, serving.getMaxItemUseDuration() + 60)) {
+        if (!sameFood(serving, held) || ++wait > Math.max(100, serving.getMaxItemUseDuration() + 60)) {
             if (!holdingAxe) remember();
             cancel(mc);
             retry = 60;
@@ -133,9 +159,44 @@ public final class AutoEat {
         // 治愈之斧只需要手持。发送右键会与准星下的方块交互。
         if (holdingAxe) return true;
         if (!using) {
+            if (single) {
+                try {
+                    if (!player.canEat(false) || !new com.gtnhrts.compat.SpiceHistory(player).eligible(held)) {
+                        cancel(mc);
+                        return true;
+                    }
+                } catch (IllegalArgumentException unavailable) {
+                    cancel(mc);
+                    TaskManager.get().setNotice(unavailable.getMessage());
+                    return true;
+                }
+            }
             mc.playerController.sendUseItem(player, mc.theWorld, held);
             using = true;
         }
+        return true;
+    }
+
+    private boolean equip(Minecraft mc,int source,int hunger) {
+        var inventory=mc.thePlayer.inventory;
+        original = inventory.currentItem;
+        serving = inventory.mainInventory[source].copy();
+        holdingAxe = healingAxe(serving);
+        started = hunger;
+        wait = 0;
+        NavigationEngine.get().input().stopAll(mc);
+        if (source >= 9 && !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, source, original == 8 ? 7 : 8)) {
+            cancel(mc);
+            retry = 40;
+            return false;
+        }
+        slot = source < 9 ? source : inventory.currentItem;
+        if (source >= 9) {
+            sourceSlot = source;
+            displaced = ItemStack.copyItemStack(inventory.mainInventory[source]);
+        }
+        inventory.currentItem = slot;
+        mc.playerController.updateController();
         return true;
     }
 
@@ -145,15 +206,28 @@ public final class AutoEat {
     }
 
     public void cancel(Minecraft mc) {
-        if (busy() && mc != null && mc.thePlayer != null && mc.playerController != null
-                && mc.thePlayer.inventory.currentItem == slot) {
+        if (busy() && mc != null && mc.thePlayer != null && mc.playerController != null) {
             if (using && mc.thePlayer.isUsingItem() && sameFood(mc.thePlayer.getItemInUse(), serving))
                 mc.playerController.onStoppedUsingItem(mc.thePlayer);
-            mc.thePlayer.inventory.currentItem = original;
-            mc.playerController.updateController();
+            var inv = mc.thePlayer.inventory;
+            if (inv.currentItem == slot) {
+                inv.currentItem = original;
+                mc.playerController.updateController();
+            }
+            // 只有借用的两格仍是本次换出的物品和剩余食物时，才按原位置换回。
+            if (sourceSlot >= 9 && !mc.thePlayer.isDead && HeadlessContainerHelper.canUsePlayerInventory(mc)
+                    && ItemStack.areItemStacksEqual(displaced, inv.mainInventory[sourceSlot])
+                    && (inv.mainInventory[slot] == null || sameFood(serving, inv.mainInventory[slot]))) {
+                int source = HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, sourceSlot);
+                if (source >= 0) HeadlessContainerHelper.playerInventoryWindowClick(mc, source, slot, 2);
+            }
         }
+        sourceSlot = -1;
+        retry = 0;
+        displaced = null;
         original = -1;
         using = false;
+        single = false;
         holdingAxe = false;
         serving = null;
     }

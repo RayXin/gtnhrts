@@ -266,7 +266,11 @@ public final class RtsDevE2EHarness {
                 byte[] bytes = java.nio.file.Files.readAllBytes(trigger.toPath());
                 String content = new String(bytes, java.nio.charset.StandardCharsets.UTF_8)
                         .replace("\uFEFF", "").trim();
-                if (content.startsWith("resume:")) {
+                if (content.startsWith("loopback:")) {
+                    trigger.delete();
+                    LocalServerSession.start(content.substring("loopback:".length()));
+                    return;
+                } else if (content.startsWith("resume:")) {
                     resume = content.substring("resume:".length()).trim();
                 } else if ("rts_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;

@@ -32,15 +32,26 @@ public final class FailureLog {
         sink = box;
     }
 
-    public static void event(String message) {
+    public record Action(long time, String message) {}
+    private static final ArrayDeque<Action> recent = new ArrayDeque<>();
+
+    public static synchronized java.util.List<Action> recent(int limit) {
+        return recent.stream().skip(Math.max(0, recent.size()-limit)).toList();
+    }
+
+    public static synchronized void event(String message) {
+        if (recent.size()==256) recent.removeFirst();
+        recent.addLast(new Action(System.currentTimeMillis(), message));
         if (sink != null) sink.event(message);
     }
 
-    public static void resetSession() {
+    public static synchronized void resetSession() {
+        recent.clear();
         if (sink != null) sink.endWorld();
     }
 
-    public static void startSession(int dimension) {
+    public static synchronized void startSession(int dimension) {
+        recent.clear();
         if (sink != null) sink.startWorld(dimension);
     }
 

@@ -475,6 +475,7 @@ public final class ClientWarmupManager {
             public void run() {
                 try {
                     InGameRecipeSource.get().warmIndexAndSearchSync();
+                    com.gtnhrts.production.recipe.BrowserRecipes.get();
                 } catch (Throwable t) {
                     GtnhRtsMod.LOG.debug("[GTNH-RTS][Perf] warmup recipes skipped: {}", t.toString());
                 }

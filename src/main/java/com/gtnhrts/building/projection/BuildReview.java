@@ -22,14 +22,28 @@ public final class BuildReview {
         private Result(boolean ok, boolean pending, String message) { this(ok, pending, message, 0); }
     }
     private record Layout(World world, List<GhostProjection> blocks, String label, boolean shared, int roofSize,
-                          PolyethyleneStart trial) {
+                          PolyethyleneStart trial, BaseLayout base) {
         List<GhostProjection> firstBatch() { return roofSize == 0 ? blocks : blocks.subList(0, roofSize); }
         List<GhostProjection> machines() { return blocks.subList(roofSize, blocks.size()); }
         List<GhostProjection> pending() {
             return blocks.stream().filter(g -> g.getStatus() != GhostProjection.Status.DONE).toList();
         }
     }
-    private record Preview(Layout layout, List<GhostProjection> ghosts) {}
+    private record Preview(Layout layout, List<GhostProjection> ghosts, boolean confirm) {}
+    public record Marker(BlockPos3 pos,String label,boolean blocked) {}
+    private static World markerWorld;
+    private static List<Marker> markers = List.of();
+
+    public static void mark(World world,List<Marker> points) {
+        markerWorld = points.isEmpty()?null:world;
+        markers = List.copyOf(points);
+    }
+
+    static List<Marker> markers(World world) { return world==markerWorld?markers:List.of(); }
+
+    public static Result previewLayout(Minecraft mc, String label, List<GhostProjection> blocks, boolean shared) {
+        return propose(mc,label,blocks,shared,0,null,true);
+    }
     private static Preview preview;
     private static Layout building;
 
@@ -41,6 +55,9 @@ public final class BuildReview {
 
     public static boolean waiting() { return preview != null; }
     public static boolean building() { return building != null; }
+    static BaseLayout base(World world) {
+        return waiting() && preview.layout.world == world ? preview.layout.base : null;
+    }
 
     public static String prompt() {
         return zhEn("预览布局，输入 /rts confirm 建造，/rts cancel 取消",
@@ -48,9 +65,21 @@ public final class BuildReview {
     }
 
     public static Result propose(Minecraft mc, String label, List<GhostProjection> blocks, boolean shared, int batches) {
+        return propose(mc, label, blocks, shared, batches, null, false);
+    }
+
+    public static Result planBase(Minecraft mc) {
+        if (waiting()) return new Result(false, true, prompt());
+        var base = BaseLayout.find(mc);
+        if (base == null) return new Result(false, false, zhEn("附近没有合适的 7×9 空地，请换到平地，留出两格净空。",
+                "No clear 7×9 site nearby. Face level ground with two blocks of headroom."));
+        return propose(mc, base.label(), base.ghosts(mc.thePlayer.dimension), true, 0, base, true);
+    }
+
+    private static Result propose(Minecraft mc, String label, List<GhostProjection> blocks, boolean shared, int batches, BaseLayout base, boolean confirm) {
         if (waiting()) return new Result(false, true, prompt());
         var trial = batches == 0 ? null : new PolyethyleneStart(blocks, batches);
-        var plan = new Layout(mc.theWorld, List.copyOf(blocks), label, shared, 0, trial);
+        var plan = new Layout(mc.theWorld, List.copyOf(blocks), label, shared, 0, trial, base);
         String problem = check(mc, plan, true);
         if (problem != null) return new Result(false, false, problem);
         int missing = plan.pending().size();
@@ -64,7 +93,7 @@ public final class BuildReview {
             if (!shelter.isEmpty()) {
                 var all = new java.util.ArrayList<>(shelter);
                 all.addAll(blocks);
-                plan = new Layout(mc.theWorld, List.copyOf(all), label + zhEn("（含雨棚）", " with shelter"), shared, shelter.size(), trial);
+                plan = new Layout(mc.theWorld, List.copyOf(all), label + zhEn("（含雨棚）", " with shelter"), shared, shelter.size(), trial, base);
                 missing += shelter.size();
                 problem = check(mc, plan, false);
                 if (problem != null) return new Result(false, false, problem);
@@ -72,9 +101,12 @@ public final class BuildReview {
         } catch (IllegalArgumentException e) {
             return new Result(false, false, e.getMessage());
         }
-        preview = new Preview(plan, plan.pending());
-        if (RtsConfig.fullAccess) return approve(mc);
-        String message = plan.label + " × " + missing + "  " + prompt();
+        mark(null,List.of());
+        preview = new Preview(plan, plan.pending(), confirm);
+        if (RtsConfig.fullAccess && !confirm) return approve(mc);
+        String message = plan.label + (base == null ? " × " + missing + "  " + prompt()
+                : zhEn("。关闭面板看投影，输入 /rts confirm 建造或 /rts cancel 取消。",
+                        ". Close the panel to view. Use /rts confirm to build or /rts cancel to discard."));
         TaskManager.get().setNotice(message);
         mc.thePlayer.addChatMessage(new net.minecraft.util.ChatComponentText(message));
         return new Result(true, true, message, missing);
@@ -96,7 +128,7 @@ public final class BuildReview {
         if (GoalRunner.prepareBuild(mc, pending, supplies, () -> {
             // 跨维度采矿后客户端会重建 WorldClient。只在同一连接上重新核对原维度和全部点位。
             var current = connection != null && connection == mc.getNetHandler() && mc.theWorld != plan.world
-                    ? new Layout(mc.theWorld, plan.blocks, plan.label, plan.shared, plan.roofSize, plan.trial) : plan;
+                    ? new Layout(mc.theWorld, plan.blocks, plan.label, plan.shared, plan.roofSize, plan.trial, plan.base) : plan;
             var submitted = submit(mc, current);
             if (!submitted.ok()) GoalRunner.cancel();
             TaskManager.get().setNotice(submitted.message());
@@ -137,6 +169,8 @@ public final class BuildReview {
             return zhEn("请在原来的世界清空光标后重试", "Return to the original world and clear your cursor");
         if (building != null || TaskManager.get().terminalBusy() || !ProjectionManager.get().isEmpty())
             return zhEn("请先完成已有任务和建造队列", "Finish the current tasks and build queue first");
+        if (plan.base != null && !plan.base.clear(plan.world))
+            return zhEn("基地地形或通道已变化，请重新规划", "The site or walkway changed. Plan the base again");
         if (plan.blocks.isEmpty() || plan.blocks.size() > 4096)
             return zhEn("布局需要 1 至 4096 个方块", "Layout must contain 1 to 4096 blocks");
         var access = StorageAccessConfig.get();
@@ -167,14 +201,17 @@ public final class BuildReview {
     }
 
     private static boolean isMachine(GhostProjection g) {
-        return "gregtech:gt.blockmachines".equals(g.itemKey.registryId);
+        // GT 把电线、流体管和机器注册成同一方块。管线不能自动加入专用机器黑名单，否则放好后无法接线。
+        return "gregtech:gt.blockmachines".equals(g.itemKey.registryId)
+                && !(gregtech.common.blocks.ItemMachines.getMetaTileEntity(g.prototype) instanceof gregtech.api.metatileentity.MetaPipeEntity);
     }
 
     public static void tick(World world) {
         var player = Minecraft.getMinecraft().thePlayer;
         if ((waiting() || building()) && (player == null || player.isDead)) { reset(); return; }
+        if (markerWorld!=null && markerWorld!=world) mark(null,List.of());
         if (preview != null && preview.layout.world != world) discard();
-        if (waiting() && RtsConfig.fullAccess) approve(Minecraft.getMinecraft());
+        if (waiting() && RtsConfig.fullAccess && !preview.confirm) approve(Minecraft.getMinecraft());
         if (building == null) return;
         if (building.world != world) { reset(); return; }
         var queue = ProjectionManager.get();
@@ -202,12 +239,16 @@ public final class BuildReview {
         building = null;
         if (completed.roofSize > 0) {
             var result = submit(Minecraft.getMinecraft(), new Layout(world, completed.machines(), completed.label,
-                    completed.shared, 0, completed.trial));
+                    completed.shared, 0, completed.trial, null));
             if (!result.ok()) GoalRunner.cancel();
             TaskManager.get().setNotice(result.message);
         } else if (completed.trial != null && !TaskManager.get().startOperation(completed.label, completed.trial)) {
             GoalRunner.cancel();
             TaskManager.get().setNotice(zhEn("已建造，无法开始试产，请检查背包", "Built. Check inventory before starting"));
+        } else {
+            if (completed.trial == null) GoalRunner.verified(BuildReview.class);
+            else GoalRunner.trialStarted(completed.trial);
+            com.gtnhrts.ai.Harness.built(completed.trial);
         }
     }
 
@@ -227,6 +268,7 @@ public final class BuildReview {
     }
 
     public static void discard() {
+        mark(null,List.of());
         if (preview != null) GoalRunner.cancel();
         preview = null;
     }

@@ -38,7 +38,14 @@ public final class BlueprintReadAction implements IExecutionStep {
         }
     }
 
-    public BlueprintReadAction(World source) { this.source = source; }
+    private final java.util.function.BiConsumer<TileEntity, net.minecraft.inventory.Container> observe;
+
+    public BlueprintReadAction(World source) { this(source, null); }
+
+    BlueprintReadAction(World source, java.util.function.BiConsumer<TileEntity, net.minecraft.inventory.Container> observe) {
+        this.source = source;
+        this.observe = observe;
+    }
 
     public void collect(TileEntity te, NBTTagCompound tag) {
         try {
@@ -101,7 +108,9 @@ public final class BlueprintReadAction implements IExecutionStep {
             }
             if (r.machine) {
                 if (--settle > 0) return Status.RUNNING;
-                BlueprintMachineConfig.captureGui(te, HeadlessContainerHelper.getOpenServerContainer(mc), r.tag);
+                var container = HeadlessContainerHelper.getOpenServerContainer(mc);
+                BlueprintMachineConfig.captureGui(te, container, r.tag);
+                if (observe != null) observe.accept(te, container);
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 r.machine = false;
             } else {

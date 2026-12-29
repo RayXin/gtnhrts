@@ -17,6 +17,7 @@ sourceSets {
     }
     named("main") {
         java.srcDirs("src/main/java", "src/uiCore/java", "src/uiKit/java")
+        if (rtsVersion.endsWith("-harness-dev")) java.srcDir("src/harnessLab/java")
         java.exclude(
             "com/gtnhrts/building/topdown/compat/jei/**",
             "com/gtnhrts/building/topdown/compat/refinedstorage/**",
@@ -24,6 +25,18 @@ sourceSets {
             "com/gtnhrts/building/topdown/bootstrap/RtsMixinConfigLoader.java",
             "com/gtnhrts/building/topdown/bootstrap/RtsLateMixinConfigLoader.java",
         )
+    }
+}
+
+if (rtsVersion.endsWith("-harness-dev")) {
+    // 只取经过重映射的测试夹具。专用服不加载客户端模组、界面或 Mixin。
+    tasks.register<org.gradle.jvm.tasks.Jar>("harnessServerFixture") {
+        dependsOn("reobfJar")
+        archiveFileName.set("gtnhrts-lab-server.jar")
+        destinationDirectory.set(layout.buildDirectory.dir("harness"))
+        from(zipTree(layout.buildDirectory.file("libs/gtnhrts-$rtsVersion.jar"))) {
+            include("com/gtnhrts/lab/**")
+        }
     }
 }
 

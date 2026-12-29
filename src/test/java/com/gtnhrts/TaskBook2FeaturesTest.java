@@ -50,16 +50,34 @@ class TaskBook2FeaturesTest {
     // =========================================================================
 
     @Test
+    void prefersSuitableTinkersToolsBeforeSpeedAndHotbarPosition() {
+        var dirt = new GtnhToolMatchLogic.BlockRequirement("shovel", -1, "", false, false, false);
+        var fast = new GtnhToolMatchLogic.ToolCandidate(
+                0, setOf("shovel"), 4, true, true, 80F, .45F, false, true, false);
+        var bronze = new GtnhToolMatchLogic.ToolCandidate(
+                27, setOf("shovel"), 1, true, true, 4F, .06F, false, true, true);
+        var excavator = new GtnhToolMatchLogic.ToolCandidate(
+                1, setOf("shovel"), 4, true, true, 120F, .5F, true, true, true);
+        var result = GtnhToolMatchLogic.selectBestTool(dirt, List.of(fast, excavator, bronze), true, .01F);
+        assertEquals(27, result.slot);
+        assertFalse(result.instantBreakRisk);
+        assertEquals(0, GtnhToolMatchLogic.selectBestTool(dirt, List.of(excavator, fast), true, .01F).slot);
+
+        var hard = new GtnhToolMatchLogic.BlockRequirement("shovel", 3, "", false, false, true);
+        assertEquals(0, GtnhToolMatchLogic.selectBestTool(hard, List.of(bronze, fast), true, .01F).slot);
+    }
+
+    @Test
     void toolMatcherSelectsExactHarvestLevelAndRejectsTooLowTool() {
         GtnhToolMatchLogic.BlockRequirement obsidianReq = new GtnhToolMatchLogic.BlockRequirement(
                 "pickaxe", 3, "Obsidian", false, false, true);
 
         GtnhToolMatchLogic.ToolCandidate ironPick = new GtnhToolMatchLogic.ToolCandidate(
-                0, setOf("pickaxe"), 2, false, true, 6.0F, 0.02F, false, true);
+                0, setOf("pickaxe"), 2, false, true, 6.0F, 0.02F, false, true, false);
         GtnhToolMatchLogic.ToolCandidate diamondPick = new GtnhToolMatchLogic.ToolCandidate(
-                1, setOf("pickaxe"), 3, true, true, 8.0F, 0.05F, false, true);
+                1, setOf("pickaxe"), 3, true, true, 8.0F, 0.05F, false, true, false);
         GtnhToolMatchLogic.ToolCandidate axe = new GtnhToolMatchLogic.ToolCandidate(
-                2, setOf("axe"), 4, false, false, 10.0F, 0.01F, false, true);
+                2, setOf("axe"), 4, false, false, 10.0F, 0.01F, false, true, false);
 
         GtnhToolMatchLogic.MatchResult res = GtnhToolMatchLogic.selectBestTool(
                 obsidianReq, Arrays.asList(ironPick, diamondPick, axe), true, 0.001F);
@@ -81,9 +99,9 @@ class TaskBook2FeaturesTest {
                 "wrench", 1, "Copper", false, true, true);
 
         GtnhToolMatchLogic.ToolCandidate cobaltPick = new GtnhToolMatchLogic.ToolCandidate(
-                0, setOf("pickaxe"), 5, true, true, 24.0F, 0.40F, false, true);
+                0, setOf("pickaxe"), 5, true, true, 24.0F, 0.40F, false, true, true);
         GtnhToolMatchLogic.ToolCandidate gtWrench = new GtnhToolMatchLogic.ToolCandidate(
-                4, setOf("wrench"), 2, true, true, 10.0F, 0.08F, false, true);
+                4, setOf("wrench"), 2, true, true, 10.0F, 0.08F, false, true, false);
 
         // 尽管钴镐面板挖掘速度更快，拆卸 GT 机器时仍必须严格选用 GT 扳手！
         GtnhToolMatchLogic.MatchResult res = GtnhToolMatchLogic.selectBestTool(
@@ -104,9 +122,9 @@ class TaskBook2FeaturesTest {
                 "pickaxe", 0, "Stone", false, false, true);
 
         GtnhToolMatchLogic.ToolCandidate ticHammer = new GtnhToolMatchLogic.ToolCandidate(
-                0, setOf("pickaxe"), 5, true, true, 30.0F, 0.80F, true, true);
+                0, setOf("pickaxe"), 5, true, true, 30.0F, 0.80F, true, true, true);
         GtnhToolMatchLogic.ToolCandidate vajra = new GtnhToolMatchLogic.ToolCandidate(
-                1, setOf("pickaxe", "shovel", "axe"), 6, true, true, 999.0F, 1.00F, false, true);
+                1, setOf("pickaxe", "shovel", "axe"), 6, true, true, 999.0F, 1.00F, false, true, false);
 
         // 开启防误拆（avoidAoE=true）且身上只有 3x3 匠魂大锤时 -> 必须强制拦截拒绝开挖！
         GtnhToolMatchLogic.MatchResult onlyHammer = GtnhToolMatchLogic.selectBestTool(

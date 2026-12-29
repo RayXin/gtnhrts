@@ -1,6 +1,6 @@
 package com.gtnhrts.mixin.early;
 
-import com.gtnhrts.production.execution.actions.CastingPickup;
+import com.gtnhrts.production.execution.actions.BlockUseReceipt;
 import com.gtnhrts.production.execution.actions.NasaClickReceipt;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ManualDelivery;
@@ -81,8 +81,8 @@ public abstract class MixinNasaClickReceipt {
     }
 
     @Inject(method = "handleBlockChange", at = @At("RETURN"), require = 0)
-    private void gtnhrts$castingBlockChanged(S23PacketBlockChange packet, CallbackInfo ci) {
-        CastingPickup.blockChanged(this, packet.func_148879_d(), packet.func_148878_e(), packet.func_148877_f());
+    private void gtnhrts$useBlockChanged(S23PacketBlockChange packet, CallbackInfo ci) {
+        BlockUseReceipt.blockChanged(this, packet.func_148879_d(), packet.func_148878_e(), packet.func_148877_f());
     }
 
     @Inject(method = "handleConfirmTransaction", at = @At("RETURN"))

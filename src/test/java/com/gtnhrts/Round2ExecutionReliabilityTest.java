@@ -320,7 +320,7 @@ class Round2ExecutionReliabilityTest {
                 "", -1, "", false, false, false);
         GtnhToolMatchLogic.ToolCandidate gtWrench = new GtnhToolMatchLogic.ToolCandidate(
                 0, new HashSet<>(Collections.singletonList("wrench")), -1,
-                false, false, 1.0F, 0.05F, false, true);
+                false, false, 1.0F, 0.05F, false, true, false);
 
         GtnhToolMatchLogic.MatchResult resFragile = GtnhToolMatchLogic.selectBestTool(
                 fragile, Collections.singletonList(gtWrench), true, 0.05F);
@@ -333,7 +333,7 @@ class Round2ExecutionReliabilityTest {
                 "shovel", 0, "", false, false, false);
         GtnhToolMatchLogic.ToolCandidate shovel = new GtnhToolMatchLogic.ToolCandidate(
                 2, new HashSet<>(Collections.singletonList("shovel")), 2,
-                true, true, 6.0F, 0.2F, false, true);
+                true, true, 6.0F, 0.2F, false, true, false);
         GtnhToolMatchLogic.MatchResult resDirt = GtnhToolMatchLogic.selectBestTool(
                 dirt, Arrays.asList(gtWrench, shovel), true, 0.03F);
         assertEquals(2, resDirt.slot);
@@ -343,7 +343,7 @@ class Round2ExecutionReliabilityTest {
                 "wrench", 1, "", false, true, true);
         GtnhToolMatchLogic.ToolCandidate gtWrenchLvl2 = new GtnhToolMatchLogic.ToolCandidate(
                 0, new HashSet<>(Collections.singletonList("wrench")), 2,
-                true, false, 1.0F, 0.05F, false, true);
+                true, false, 1.0F, 0.05F, false, true, false);
         GtnhToolMatchLogic.MatchResult resGt = GtnhToolMatchLogic.selectBestTool(
                 gtMachine, Collections.singletonList(gtWrenchLvl2), true, 0.0F);
         assertEquals(0, resGt.slot);

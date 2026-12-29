@@ -10,6 +10,8 @@ import cpw.mods.fml.common.network.simpleimpl.SimpleNetworkWrapper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.inventory.GuiContainer;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.IInventory;
 import net.minecraft.item.ItemStack;
@@ -30,7 +32,7 @@ import java.util.Queue;
 import java.util.Set;
 
 /**
- * 神秘时代 4（Thaumcraft 4）研究台实时自动解谜控制器（第 11 项功能）。
+ * 神秘时代 4 研究台解谜，使用当前窗口同步的笔记和笔墨。
  *
  * <p>在 {@code GuiResearchTable} 界面上注入清晰的 {@code [自动解题]} 按钮，同时向 RTS 自动化暴露
  * {@link #solveOpenResearchTable(Minecraft)}。以安全的每 3 tick 一包节奏发送 TC4 官方
@@ -70,6 +72,69 @@ public final class Tc4ResearchAutoController {
 
     private final Queue<Object> pendingPackets = new ArrayDeque<>();
     private int packetCooldownTicks;
+    private GuiScreen solving;
+    private String solvingNote;
+
+    public record Table(boolean open, String key, boolean ink, boolean complete, int pending,
+                        Map<String,Integer> aspects, Map<String,Integer> bonus) {}
+
+    public boolean showing(Minecraft mc,TileEntity expected) {
+        if (!isAvailable() || !(mc.currentScreen instanceof GuiContainer gui) || mc.thePlayer==null
+                || mc.thePlayer.openContainer!=gui.inventorySlots) return false;
+        var container=gui.inventorySlots;
+        if (clsGuiResearchTable.isInstance(gui)) {
+            try {
+                return fGuiTile.get(gui)!=null && (expected==null || fGuiTile.get(gui)==expected);
+            } catch (IllegalAccessException unavailable) {
+                return false;
+            }
+        }
+        // ThaumcraftResearchTweaks 使用通用窗口。笔墨和笔记槽必须绑定同一研究台。
+        if (!container.getClass().getName().equals("elan.tweaks.common.container.SpecializedContainer")
+                || container.inventorySlots.size()<2) return false;
+        var ink=container.getSlot(0);
+        var note=container.getSlot(1);
+        return ink.getSlotIndex()==0 && note.getSlotIndex()==1 && ink.inventory==note.inventory
+                && ink.inventory instanceof TileEntity table && (expected==null || table==expected)
+                && table.getClass().getName().equals("thaumcraft.common.tiles.TileResearchTable");
+    }
+
+    private static TileEntity tableTile(Minecraft mc) throws IllegalAccessException {
+        return clsGuiResearchTable.isInstance(mc.currentScreen) ? (TileEntity) fGuiTile.get(mc.currentScreen)
+                : (TileEntity) mc.thePlayer.openContainer.getSlot(0).inventory;
+    }
+
+    private static Object tableNote(Minecraft mc) throws ReflectiveOperationException {
+        if (clsGuiResearchTable.isInstance(mc.currentScreen)) return fGuiNote.get(mc.currentScreen);
+        var stack=mc.thePlayer.openContainer.getSlot(1).getStack();
+        return stack==null?null:Class.forName("thaumcraft.common.lib.research.ResearchManager")
+                .getMethod("getData",ItemStack.class).invoke(null,stack);
+    }
+
+    public Table inspect(Minecraft mc, boolean detail) {
+        boolean open=showing(mc,null) && ChestWindowSync.received(mc.thePlayer.openContainer);
+        try {
+            var tile=open?tableTile(mc):null;
+            var note=open?tableNote(mc):null;
+            return new Table(open,noteKey(tile),hasUsableScribeTools(tile),note!=null && fNoteComplete.getBoolean(note),
+                    pendingPackets.size(),detail && tc4Available?readPlayerDiscoveredPool(mc.thePlayer):null,
+                    detail && open?readTableBonusPool(tile):null);
+        } catch (ReflectiveOperationException incompatible) {
+            throw new IllegalArgumentException("无法读取研究台笔记",incompatible);
+        }
+    }
+
+    private static String noteKey(TileEntity tile) {
+        var paper=tile instanceof IInventory inv?inv.getStackInSlot(1):null;
+        return paper!=null && paper.hasTagCompound()?paper.getTagCompound().getString("key"):"";
+    }
+
+    public void cancelPackets() {
+        pendingPackets.clear();
+        solving=null;
+        solvingNote=null;
+        packetCooldownTicks=0;
+    }
     private String lastStatus = "";
 
     private Tc4ResearchAutoController() {}
@@ -198,7 +263,7 @@ public final class Tc4ResearchAutoController {
         if (!tc4Available || event.gui == null || !clsGuiResearchTable.isInstance(event.gui)) return;
         if (event.button != null && event.button.id == SOLVE_BUTTON_ID) {
             if (isBusy()) {
-                pendingPackets.clear();
+                cancelPackets();
                 lastStatus = RtsI18n.zhEn("已停止 TC4 自动解题", "Stopped TC4 auto-solving");
                 event.button.displayString = RtsI18n.zhEn("自动解题", "Auto Solve");
                 event.setCanceled(true);
@@ -235,12 +300,23 @@ public final class Tc4ResearchAutoController {
         if (pendingPackets.isEmpty()) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.currentScreen == null
-                || !clsGuiResearchTable.isInstance(mc.currentScreen)) {
-            pendingPackets.clear();
+                || mc.currentScreen!=solving || !showing(mc,null)) {
+            cancelPackets();
             return;
         }
         if (packetCooldownTicks > 0) {
             packetCooldownTicks--;
+            return;
+        }
+        try {
+            var table=inspect(mc,false);
+            if (!table.key().equals(solvingNote) || table.complete() || !table.ink()) {
+                cancelPackets();
+                syncSolveButtonLabel(mc.currentScreen,false);
+                return;
+            }
+        } catch (IllegalArgumentException unavailable) {
+            cancelPackets();
             return;
         }
         Object pkt = pendingPackets.poll();
@@ -248,6 +324,7 @@ public final class Tc4ResearchAutoController {
             tcPacketHandler.sendToServer((IMessage) pkt);
             packetCooldownTicks = 3;
             if (pendingPackets.isEmpty()) {
+                cancelPackets();
                 syncSolveButtonLabel(mc.currentScreen, false);
                 lastStatus = RtsI18n.zhEn("TC4 自动解题发包完成！", "TC4 auto-solving complete!");
                 TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + lastStatus);
@@ -274,13 +351,13 @@ public final class Tc4ResearchAutoController {
             return false;
         }
         GuiScreen gui = mc.currentScreen;
-        if (gui == null || !clsGuiResearchTable.isInstance(gui)) {
+        if (!showing(mc,null) || !ChestWindowSync.received(mc.thePlayer.openContainer)) {
             lastStatus = RtsI18n.zhEn("请先打开神秘时代研究台界面", "Please open a Thaumcraft Research Table GUI first");
             return false;
         }
         try {
-            Object note = fGuiNote.get(gui);
-            TileEntity te = (TileEntity) fGuiTile.get(gui);
+            var te=tableTile(mc);
+            var note=tableNote(mc);
             if (note == null || te == null) {
                 lastStatus = RtsI18n.zhEn("研究台中未放入研究笔记", "No Research Note placed in the Research Table");
                 TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + lastStatus);
@@ -339,12 +416,12 @@ public final class Tc4ResearchAutoController {
             List<Tc4ResearchPuzzleSolver.CombinePacketPlan> combinePlans =
                     Tc4ResearchPuzzleSolver.planCombinePacketFlags(res.combines, playerPool, bonusPool);
 
-            pendingPackets.clear();
+            var packets=new ArrayDeque<Object>();
             for (Tc4ResearchPuzzleSolver.CombinePacketPlan cp : combinePlans) {
                 Object a1 = allAspects.get(cp.step.aspect1);
                 Object a2 = allAspects.get(cp.step.aspect2);
                 if (a1 != null && a2 != null) {
-                    pendingPackets.add(ctorCombinePkt.newInstance(
+                    packets.add(ctorCombinePkt.newInstance(
                             mc.thePlayer, te.xCoord, te.yCoord, te.zCoord,
                             a1, a2, cp.bonusAspect1, cp.bonusAspect2, true));
                 }
@@ -352,11 +429,18 @@ public final class Tc4ResearchAutoController {
             for (Tc4ResearchPuzzleSolver.PlaceStep ps : res.placements) {
                 Object asp = allAspects.get(ps.aspectTag);
                 if (asp != null) {
-                    pendingPackets.add(ctorPlacePkt.newInstance(
+                    packets.add(ctorPlacePkt.newInstance(
                             mc.thePlayer, (byte) ps.coord.q, (byte) ps.coord.r,
                             te.xCoord, te.yCoord, te.zCoord, asp));
                 }
             }
+            if (packets.size()!=combinePlans.size()+res.placements.size()) {
+                lastStatus="研究所需的要素尚未同步";
+                return false;
+            }
+            solvingNote=noteKey(te);
+            pendingPackets.addAll(packets);
+            solving=pendingPackets.isEmpty()?null:gui;
             packetCooldownTicks = 0;
             syncSolveButtonLabel(gui, !pendingPackets.isEmpty());
             lastStatus = RtsI18n.zhEn(

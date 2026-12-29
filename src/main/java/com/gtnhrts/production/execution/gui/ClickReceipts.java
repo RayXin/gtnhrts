@@ -71,6 +71,7 @@ public final class ClickReceipts {
             if (state == Outcome.PENDING) state = Outcome.UNKNOWN;
             return false;
         }
+        windowApplied = cursorApplied = false;
         armed = new Click(slot, button, mode);
         return true;
     }
@@ -132,14 +133,15 @@ public final class ClickReceipts {
     // 1.7.10 runs slotClick before comparing the predicted result. On a mismatch
     // it sends S32(false), S30 (whole window), then S2F(-1, -1) (cursor).
     public synchronized void windowApplied(Object link, Object owner, int number) {
-        if (state == Outcome.REJECTED && connection == link && container == owner && window == number) {
+        if ((state == Outcome.REJECTED || state == Outcome.PENDING && !sent.isEmpty() && armed == null && !overlay)
+                && connection == link && container == owner && window == number) {
             windowApplied = true;
             cursorApplied = false;
         }
     }
 
     public synchronized void cursorApplied(Object link, Object owner) {
-        if (state == Outcome.REJECTED && windowApplied && connection == link && container == owner)
+        if (windowApplied && connection == link && container == owner)
             cursorApplied = true;
     }
 
@@ -150,6 +152,7 @@ public final class ClickReceipts {
         sent.put(action, null);
         if (ok) accepted++;
         else {
+            windowApplied = cursorApplied = false;
             rejectedAction = action;
             age = 0;
             state = Outcome.REJECTED;
@@ -159,8 +162,14 @@ public final class ClickReceipts {
     public Outcome poll(Object link, Object owner, int number) {
         List<BooleanSupplier> checks;
         long dispatch;
+        Outcome waiting;
         synchronized (this) {
-            if (state != Outcome.REJECTED) return pollAccepted(link, owner, number);
+            // S32 丢失时只接受此轮最后一次点击之后的整窗同步和光标同步。
+            // 等满原超时时间，让迟到的交易号优先完成核对。
+            boolean missing = state == Outcome.PENDING && age + 1 >= TIMEOUT && accepted < sent.size()
+                    && !overlay && armed == null && cursorApplied && changed && expected.size() > 1 && expected.containsKey(-1);
+            if (!missing && state != Outcome.REJECTED) return pollAccepted(link, owner, number);
+            waiting = state;
             if (connection != link || container != owner || window != number || armed != null)
                 return state = Outcome.UNKNOWN;
             if (!changed || !expected.containsKey(-1)) return Outcome.REJECTED;
@@ -176,9 +185,9 @@ public final class ClickReceipts {
             matches = false;
         }
         synchronized (this) {
-            if (id != dispatch || state != Outcome.REJECTED || !cursorApplied) return Outcome.UNKNOWN;
+            if (id != dispatch || state != waiting || !cursorApplied) return Outcome.UNKNOWN;
             expected.clear();
-            if (!matches) return Outcome.REJECTED;
+            if (!matches) return rejectedAction == null ? (state = Outcome.UNKNOWN) : Outcome.REJECTED;
             lastLink = new java.lang.ref.WeakReference<>(link);
             slowWindow = 4;
             if (confirmation != null) confirmation.settled = true;

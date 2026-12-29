@@ -14,6 +14,24 @@ class ClickReceiptsTest {
         assertTrue(batch.finishSend(true));
     }
 
+    @Test void missingReplyRequiresBothServerUpdatesAfterTheLastClick() {
+        for (int scenario=0;scenario<5;scenario++) {
+            batch.reset();
+            click(11);
+            boolean matches=scenario!=1;
+            batch.expect(42,()->matches,true);
+            batch.expect(-1,()->true,true);
+            var proof=batch.confirmation(container);
+            batch.windowApplied(connection,container,12);
+            if (scenario!=2) batch.cursorApplied(connection,container);
+            if (scenario==3) click(12);
+            if (scenario==4) batch.windowApplied(connection,container,12);
+            for (int i=1;i<ClickReceipts.TIMEOUT;i++) assertEquals(PENDING,batch.poll(connection,container,12));
+            assertEquals(scenario==0?RESYNCED:UNKNOWN,batch.poll(connection,container,12));
+            assertEquals(scenario==0,proof.settled());
+        }
+    }
+
     @Test void burstWaitsForEveryIdAndIgnoresUnrelatedOrDuplicatePackets() {
         assertEquals(NOT_SENT, batch.poll(connection, container, 12));
         click(1);

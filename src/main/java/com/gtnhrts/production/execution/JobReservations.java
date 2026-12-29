@@ -244,7 +244,7 @@ final class JobReservations {
      */
     Map<ItemKey, Integer> availableStock(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return new LinkedHashMap<>();
-        return excludeReservedFluids(StationRegistry.get().collectAvailableStock(mc.thePlayer));
+        return excludeReservedFluids(StationRegistry.get().planningStock(mc));
     }
 
     Map<ItemKey, Integer> stockAfterReturn(Minecraft mc, BlockPos3 origin) {

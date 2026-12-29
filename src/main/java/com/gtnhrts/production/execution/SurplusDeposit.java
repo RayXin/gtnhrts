@@ -43,7 +43,7 @@ public final class SurplusDeposit {
         return temporaryDeposit(mc, target, resumeAt, tried, 4, null);
     }
 
-    /** 任务书交料、领取奖励前仅暂存普通材料。保留快捷栏、工具和本次正在凑的物品。 */
+    /** 任务书备料时仅暂存普通材料。保留快捷栏、工具和本次正在凑的物品。 */
     public static StorageDepositAction forGoal(Minecraft mc, int slots, Set<BlockPos3> tried,
                                                Predicate<ItemKey> required) {
         return temporaryDeposit(mc, null, null, tried, slots, required);
@@ -75,9 +75,16 @@ public final class SurplusDeposit {
 
     private static Set<ItemKey> keepTools(Minecraft mc) {
         Set<ItemKey> keep = new HashSet<>();
+        var reserves = com.gtnhrts.production.recipe.MaterialReserves.get();
+        keep.addAll(reserves.fixed().keySet());
+        var pending = reserves.pending(mc);
         for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
             if (st == null || st.getItem() == null) continue;
             String reg = ItemKeyAdapter.getCachedRegistryId(st.getItem());
+            if (!pending.isEmpty()) {
+                ItemKey key = ItemKeyAdapter.fromStack(st);
+                if (key != null && pending.stream().anyMatch(r -> r.matches(key))) keep.add(key);
+            }
             if (reg.contains("gt.metatool") || reg.contains("WoodenBrickForm")
                     || st.getItem().getClass().getName().contains("ToolCore") || ChiselRecipeBridge.isChiselItem(st)
                     || UnifiedStorageBridge.isKeepUtilityItem(st)) {

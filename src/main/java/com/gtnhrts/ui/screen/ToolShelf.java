@@ -15,7 +15,7 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** Each tool has one entry. Pinning moves it, so a shortcut never duplicates a row. */
 final class ToolShelf {
-    static final List<Route> TOOLS = List.of(Route.WORLD, Route.BLUEPRINTS, Route.ORESIM, Route.SPECIAL, Route.TINKERS, Route.AI);
+    static final List<Route> TOOLS = List.of(Route.PLANNING, Route.WORLD, Route.BLUEPRINTS, Route.ORESIM, Route.SPECIAL, Route.TINKERS, Route.AI);
     private boolean folded;
     private final List<Route> pins = decode(RtsConfig.pinnedTools);
 
@@ -121,6 +121,7 @@ final class ToolShelf {
 
     private static Badge sprite(Route tool) {
         return switch (tool) {
+            case PLANNING -> Badge.EMPTY_LINES;
             case WORLD -> Badge.TOOL_WORLD;
             case BLUEPRINTS -> Badge.TOOL_BLUEPRINTS;
             case ORESIM -> Badge.TOOL_ORESIM;
@@ -133,6 +134,7 @@ final class ToolShelf {
 
     private static String hint(Route tool) {
         return switch (tool) {
+            case PLANNING -> zhEn("任务路线、备料与生产", "Quest routes, materials and production");
             case WORLD -> zhEn("投影建造、拆除、寻路", "Build, dismantle or navigate");
             case BLUEPRINTS -> zhEn("保存、预览、放置建筑", "Capture, preview and place blueprints");
             case ORESIM -> zhEn("矿脉、油田、结构", "Veins, oil and structures");

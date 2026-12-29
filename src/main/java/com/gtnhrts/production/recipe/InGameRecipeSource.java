@@ -1065,7 +1065,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                             false,
                             target,
                             containersOut,
-                            scaledExtras));
+                            scaledExtras).withBaseEUt(base.baseEUt()).withControllerItems(base.controllerItems()));
                 }
             }
         } catch (Throwable ignored) {}

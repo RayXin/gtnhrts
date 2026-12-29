@@ -504,6 +504,12 @@ public final class HotItemSafetyHelper {
         return isPlayerHeatProtected(player);
     }
 
+    /** GT 的流体和盛装后的单元可能有不同的背包伤害。 */
+    public static boolean canCarryProduct(EntityPlayer player, ItemKey product) {
+        return isPlayerProtectedAgainst(player, product)
+                && isPlayerProtectedAgainst(player, ItemKeyAdapter.toStack(product));
+    }
+
     /** 检查精确 {@link ItemStack} 危险类型（深冷 vs 高温）的重载方法。 */
     public static boolean isPlayerProtectedAgainst(EntityPlayer player, ItemStack stack) {
         if (player == null) return false;

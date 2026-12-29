@@ -8,6 +8,7 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.GtnhToolMatcher;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.actions.BlockPlaceAction;
@@ -31,7 +32,6 @@ import net.minecraft.block.material.Material;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.Item;
-import net.minecraft.item.ItemHoe;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.play.client.C03PacketPlayer;
 import net.minecraft.tileentity.TileEntity;
@@ -341,9 +341,8 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             }
         }
         boolean wantsPickaxe = !hasPickaxeInInv(mc);
-        boolean wantsSpade = !hasReinforcedSpadeInInv(mc);
         boolean wantsFertilizer = needsHighTierFertilizer() && countHighPotencyFertilizerInInv(mc) < 4;
-        if (req.isEmpty() && !wantsPickaxe && !wantsSpade && !wantsFertilizer) {
+        if (req.isEmpty() && !wantsPickaxe && !wantsFertilizer) {
             phase = Phase.PICK_NEXT_STEP;
             return Status.RUNNING;
         }
@@ -364,26 +363,14 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         if (req.dirtNeeded > 0) missing.put(CropsFarmBuilderPlanner.KEY_DIRT, req.dirtNeeded);
         if (req.waterBucketsNeeded > 0) missing.put(CropsFarmBuilderPlanner.KEY_WATER_BUCKET, req.waterBucketsNeeded);
         if (req.needsHoe) {
-            ItemKey existingHoe = findNearestToolInStorage(sortedStorages, "_hoe", ":hoe");
+            ItemKey existingHoe = findStoredHoe(sortedStorages);
             missing.put(existingHoe != null ? existingHoe : CropsFarmBuilderPlanner.KEY_FALLBACK_HOE, 1);
         }
         // 速度加成：若玩家背包中没有可用的非原版镐/电钻（GTNH 通过 IguanaTweaks 禁用了原版镐！），
         // 则尝试从附近容器顺手拿取一把匠魂镐或格雷电钻（若有）。
         if (wantsPickaxe) {
-            ItemKey existingPick = findNearestModdedPickaxe(sortedStorages);
+            ItemKey existingPick = findStoredPickaxe(sortedStorages);
             if (existingPick != null) missing.put(existingPick, 1);
-        }
-        if (wantsSpade) {
-            boolean hasAnySpade = hasSpadeInInv(mc);
-            ItemKey existingSpade = findNearestSpadeInStorage(sortedStorages, hasAnySpade);
-            if (existingSpade != null) {
-                missing.put(existingSpade, 1);
-            } else if (!hasAnySpade) {
-                // 当背包与仓储中既没有强化园艺铲（Reinforced Spade）也没有普通园艺铲时的自动合成回退：
-                // 优先尝试自动合成强化园艺铲，若不可行再平滑回退到合成普通石质园艺铲！
-                missing.put(ItemKey.of("cropsnh:reinforcedSpade", 0, "Reinforced Spade"), 1);
-                missing.put(ItemKey.of("cropsnh:spade", 0, "Spade"), 1);
-            }
         }
         if (wantsFertilizer) {
             ItemKey fertKey = findNearestFertilizerInStorage(sortedStorages);
@@ -506,7 +493,6 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             if (req.needsHoe) return waitForSupply("锄头");
             if (req.waterBucketsNeeded > 0) return waitForSupply("水桶 ×" + req.waterBucketsNeeded);
             if (req.cropSticksNeeded > 0) return waitForSupply("作物架 ×" + req.cropSticksNeeded);
-            if (!hasSpadeInInv(mc)) return waitForSupply("园艺铲");
         }
         phase = Phase.PICK_NEXT_STEP;
         return Status.RUNNING;
@@ -1118,22 +1104,14 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     }
 
     private static int findAnyHoeSlot(Minecraft mc) {
-        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
-        int fallback = -1;
-        for (int i = 0; i < inv.length; i++) {
-            ItemStack st = inv[i];
-            if (!isHoeStack(st)) continue;
-            if (st.getItem().isDamageable() && st.getMaxDamage() <= 1) continue;
-            String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
-            if (!reg.contains("wooden")) return i; // 优先选用铁锄/钻石锄/GT 锄，其次才用木锄
-            if (fallback < 0) fallback = i;
-        }
-        return fallback;
+        return GtnhToolMatcher.preferredToolSlot(mc.thePlayer.inventory.mainInventory,
+                CropsFarmBuilderAction::isHoeStack);
     }
 
     public static boolean isHoeStack(ItemStack st) {
         if (st == null || st.getItem() == null || st.stackSize <= 0) return false;
-        if (st.getItem() instanceof ItemHoe) return true;
+        if (GtnhToolMatcher.isTillingTool(st)) return true;
+        if (GtnhToolMatcher.isTinkersTool(st) || st.getItem().isDamageable() && st.getMaxDamage() <= 1) return false;
         String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
         String unloc = String.valueOf(st.getItem().getUnlocalizedName(st)).toLowerCase(Locale.ROOT);
         String disp = String.valueOf(st.getDisplayName()).toLowerCase(Locale.ROOT);
@@ -1317,9 +1295,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
 
     public static boolean isPickaxeOrDrillStack(ItemStack st) {
         if (st == null || st.getItem() == null || st.stackSize <= 0) return false;
-        if (st.getItem().isDamageable() && st.getMaxDamage() <= 1) return false;
-        if (st.hasTagCompound() && st.getTagCompound().hasKey("InfiTool")
-                && st.getTagCompound().getCompoundTag("InfiTool").getBoolean("Broken")) return false;
+        if (!GtnhToolMatcher.readyForWork(st)) return false;
         String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
         if (reg.startsWith("minecraft:")) return false;
         if (st.getItem() instanceof net.minecraft.item.ItemPickaxe) return true;
@@ -1335,58 +1311,28 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         return false;
     }
 
-    private static ItemKey findNearestModdedPickaxe(List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
+    static ItemKey findStoredPickaxe(List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
+        ItemKey closest = null;
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : sortedStorages) {
             Map<ItemKey, Integer> contents = entry.getValue();
             if (contents == null) continue;
             for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {
                 if (e.getValue() <= 0 || e.getKey() == null) continue;
                 String reg = e.getKey().registryId.toLowerCase(Locale.ROOT);
-                if (reg.startsWith("minecraft:")) continue; // 跳过 GTNH 中被 IguanaTweaks 禁用的原版镐
+                if (reg.equals("tconstruct:pickaxe") || reg.startsWith("tconstruct:pickaxe#tic=")) return e.getKey();
+                if (closest != null || reg.startsWith("minecraft:")) continue;
                 String disp = e.getKey().displayName != null ? e.getKey().displayName.toLowerCase(Locale.ROOT) : "";
                 if (reg.contains("pickaxe") || reg.contains("drill") || reg.contains("vajra")) {
-                    return e.getKey();
+                    closest = e.getKey();
                 }
                 if (reg.contains("metatool")
                         && (e.getKey().meta == 100 || e.getKey().meta == 102 || e.getKey().meta == 104 || e.getKey().meta == 106
                         || disp.contains("pickaxe") || disp.contains("drill") || disp.contains("镐") || disp.contains("钻"))) {
-                    return e.getKey();
+                    closest = e.getKey();
                 }
             }
         }
-        return null;
-    }
-
-    private static boolean hasSpadeInInv(Minecraft mc) {
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (CropsNhRegistryBridge.isSpade(st)) return true;
-        }
-        return false;
-    }
-
-    private static boolean hasReinforcedSpadeInInv(Minecraft mc) {
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (CropsNhRegistryBridge.isReinforcedSpade(st)) return true;
-        }
-        return false;
-    }
-
-    private static ItemKey findNearestSpadeInStorage(List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages,
-                                                     boolean reinforcedOnly) {
-        ItemKey fallbackStoneSpade = null;
-        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : sortedStorages) {
-            Map<ItemKey, Integer> contents = entry.getValue();
-            if (contents == null) continue;
-            for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {
-                if (e.getValue() <= 0 || e.getKey() == null) continue;
-                String reg = e.getKey().registryId.toLowerCase(Locale.ROOT);
-                if (reg.equals("cropsnh:reinforcedspade")) return e.getKey();
-                if (!reinforcedOnly && fallbackStoneSpade == null && reg.equals("cropsnh:spade")) {
-                    fallbackStoneSpade = e.getKey();
-                }
-            }
-        }
-        return fallbackStoneSpade;
+        return closest;
     }
 
     /**
@@ -1497,20 +1443,18 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         return best;
     }
 
-    private static ItemKey findNearestToolInStorage(List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages,
-                                                    String suffix, String contains) {
-        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : sortedStorages) {
-            Map<ItemKey, Integer> contents = entry.getValue();
-            if (contents == null) continue;
-            for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {
+    static ItemKey findStoredHoe(List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
+        ItemKey closest = null;
+        for (var entry : sortedStorages) {
+            if (entry.getValue() == null) continue;
+            for (var e : entry.getValue().entrySet()) {
                 if (e.getValue() <= 0 || e.getKey() == null) continue;
+                if (GtnhToolMatcher.isMattockId(e.getKey().registryId)) return e.getKey();
                 String reg = e.getKey().registryId.toLowerCase(Locale.ROOT);
-                if (reg.endsWith(suffix) || reg.contains(contains)) {
-                    return e.getKey();
-                }
+                if (closest == null && (reg.endsWith("_hoe") || reg.contains(":hoe"))) closest = e.getKey();
             }
         }
-        return null;
+        return closest;
     }
 
     private static int countMatchingInMap(Map<ItemKey, Integer> map, ItemKey target) {

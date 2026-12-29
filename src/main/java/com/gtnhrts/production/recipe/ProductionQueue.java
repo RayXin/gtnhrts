@@ -1005,9 +1005,45 @@ public final class ProductionQueue {
 
     /** 队列预览和逐单规划共用一份余量。工具仍可复用，但不能把同几次耐久分给两个订单。 */
     public static void reservePlan(Map<ItemKey, Integer> workingStock, ProductionPlan plan) {
-        if (plan == null || !plan.success || workingStock == null || workingStock.isEmpty()) return;
+        if (plan == null || !plan.success || workingStock == null) return;
         deductBaseResources(workingStock, plan.baseResourcesUsed);
         reserveToolUses(workingStock, plan.stages);
+        surplus(plan).forEach((key,count) -> workingStock.merge(key,count,ProductionQueue::addStock));
+    }
+
+    private static int addStock(int a, int b) {
+        return (int)Math.min(Integer.MAX_VALUE,(long)a+b);
+    }
+
+    /** 仅供后续订单预览。开工时仍按实收重算，机器槽里的流体不当作仓库库存。 */
+    public static Map<ItemKey,Integer> surplus(ProductionPlan plan) {
+        if (plan == null || !plan.success || plan.stages.isEmpty()) return Map.of();
+        Map<ItemKey,Integer> left = new LinkedHashMap<>();
+        for (var stage : plan.stages) {
+            stage.consumedInputs.forEach((key,count) ->
+                    left.computeIfPresent(key,(k,n) -> n <= count ? null : n-count));
+            var recipe = stage.recipe;
+            if (recipe.outputChance < 10000 || recipe.hasChancedInputs()
+                    || recipe.kind == RecipeStep.Kind.PASSIVE_LINE || recipe.kind == RecipeStep.Kind.BLACKBOX_LINE) continue;
+            credit(left,recipe.primaryOutput,stage.expectedOutputCount);
+            for (var extra : stage.actualExtraOutputs()) credit(left,extra.item,extra.count);
+        }
+        int owed = plan.targetCount;
+        var it = left.entrySet().iterator();
+        while (it.hasNext() && owed > 0) {
+            var e = it.next();
+            if (!e.getKey().matches(plan.target)) continue;
+            int take = Math.min(owed,e.getValue());
+            owed -= take;
+            if (take == e.getValue()) it.remove();
+            else e.setValue(e.getValue()-take);
+        }
+        return left;
+    }
+
+    private static void credit(Map<ItemKey,Integer> left, ItemKey key, int count) {
+        if (count > 0 && key != null && !key.isFluid() && !key.isSmelteryFluid() && key.meta != ItemKey.WILDCARD_META)
+            left.merge(key,count,ProductionQueue::addStock);
     }
 
     /** 同一工作台连续制作与队列预留都要扣减可确认的工具耐久。 */

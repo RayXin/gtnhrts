@@ -1,6 +1,7 @@
 package com.gtnhrts.production.execution;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsI18n;
@@ -95,7 +96,7 @@ public final class ProductionJob {
     private final OrderReturns returns;
     private final ManualBusPickup manualPickup = new ManualBusPickup();
     private int lastSurplusCheck;
-    private final boolean[] completedStages;
+    private boolean[] completedStages;
     private final JobTiming timing;
     private int completedCount;
     private int partialCraftIndex = -1;
@@ -404,10 +405,53 @@ public final class ProductionJob {
     /** 工序数量变化时，取料和预留也要使用新的用量。机器占用、冷却和站点依赖保持不变。 */
     private void useExecutionPlan(ProductionPlan current) {
         this.plan = current;
-        if (dispatch != null) dispatch.usePlan(current);
+        if (dispatch != null) dispatch.usePlan(current, completedStages);
         this.reservations = new JobReservations(current, completedStages, runningStages);
         this.supplies = new StageSupplies(reservations);
         cachedStandingCreditsTick = -1;
+    }
+
+    boolean waitingForOutput() {
+        if (state != State.RUNNING || isPausedOrSuspended() || pauseNewDispatches || activeStep != null
+                || cursorReturn != null || stepToResume != null || offloadForFetchStage >= 0
+                || !activeSmelteryMelts.isEmpty() || runningStages.isEmpty() || runningStages.size() >= MAX_CONCURRENT_MACHINES
+                || completedCount + runningStages.size() != plan.stages.size()) return false;
+        for (var run : runningStages.values()) {
+            if (!run.loadedOnce || run.hasRemainingInputsToLoad() || run.assignedStation == null
+                    || run.outputBlockedByInventory || run.interruptedTransfer != null || run.isComplete()) return false;
+        }
+        return true;
+    }
+
+    UiActionResult addParallel(Minecraft mc, ProductionPlan.PlannedStage requested) {
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        var stage = ParallelOrder.at(requested,plan.stages.size());
+        if (stage.station != null && dispatch.findFree(stage,feet,null) == null)
+            return UiActionResult.fail(RtsI18n.zhEn("工位忙、已专用或未授权，请换一台公用机","Choose a free, permitted public station"));
+        if (ParallelOrder.conflicts(stage,plan.target))
+            return UiActionResult.fail(RtsI18n.zhEn("加急单会占用主单成品","The step conflicts with the main output"));
+        var times = timeline();
+        for (var run : runningStages.values()) {
+            if (ParallelOrder.conflicts(stage,run.stage.recipe.primaryOutput)
+                    || run.stage.recipe.extraOutputs.stream().anyMatch(e -> ParallelOrder.conflicts(stage,e.item))
+                    || stage.requiredTools.stream().anyMatch(run::locksTool))
+                return UiActionResult.fail(RtsI18n.zhEn("有重叠的收料或工具，先等本批完成","Outputs or tools overlap with an active run"));
+            var dest = run.assignedStation.getTelemetryPos();
+            if (!mc.theWorld.blockExists(dest.x,dest.y,dest.z)
+                    || times.step(run.stage.stageIndex).remaining() <= ParallelOrder.requiredTicks(stage,feet,dest))
+                return UiActionResult.fail(RtsI18n.zhEn("主线即将收料或工位已离线","Output due soon or station unloaded"));
+        }
+        if (ProductionInventory.freeSlots(mc) < 2 || !ParallelOrder.stocked(stage,reservations.availableStock(mc)))
+            return UiActionResult.fail(RtsI18n.zhEn("先备齐这道工序的原料和工具，并留两个背包空位","Prepare inputs, tools and two free inventory slots"));
+        var expanded = ParallelOrder.append(plan,stage);
+        returns.include(mc,stage);
+        completedStages = java.util.Arrays.copyOf(completedStages,expanded.stages.size());
+        timing.extend(completedStages.length);
+        useExecutionPlan(expanded);
+        String text = RtsI18n.zhEn("已并行安排 ","Running in parallel  ")+stage.recipe.primaryOutput.displayName+" ×"+stage.expectedOutputCount;
+        com.gtnhrts.FailureLog.event(text);
+        TaskManager.get().setNotice(text);
+        return UiActionResult.ok(text);
     }
 
     private void applySolidifierSurplus() {

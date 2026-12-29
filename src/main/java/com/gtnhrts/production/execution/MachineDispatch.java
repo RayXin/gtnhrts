@@ -33,21 +33,24 @@ final class MachineDispatch {
     private final Map<BlockPos3, String> stationLastOutputFluid = new HashMap<>();
     private ProductionPlan plan;
     private final Map<WorldStation, Set<BlockPos3>> destinations = new java.util.IdentityHashMap<>();
-    private final boolean[] completedStages;
+    private boolean[] completedStages;
+    private final int mainStages;
     private final Map<Integer, ActiveMachineRun> runningStages;
 
     MachineDispatch(ProductionPlan plan, boolean[] completedStages, Map<Integer, ActiveMachineRun> runningStages) {
         this.plan = plan;
         this.completedStages = completedStages;
         this.runningStages = runningStages;
+        this.mainStages = plan.stages.size();
     }
 
     void recordOutputFluid(BlockPos3 position, String fluid) {
         stationLastOutputFluid.put(position, fluid);
     }
 
-    void usePlan(ProductionPlan current) {
+    void usePlan(ProductionPlan current, boolean[] completed) {
         plan = current;
+        completedStages = completed;
     }
 
     private boolean portConflict(WorldStation station, Set<BlockPos3> occupied, World world, RecipeStep recipe) {
@@ -220,7 +223,10 @@ final class MachineDispatch {
 
     private boolean externallyBusy(WorldStation station, World world) {
         if (retryAfter.containsKey(station.pos)) return true;
-        if (!RtsConfig.avoidBusyMachines) return false;
+        return RtsConfig.avoidBusyMachines && busy(station, world);
+    }
+
+    static boolean busy(WorldStation station, World world) {
         if (world == null || (station.type != StationType.GT_SINGLEBLOCK
                 && station.type != StationType.GT_MULTIBLOCK && station.type != StationType.VANILLA_FURNACE
                 && station.type != StationType.ENDER_IO)) return false;
@@ -240,6 +246,15 @@ final class MachineDispatch {
      */
     WorldStation findFree(ProductionPlan.PlannedStage s, BlockPos3 feet, BlockPos3 openCraftingStationPos) {
         if (s == null) return null;
+        if (s.stageIndex >= mainStages && s.station != null) {
+            var world = Minecraft.getMinecraft().theWorld;
+            // 加急单只使用预查过的公用工位。调度器不能临时把它换到专用机上。
+            if (!ParallelOrder.spare(s.station, feet, world)) return null;
+            if (s.recipe.isMachineRecipe())
+                return findMachine(s, feet, world, List.of(s.station), StorageAccessConfig.get());
+            if (isOccupied(s.station.pos) || reservedRunPorts().contains(s.station.pos)) return null;
+            return s.station;
+        }
         if (!s.recipe.isMachineRecipe()) {
             BlockPos3 activeOpenCraft = (openCraftingStationPos != null
                     && HeadlessContainerHelper.getOpenServerContainer(Minecraft.getMinecraft()) != null)

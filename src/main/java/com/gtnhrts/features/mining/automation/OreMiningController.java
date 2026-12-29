@@ -565,6 +565,9 @@ public final class OreMiningController {
         return new BlockPos3(activeVein.centerBlockX(), activeVein.centerBlockY(), activeVein.centerBlockZ());
     }
 
+    private boolean surveyedAll;
+    public boolean surveyedAll() { return surveyedAll; }
+
     public int getMinedCount() {
         return minedCount;
     }
@@ -595,6 +598,7 @@ public final class OreMiningController {
         TaskManager.get().stopAll(false);
         com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().setLocalCameraEnabled(false, false);
         this.minedCount = 0;
+        surveyedAll = false;
         this.activeVein = vein;
         swim = null;
         miningDimension = mc.theWorld.provider.dimensionId;
@@ -688,6 +692,7 @@ public final class OreMiningController {
         }
         if (activeVein == null) {
             if (!advanceToNextVein(mc)) {
+                surveyedAll = true;
                 TaskManager.sendChat(EnumChatFormatting.YELLOW + RtsI18n.trf("chat.gtnhrts.miner.no_more_veins",
                         "[RTS Mining] No more matching veins nearby. Total mined: %d", minedCount));
                 stop(false);
@@ -948,6 +953,7 @@ public final class OreMiningController {
         TaskManager.sendChat(reason);
         visitedVeinCenters.add(GtnhOreSimMath.packChunkPos(activeVein.oreseedX, activeVein.oreseedZ));
         if (!advanceToNextVein(mc)) {
+            surveyedAll = true;
             TaskManager.sendChat(RtsI18n.zhEnf("附近已无待检查的匹配矿点，共采到 %d 块目标矿。",
                     "No matching sites left nearby. Mined %d target ores.", minedCount));
             stop(false);
@@ -1457,26 +1463,23 @@ public final class OreMiningController {
         if (mc.thePlayer.openContainer != null && mc.thePlayer.openContainer.windowId != 0) return;
         for (int i = 0; i < 9; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st) && !GtnhToolMatcher.isAreaOfEffectTool(st)
+            if (GtnhToolMatcher.readyForWork(st) && !GtnhToolMatcher.isAreaOfEffectTool(st)
                     && ToolSet1710.canStackHarvestBlock(Blocks.stone, 0, st)) {
                 return;
             }
         }
-        for (int i = 9; i < 36; i++) {
-            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st) && !GtnhToolMatcher.isAreaOfEffectTool(st)
-                    && ToolSet1710.canStackHarvestBlock(Blocks.stone, 0, st)) {
-                int dstHotbar = 8;
-                for (int h = 8; h >= 0; h--) {
-                    if (mc.thePlayer.inventory.mainInventory[h] == null) {
-                        dstHotbar = h;
-                        break;
-                    }
-                }
-                HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, dstHotbar);
-                return;
+        var bag = mc.thePlayer.inventory.mainInventory;
+        int slot = GtnhToolMatcher.preferredToolSlot(bag, tool -> !GtnhToolMatcher.isAreaOfEffectTool(tool)
+                && ToolSet1710.canStackHarvestBlock(Blocks.stone, 0, tool));
+        if (slot < 9) return;
+        int dstHotbar = 8;
+        for (int h = 8; h >= 0; h--) {
+            if (bag[h] == null) {
+                dstHotbar = h;
+                break;
             }
         }
+        HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, dstHotbar);
     }
 
 

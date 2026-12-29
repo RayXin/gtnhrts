@@ -12,6 +12,7 @@ import cpw.mods.fml.common.registry.GameData;
 import net.minecraft.block.Block;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.item.Item;
+import net.minecraft.item.ItemHoe;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntity;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * GTNH 2.9.0 工具与挖掘等级匹配器 + AoE 范围/超速秒破安全守卫。
@@ -90,10 +92,11 @@ public final class GtnhToolMatcher {
                              float digSpeed,
                              float relHardness,
                              boolean aoeTool,
-                             boolean usable) {
+                             boolean usable,
+                             boolean tinkers) {
             this.pure = new GtnhToolMatchLogic.ToolCandidate(
                     slotIndex, toolClasses, harvestLevelForReq, canHarvestBlock,
-                    effective, digSpeed, relHardness, aoeTool, usable);
+                    effective, digSpeed, relHardness, aoeTool, usable, tinkers);
         }
     }
 
@@ -325,10 +328,7 @@ public final class GtnhToolMatcher {
                                                    ItemStack st,
                                                    int prevSlot,
                                                    ItemStack prevHeld) {
-        // 同时校验基础工具可用性与剩余耐久安全下限，避免把濒临报废或已损坏的工具选作挖掘工具
-        boolean usable = isToolStackUsable(st)
-                && !ToolSet1710.isBrokenOrNearBreaking(st);
-        if (!usable) return null;
+        if (!readyForWork(st)) return null;
 
         Set<String> classes = collectToolClasses(st);
         boolean aoe = isAreaOfEffectTool(st);
@@ -392,7 +392,39 @@ public final class GtnhToolMatcher {
             return null; // 被 IguanaTweaks 禁用的工具（挖掘速度为 0！）
         }
 
-        return new ToolCandidate(slotIdx, classes, lvl, canHarvest, effective, digSpeed, relHard, aoe, true);
+        return new ToolCandidate(slotIdx, classes, lvl, canHarvest, effective, digSpeed, relHard, aoe, true,
+                isTinkersTool(st));
+    }
+
+    public static boolean isTinkersTool(ItemStack stack) {
+        return stack != null && stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool", 10);
+    }
+
+    public static boolean isTillingTool(ItemStack stack) {
+        if (stack == null || stack.getItem() == null || stack.stackSize < 1) return false;
+        // 匠魂鹤嘴锄直接调用 hoeGround，并不继承 ItemHoe。铲子和开掘铲不能翻土。
+        if (isTinkersTool(stack)) return isMattockId(ItemKeyAdapter.getCachedRegistryId(stack.getItem()));
+        return stack.getItem() instanceof ItemHoe && (!stack.isItemStackDamageable() || stack.getMaxDamage() > 1);
+    }
+
+    public static boolean isMattockId(String id) {
+        return id != null && (id.equals("TConstruct:mattock") || id.startsWith("TConstruct:mattock#tic="));
+    }
+
+    public static boolean readyForWork(ItemStack tool) {
+        return isToolStackUsable(tool) && !ToolSet1710.isBrokenOrNearBreaking(tool);
+    }
+
+    public static int preferredToolSlot(ItemStack[] bag, Predicate<ItemStack> matches) {
+        int first = SLOT_NONE;
+        for (int slot = 0, n = ProductionInventory.limit(bag); slot < n; slot++) {
+            var tool = bag[slot];
+            if (tool == null || tool.getItem() == null || tool.stackSize <= 0 || !matches.test(tool)
+                    || !readyForWork(tool)) continue;
+            if (isTinkersTool(tool)) return slot;
+            if (first == SLOT_NONE) first = slot;
+        }
+        return first;
     }
 
     /** 判断 {@code st} 是否未损坏、未被 IguanaTweaks 禁用，且（若为电动工具）仍有剩余电量（FIX-014）。 */
@@ -539,12 +571,13 @@ public final class GtnhToolMatcher {
         String want = req.requiredToolClass;
         ItemKey best = null;
         int bestPriority = -1;
+        boolean bestTinkers = false;
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
             ItemKey k = e.getKey();
             if (k == null || e.getValue() == null || e.getValue() <= 0) continue;
             ItemStack proto = ItemKeyAdapter.toStack(k);
             if (proto == null || proto.getItem() == null) continue;
-            if (!isToolStackUsable(proto)) continue;
+            if (!readyForWork(proto)) continue;
             if (isAreaOfEffectTool(proto)) continue;
             Set<String> classes = collectToolClasses(proto);
             if (!want.isEmpty() && !classes.contains(want)) continue;
@@ -576,9 +609,11 @@ public final class GtnhToolMatcher {
 
             int prio = 10 + Math.max(0, lvl) * 5;
             if ("gregtech:gt.metatool.01".equalsIgnoreCase(k.registryId)) prio += 10;
-            if (prio > bestPriority) {
+            boolean tinkers = !want.isEmpty() && !req.specialGtOrModTool && isTinkersTool(proto);
+            if (tinkers && !bestTinkers || tinkers == bestTinkers && prio > bestPriority) {
                 bestPriority = prio;
                 best = k;
+                bestTinkers = tinkers;
             }
         }
         return best;

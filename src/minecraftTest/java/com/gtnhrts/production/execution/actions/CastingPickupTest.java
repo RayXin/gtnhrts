@@ -27,14 +27,14 @@ class CastingPickupTest {
     private boolean retry() { return pickup.mayRetry(server, table, bag, true); }
 
     private void reply(Object link) {
-        CastingPickup.blockChanged(link, 1, 65, -8);
-        CastingPickup.blockChanged(link, 1, 65, -7);
+        BlockUseReceipt.blockChanged(link, 1, 65, -8);
+        BlockUseReceipt.blockChanged(link, 1, 65, -7);
     }
 
     @Test void onlyAcknowledgedUnchangedTableCanBeClickedAgain() {
         reply(new Object());
-        CastingPickup.blockChanged(server, 1, 65, -8);
-        CastingPickup.blockChanged(server, 1, 66, -8); // unrelated face
+        BlockUseReceipt.blockChanged(server, 1, 65, -8);
+        BlockUseReceipt.blockChanged(server, 1, 66, -8); // unrelated face
         for (int i = 0; i < 100; i++) assertFalse(retry());
         reply(server);
         for (int i = 1; i < CastingPickup.SETTLE_TICKS; i++) assertFalse(retry());

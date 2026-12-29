@@ -33,7 +33,9 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 /** 一次只中转一组，取出、放回分别核对背包净变化。专用仓储只接收匹配的物品。 */
 public final class WarehouseAction implements IExecutionStep {
     private final int radius;
+    private final Set<BlockPos3> selected;
     private final Predicate<ItemStack> unload;
+    private final Map<BlockPos3,ItemKey> filters;
     private final Map<BlockPos3, TileEntity> hosts = new LinkedHashMap<>();
     private final Map<BlockPos3, ChestSortAction> chests = new LinkedHashMap<>();
     private final List<BlockPos3> faces = new ArrayList<>();
@@ -43,6 +45,9 @@ public final class WarehouseAction implements IExecutionStep {
     private BlockPos3 visiting;
     private IExecutionStep step;
     private Move move;
+    private WarehouseLayout layout;
+    private BlockPos3 packTarget;
+    private Map<ItemKey,Integer> manifest;
     private int dimension, before, moved, skipped;
     private boolean finishing;
     private String noSpace;
@@ -55,9 +60,26 @@ public final class WarehouseAction implements IExecutionStep {
 
     /** 回家卸货时只移动选中的背包物品，不合并其他箱子之间的库存。 */
     public WarehouseAction(int radius, Predicate<ItemStack> unload) {
+        this(radius,unload,Set.of());
+    }
+
+    public WarehouseAction(int radius, Predicate<ItemStack> unload,Set<BlockPos3> selected) {
+        this(radius,unload,selected,Map.of());
+    }
+
+    public WarehouseAction(int radius, Predicate<ItemStack> unload, Set<BlockPos3> selected, Map<BlockPos3,ItemKey> filters) {
+        this.filters = Map.copyOf(filters);
+        this.selected = Set.copyOf(selected);
         if (radius < 1 || radius > 256) throw new IllegalArgumentException("radius");
         this.radius = radius;
         this.unload = unload;
+    }
+
+    public static WarehouseAction pack(int radius,Set<BlockPos3> positions,BlockPos3 target,Map<ItemKey,Integer> items) {
+        var action=new WarehouseAction(radius,null,positions);
+        action.packTarget=target;
+        action.manifest=new LinkedHashMap<>(items);
+        return action;
     }
 
     private static TileEntity tile(Minecraft mc, BlockPos3 pos) {
@@ -80,6 +102,7 @@ public final class WarehouseAction implements IExecutionStep {
         var seen = new LinkedHashSet<BlockPos3>();
         var positions = registry.getStationsOfType(StationType.STORAGE).stream()
                 .map(s -> s.pos).filter(p -> !WorldStation.isZeroWalkVirtualStorage(p) && p.distSq(origin) <= radius * radius)
+                .filter(p -> selected.isEmpty() || selected.contains(p))
                 .sorted(Comparator.comparingDouble(p -> p.distSq(origin))).toList();
         for (var pos : positions) {
             if (!seen.add(pos)) continue;
@@ -105,7 +128,12 @@ public final class WarehouseAction implements IExecutionStep {
     }
 
     @Override public Status tick(Minecraft mc) {
-        if (origin == null) scan(mc);
+        if (origin == null) {
+            scan(mc);
+            if (packTarget!=null && !faces.isEmpty()) return fail(mc,zhEn("请指定普通实体箱", "Select regular chests"));
+            if (!selected.isEmpty() && !selected.stream().allMatch(p -> visits.contains(p) || faces.contains(p)))
+                return fail(mc,zhEn("所选容器已变化，请重新检查仓库","Selected containers changed. Check storage again"));
+        }
         if (dimension != mc.thePlayer.dimension || mc.thePlayer.capabilities.isCreativeMode)
             return fail(mc, zhEn("请在原维度生存模式下操作", "Use survival mode in the original dimension"));
         if (step != null) return advance(mc);
@@ -116,13 +144,21 @@ public final class WarehouseAction implements IExecutionStep {
                 return Status.RUNNING;
             }
             // 补给返程只整理此次收货的箱子，不动其他箱子的摆放顺序。
-            step = new ChestSortAction(visiting, hosts.get(visiting), unload == null || finishing);
+            step = new ChestSortAction(visiting, hosts.get(visiting), packTarget==null && (unload == null || finishing));
             return Status.RUNNING;
         }
         if (chests.isEmpty() && faces.isEmpty())
             return fail(mc, zhEn("附近没有可整理的仓储，请检查范围和权限", "No accessible storage nearby. Check range and access"));
         if (!finishing) {
-            move = unload == null ? consolidate(mc) : unloadNext(mc);
+            if (packTarget!=null) {
+                String problem=checkSupplies();
+                if (problem!=null) return fail(mc,problem);
+                move=packNext();
+            } else move = unload == null ? consolidate(mc) : unloadNext(mc);
+            if (packTarget==null && unload == null && move == null && layout == null) {
+                layout = WarehouseLayout.arrange(chests.values().stream().map(ChestSortAction::box).toList());
+                move = consolidate(mc);
+            }
             if (move != null) {
                 before = StorageFetchAction.countInPlayerMainInv(mc, move.item);
                 if (move.source == null) {
@@ -144,11 +180,34 @@ public final class WarehouseAction implements IExecutionStep {
                 return Status.RUNNING;
             }
         }
+        if (packTarget!=null) {
+            var problem=checkSupplies();
+            if (problem!=null) return fail(mc,problem);
+            if (packNext()!=null) return fail(mc,zhEn("补给数量已变化，请重新核对","Supplies changed. Check the chest"));
+            text=zhEn("已核对补给箱，转入 ","Supplies verified. Moved ")+moved;
+            return Status.DONE;
+        }
         if (skipped > 0 && chests.isEmpty() && lastSkipped != null) return fail(mc, lastSkipped);
         if (noSpace != null) return fail(mc, zhEn("仓储没有可用位置，请给以下物品腾出空间 ", "Free storage space for ") + noSpace);
+        if (layout != null) {
+            int mixed = 0;
+            for (var entry : chests.entrySet()) {
+                var assigned = layout.assignments().get(entry.getKey());
+                for (var used : entry.getValue().box().used().entrySet())
+                    if (assigned != used.getKey()) mixed += used.getValue();
+            }
+            if (mixed > 0) {
+                String reason = layout.extraChests() > 0
+                        ? zhEn("按每类单独放，预计还需普通单箱 × ", "Estimated extra single chests for separate categories × ") + layout.extraChests()
+                        : zhEn("请在满箱中腾出周转空格，检查存取权限后重试", "Free a transfer slot in full chests and check access before retrying");
+                return fail(mc, zhEn("尚有 ", "Still ") + mixed + zhEn(" 格未分箱。", " slots to sort. ") + reason);
+            }
+        }
+        int local = chests.values().stream().mapToInt(box -> box.localOnly).sum();
         text = zhEn("整理完成 · 箱子 ", "Organized · Chests ") + chests.size()
                 + zhEn(" · 抽屉和桶 ", " · Drawers and barrels ") + faces.size()
-                + zhEn(" · 转入 ", " · Moved ") + moved + (skipped == 0 ? "" : zhEn(" · 跳过 ", " · Skipped ") + skipped);
+                + zhEn(" · 转入 ", " · Moved ") + moved + (skipped == 0 ? "" : zhEn(" · 跳过 ", " · Skipped ") + skipped)
+                + (layout == null || local == 0 ? "" : zhEn(" · 仅箱内整理 ", " · Sorted in place ") + local + zhEn(" 格", " slots"));
         return Status.DONE;
     }
 
@@ -174,7 +233,9 @@ public final class WarehouseAction implements IExecutionStep {
                         + (fetch ? move.source : move.target) + " " + step.getFailureReason());
             if (fetch) {
                 before = current;
-                step = PutItemAction.transfer(move.target, move.item, chests.get(move.source).samples.get(move.item), move.amount);
+                var put = PutItemAction.transfer(move.target, move.item, chests.get(move.source).samples.get(move.item), move.amount);
+                put.initializeSingle = move.item.equals(filters.get(move.target));
+                step = put;
                 return Status.RUNNING;
             }
             var src = chests.get(move.source);
@@ -187,11 +248,15 @@ public final class WarehouseAction implements IExecutionStep {
             var dst = chests.get(move.target);
             if (dst != null) {
                 int n = dst.stock.getOrDefault(move.item, 0);
-                int max = ItemKeyAdapter.toStack(move.item).getMaxStackSize();
+                var sample = src == null ? ItemKeyAdapter.toStack(move.item) : src.samples.get(move.item);
+                dst.samples.putIfAbsent(move.item, sample);
+                int max = sample.getMaxStackSize();
                 if (n == 0 || (n - 1) / max != (n + move.amount - 1) / max) dst.empty--;
                 dst.stock.merge(move.item, move.amount, Integer::sum);
                 changed.add(move.target);
             }
+            com.gtnhrts.FailureLog.event("已转移 "+move.item.displayName+" ×"+move.amount+" "
+                    +(move.source==null?"背包":move.source)+" → "+move.target+" 背包剩余 "+current);
             moved += move.amount;
             move = null;
         }
@@ -216,6 +281,44 @@ public final class WarehouseAction implements IExecutionStep {
         return null;
     }
 
+    private String checkSupplies() {
+        var target=chests.get(packTarget);
+        if (target==null || skipped>0 || chests.size()!=selected.size())
+            return zhEn("有箱子未读成功，请检查补给范围和权限","Check supply chest access");
+        int space=target.empty;
+        for (var entry:manifest.entrySet()) {
+            var key=entry.getKey();
+            int existing=target.stock.getOrDefault(key,0), need=entry.getValue()-existing;
+            if (need<=0) continue;
+            int available=0;
+            for (var box:chests.entrySet()) {
+                if (box.getKey().equals(packTarget) || !StorageAccessConfig.get().isStorageReadable(box.getKey(),origin,key)) continue;
+                available+=box.getValue().stock.getOrDefault(key,0);
+            }
+            if (available<need) return zhEn("来源箱还缺 ","Sources short of ")+key.displayName+" ×"+(need-available);
+            int limit=ItemKeyAdapter.toStack(key).getMaxStackSize();
+            space-=(entry.getValue()+limit-1)/limit-(existing+limit-1)/limit;
+            if (space<0) return zhEn("补给箱空间不足","Not enough space in the supply chest");
+        }
+        return null;
+    }
+
+    private Move packNext() {
+        for (var entry:manifest.entrySet()) {
+            var key=entry.getKey();
+            int need=entry.getValue()-chests.get(packTarget).stock.getOrDefault(key,0);
+            if (need<=0) continue;
+            for (var box:chests.entrySet()) {
+                if (box.getKey().equals(packTarget) || !StorageAccessConfig.get().isStorageReadable(box.getKey(),origin,key)) continue;
+                int stocked=box.getValue().stock.getOrDefault(key,0);
+                if (stocked<=0) continue;
+                int limit=box.getValue().samples.get(key).getMaxStackSize();
+                return new Move(box.getKey(),packTarget,key,Math.min(limit,Math.min(need,stocked)),-1);
+            }
+        }
+        return null;
+    }
+
     private Move unloadNext(Minecraft mc) {
         noSpace = null;
         for (int i = 0; i < 36; i++) {
@@ -233,16 +336,30 @@ public final class WarehouseAction implements IExecutionStep {
     private Move destination(Minecraft mc, ItemStack stack, ItemKey key, BlockPos3 source, int playerSlot) {
         for (var pos : faces) {
             if (!allowed(mc, pos)) continue;
-            var slot = StorageDrawerBridge.destination(hosts.get(pos), stack);
-            if (slot != null && slot.matches(stack)) return new Move(source, pos, key, stack.stackSize, playerSlot);
+            var view = StorageDrawerBridge.depositView(hosts.get(pos));
+            if (view==null || view.creative() || view.voidOverflow()) continue;
+            for (var slot:view.slots()) {
+                if (!slot.matches(stack) || slot.capacity()<=slot.amount()) continue;
+                var batch=stack.copy();
+                batch.stackSize=(int)Math.min(slot.capacity()-slot.amount(),stack.stackSize);
+                if ((source!=null || batch.stackSize==stack.stackSize) && StorageDrawerBridge.destination(hosts.get(pos),batch)!=null)
+                    return new Move(source,pos,key,batch.stackSize,playerSlot);
+            }
         }
-        // 同类优先集中到数量最多的箱子；相等时按第一次盘点顺序，不让两箱来回搬。
+        for (var entry:filters.entrySet()) {
+            if (!key.equals(entry.getValue()) || !allowed(mc,entry.getKey())) continue;
+            if (StorageDrawerBridge.emptySingle(hosts.get(entry.getKey()),stack)!=null)
+                return new Move(source,entry.getKey(),key,stack.stackSize,playerSlot);
+        }
         var sourceBox = chests.get(source);
-        int largest = sourceBox == null ? -1 : sourceBox.stock.getOrDefault(key, 0);
+        var group = layout == null ? null : WarehouseLayout.group(key);
+        if (layout != null && layout.assignments().get(source) == group) return null;
+        int largest = sourceBox == null || layout != null ? -1 : sourceBox.stock.getOrDefault(key, 0);
         boolean earlier = sourceBox != null;
         Move best = null;
         for (var entry : chests.entrySet()) {
             if (entry.getKey().equals(source)) { earlier = false; continue; }
+            if (layout != null && layout.assignments().get(entry.getKey()) != group) continue;
             var box = entry.getValue();
             int stored = box.stock.getOrDefault(key, 0);
             if (stored < largest || stored == largest && (!earlier || best != null)) continue;

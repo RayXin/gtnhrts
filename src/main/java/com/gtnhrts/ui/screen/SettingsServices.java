@@ -110,6 +110,10 @@ final class SettingsServices {
             RtsConfig.fullAccess = v;
             RtsConfig.save();
         });
+        r.toggle(AUTO_CLAIM_BEST_REWARDS,false,() -> RtsConfig.autoClaimBestRewards,v -> {
+            RtsConfig.autoClaimBestRewards = v;
+            RtsConfig.save();
+        });
         r.toggle(AUTO_SLEEP,false,() -> RtsConfig.autoSleep,v -> {
             RtsConfig.autoSleep = v;
             RtsConfig.save();
@@ -233,6 +237,10 @@ final class SettingsServices {
     }
 
     private void open(String target) {
+        open(target, owner::message);
+    }
+
+    static void open(String target, java.util.function.Consumer<String> notify) {
         try {
             if (target.startsWith("https://")) Desktop.getDesktop().browse(URI.create(target));
             else {
@@ -243,7 +251,7 @@ final class SettingsServices {
         } catch (Exception unavailable) {
             GuiScreen.setClipboardString(target.startsWith("https://") ? target
                     : new java.io.File(Minecraft.getMinecraft().mcDataDir,target).getAbsolutePath());
-            owner.message(zhEn("已复制地址","Address copied"));
+            notify.accept(zhEn("已复制地址","Address copied"));
         }
     }
 

@@ -3708,27 +3708,20 @@ public final class RtsCommanderBridge {
             Collection<Map.Entry<UUID, Object>> entries =
                     (Collection<Map.Entry<UUID, Object>>) questDb.getClass().getMethod("entrySet").invoke(questDb);
             List<UUID> toDetect = new ArrayList<>();
-            List<UUID> toClaim = new ArrayList<>();
             for (Map.Entry<UUID, Object> e : entries) {
                 UUID qId = e.getKey();
                 Object q = e.getValue();
                 if (q == null) continue;
                 boolean done = Boolean.TRUE.equals(q.getClass().getMethod("isComplete", UUID.class).invoke(q, playerUuid));
                 boolean unl = Boolean.TRUE.equals(q.getClass().getMethod("isUnlocked", UUID.class).invoke(q, playerUuid));
-                if (done) {
-                    boolean canClaim = Boolean.TRUE.equals(q.getClass().getMethod("canClaim", net.minecraft.entity.player.EntityPlayer.class).invoke(q, mc.thePlayer));
-                    if (canClaim) toClaim.add(qId);
-                } else if (unl) {
+                if (!done && unl) {
                     toDetect.add(qId);
                 }
             }
             if (!toDetect.isEmpty()) {
                 clsNet.getMethod("requestDetect", Collection.class).invoke(null, toDetect);
             }
-            if (!toClaim.isEmpty()) {
-                clsNet.getMethod("requestClaim", Collection.class).invoke(null, toClaim);
-            }
-            return "BQ_SWEEP detected=" + toDetect.size() + " claimed=" + toClaim.size();
+            return "BQ_SWEEP detected=" + toDetect.size();
         } catch (Throwable t) {
             return "BQ_SWEEP_ERR: " + t;
         }

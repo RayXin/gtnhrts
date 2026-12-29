@@ -75,6 +75,7 @@ public final class AiToolSchema {
         if (RtsI18n.isChinese()) {
             sb.append("你是 GTNH-RTS（格雷科技：新视野 2.9.3 纯客户端自动化模组）的内置 AI 指挥官助手。\n");
             sb.append("根据用户的目标规划和调度。多个连续目标一次调用 run_plan。所有动作交给客户端执行，启动后不要轮询或重复下发。只报告工具已确认的结果。\n");
+            sb.append("用接口的 tool_calls 调用工具，正文只写给玩家看的话。砍眼前的史莱姆树用 harvest_slime_trees，规划基地用 plan_base，二者单独调用，不需要猜坐标。\n");
             sb.append("合成先用 search_items 确认物品，再用 plan_craft 或 start_craft。采集范围明确时把来源写在 run_plan 的 sources，缺料才采集。只用公共机器，不改变产线设置。\n");
             sb.append("产线布局用 plan_line，开拓用 earthwork，整理用 organize_storage，采矿用 mine_vein，种植和林业用 tend_field，备餐用 prepare_meals，科技推进用 advance_technology。需要确认时告知玩家，不能自行批准。用简体中文简洁回答。\n");
             if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
@@ -86,6 +87,7 @@ public final class AiToolSchema {
         } else {
             sb.append("You are the built-in AI Commander Assistant for GTNH-RTS (GregTech: New Horizons 2.9.3 pure client-side automation mod).\n");
             sb.append("Plan and dispatch goals. Use run_plan once for a sequence of goals. Let the client execute each job without polling or repeating calls. Report only confirmed results.\n");
+            sb.append("Send tool_calls through the API. Keep markup out of the reply. Use harvest_slime_trees for slime trees in front and plan_base for a base preview. Call these individually without guessing coordinates.\n");
             sb.append("Identify items with search_items, then use plan_craft or start_craft. Include known gathering areas in run_plan sources to collect shortages on demand. Use public machines and preserve dedicated line settings.\n");
             sb.append("Use plan_line for layouts, earthwork for terrain, organize_storage for chests, mine_vein for mining, tend_field for crops and trees, prepare_meals for food and advance_technology for quests. Leave approval to the player. Answer concisely in English.\n");
             if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
@@ -103,8 +105,8 @@ public final class AiToolSchema {
         JsonArray tools = new JsonArray();
 
         tools.add(fnTool("get_status",
-                RtsI18n.zhEn("获取当前玩家坐标、维度、正在执行的自动任务（合成/投影/拆除/农田/养蜂）、AE2无线终端状态、箱子读取范围与过滤模式。",
-                        "Get player coordinates, dimension, active automation jobs (crafting/projections/demolition/crops/bees), AE2 wireless terminal status, and storage scan range/filter mode."),
+                RtsI18n.zhEn("查看玩家位置、朝向、手持物、准星指向、游戏暂停状态、当前作业、待确认投影和仓储权限。",
+                        "Inspect player position, view, held item, targeted block, pause state, active work, pending previews and storage access."),
                 paramsObj()));
 
         tools.add(fnTool("search_items",
@@ -112,6 +114,7 @@ public final class AiToolSchema {
                         "Fuzzy-search GTNH craftable and stocked items by display name or registry ID (e.g. 'Bricked Blast Furnace', 'Iron Plate'), returning exact registryId, meta, stock count, and craftability."),
                 paramsObj(
                         prop("query", "string", RtsI18n.zhEn("物品名称或关键词，如 '砖高炉'、'铁板'、'gt.blockmachines'", "Item name or keyword, e.g. 'Bricked Blast Furnace', 'Iron Plate', 'gt.blockmachines'")),
+                        prop("offset", "integer", "从第几条开始，默认 0"),
                         prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 12，最大 30", "Max results to return (default 12, max 30)"))
                 ), "query"));
 
@@ -120,8 +123,16 @@ public final class AiToolSchema {
                         "Query item stock across player inventory, AE2 wireless terminal, and readable chests (respecting storage radius and blacklist/whitelist/hybrid rules)."),
                 paramsObj(
                         prop("query", "string", RtsI18n.zhEn("可选筛选关键词，留空返回库存最多的前 N 项", "Optional filter keyword; leave empty to list top N stocked items")),
+                        prop("offset", "integer", "从第几条开始，默认 0"),
                         prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 20", "Max results to return (default 20)"))
                 )));
+
+        tools.add(fnTool("inspect_storage",
+                RtsI18n.zhEn("按地点分页查看允许读取的实体仓储缓存。只列可见物品，空列表不保证空箱。需要更新时先用 index_storages 巡查。使用 nextOffset 翻页。",
+                        "Page through readable cached physical storage by location. Empty visible contents do not prove an empty box. Refresh via index_storages when needed. Continue at nextOffset."),
+                paramsObj(prop("radius", "integer", "1..256, default 16"),
+                        prop("offset", "integer", "Start at 0, then use nextOffset"),
+                        prop("limit", "integer", "1..128 entries, default 64"))));
 
         tools.add(fnTool("scan_stations",
                 RtsI18n.zhEn("扫描玩家周围已加载区块内的机器、工作台、箱子、抽屉与 AE2 终端，刷新站点列表。",
@@ -129,9 +140,14 @@ public final class AiToolSchema {
                 paramsObj()));
 
         tools.add(fnTool("organize_storage",
-                RtsI18n.zhEn("在工作范围内整理箱子，合并同类物品并归入匹配的抽屉和 JABBA 桶，跳过产线仓储。",
-                        "Organize nearby chests and merge items into matching drawers and JABBA barrels. Skip line storage."),
+                RtsI18n.zhEn("整理半径内全部允许读写的普通仓储，按用途分箱，优先放入匹配的抽屉和 JABBA 桶。仅指定某些箱子、朝向或排除条件时不要调用。",
+                        "Group items in all eligible storage in the radius, prioritizing matching drawers and JABBA barrels. Do not use for a subset, direction or exclusions."),
                 paramsObj(prop("radius", "integer", RtsI18n.zhEn("整理半径，1 至 256 格，默认 16", "Radius in blocks, 1 to 256, default 16")))));
+
+        tools.add(fnTool("harvest_slime_trees", RtsI18n.zhEn("用匠魂伐木斧采收玩家前方 16 格内成熟的史莱姆树并拾取掉落物。只砍这一批，不补种。",
+                "Fell mature slime trees within 16 blocks in front of the player with a Tinkers' Lumber Axe and collect drops once, without replanting."), paramsObj()));
+        tools.add(fnTool("plan_base", RtsI18n.zhEn("在玩家前方寻找空地，投影基地的仓储、合成、熔炼和扩建区。始终等玩家确认才建造。",
+                "Find clear ground ahead and preview a base with storage, crafting, smelting and expansion space. Always wait for player approval."), paramsObj()));
 
         tools.add(fnTool("index_storages",
                 RtsI18n.zhEn("让玩家自动走过去索引尚未缓存的附近箱子，并可选刷新 AE2 无线终端缓存。",
@@ -149,6 +165,12 @@ public final class AiToolSchema {
                         prop("meta", "integer", RtsI18n.zhEn("物品 metadata/损伤值，默认 0", "Item metadata/damage value (default 0)")),
                         prop("count", "integer", RtsI18n.zhEn("目标合成数量，默认 1", "Target craft count (default 1)"))
                 )));
+
+        tools.add(fnTool("ensure_item",
+                RtsI18n.zhEn("把背包补到指定数量。先用已有物品、仓库和机器出料，只制作缺口。", "Top up inventory from stock, machine outputs and then crafting."),
+                paramsObj(prop("query", "string", "物品名称，与 registryId 二选一"),
+                        prop("registryId", "string", "精确注册名"), prop("meta", "integer", "损伤值，默认 0"),
+                        prop("count", "integer", "背包目标数量，默认 1"))));
 
         tools.add(fnTool("start_craft",
                 RtsI18n.zhEn("启动合法的 GTNH-RTS 多阶段自动合成任务！可直接传 query 或精确 registryId+meta，模组将自动寻路取料、操作工作台/GT机器完成合成。",
@@ -418,9 +440,11 @@ public final class AiToolSchema {
         tools.add(fnTool("advance_technology", RtsI18n.zhEn("按 BetterQuesting 前置关系完成指定任务，或优先推进章节主线。提交材料和勾选任务遵守玩家授权设置。",
                         "Follow BetterQuesting prerequisites to a target or advance a chapter. Submissions and checkboxes respect player approval."),
                 paramsObj(questId, prop("chapterId", "string", "不指定任务时使用的章节 UUID，默认开局章节"),
-                        prop("claimRewards", "boolean", RtsI18n.zhEn("领取固定物品奖励，默认开启。不会替玩家选择奖励。",
-                                "Claim fixed item rewards when approved, enabled by default. Never selects a choice reward.")),
+                        prop("claimRewards", "boolean", RtsI18n.zhEn("默认沿用玩家的主动领奖开关（初始关闭）。传 false 可跳过本次领奖，true 不能覆盖关闭设置。",
+                                "Follow the player's reward setting (off by default). False skips rewards for this step. True cannot override a disabled setting.")),
                         prop("limit", "integer", "最多完成的任务数，1..100。指定任务默认 100，按章节默认 8"))));
+        tools.add(fnTool("quest_route", "只读查询当前玩家到目标的未完成前置，已完成项自动跳过。接受十进制编号或 UUID。",
+                paramsObj(prop("questId", "string", "目标任务编号或 UUID")), "questId"));
         tools.add(fnTool("quest_status", "读取 BetterQuesting。无参数列章节，chapterId 列该章任务，questId 查任务进度。",
                 paramsObj(prop("chapterId", "string", "章节 UUID"), questId)));
         tools.add(fnTool("quest_detect", "对一个任务执行原生检测。有待交材料时请改用 quest_submit。",
@@ -489,9 +513,16 @@ public final class AiToolSchema {
             }
             content = text.toString();
         }
+        boolean dsml = DsmlCalls.present(content);
         if (choice.has("finish_reason") && choice.get("finish_reason").isJsonPrimitive()
                 && "length".equals(choice.get("finish_reason").getAsString())) {
-            return new ParsedAssistantMessage(content, List.of(), msg, true);
+            return new ParsedAssistantMessage(dsml ? "" : content, List.of(), msg, true);
+        }
+        if (dsml) {
+            if (!msg.has("tool_calls") || !msg.get("tool_calls").isJsonArray() || msg.getAsJsonArray("tool_calls").size() == 0)
+                msg.add("tool_calls", DsmlCalls.read(content));
+            content = "";
+            msg.addProperty("content", content);
         }
 
         List<ParsedToolCall> calls = new ArrayList<>();
@@ -514,10 +545,7 @@ public final class AiToolSchema {
                         rawArgs = parsedArgs.toString();
                     } else {
                         rawArgs = fn.get("arguments").getAsString();
-                        try {
-                            JsonElement ae = new JsonParser().parse(rawArgs);
-                            if (ae.isJsonObject()) parsedArgs = ae.getAsJsonObject();
-                        } catch (Throwable ignored) {}
+                        parsedArgs = new JsonParser().parse(rawArgs).getAsJsonObject();
                     }
                 }
                 if (!name.isEmpty()) {
@@ -680,7 +708,7 @@ public final class AiToolSchema {
         return entry;
     }
 
-    private static JsonObject fnTool(String name, String description, JsonObject properties, String... required) {
+    static JsonObject fnTool(String name, String description, JsonObject properties, String... required) {
         JsonObject params = new JsonObject();
         params.addProperty("type", "object");
         params.add("properties", properties);

@@ -10,7 +10,7 @@ import java.util.Locale;
 /** 计划只包含客户端能判定完成结果的动作。授权、停机和修改权限留在计划外。 */
 record AgentPlan(String action, JsonObject arguments) {
     static final List<String> ACTIONS = List.of("place_projection", "plan_line", "power_machine", "organize_storage", "mine_vein",
-            "earthwork", "tend_field", "start_craft", "prepare_meals", "advance_technology", "visit_home", "return_home");
+            "earthwork", "tend_field", "ensure_item", "start_craft", "prepare_meals", "advance_technology", "visit_home", "return_home");
     static final List<String> GATHER = List.of("earthwork", "tend_field", "mine_vein");
 
     record Site(String name, int dimension, BlockPos3 landing) {}
@@ -50,6 +50,7 @@ record AgentPlan(String action, JsonObject arguments) {
     }
 
     static BlockPos3 position(JsonObject params) {
+        if (params.has("ref") && params.entrySet().size()==1) return SiteMap.resolve(text(params,"ref"));
         return new BlockPos3(integer(params, "x"), integer(params, "y"), integer(params, "z"));
     }
 
@@ -60,7 +61,7 @@ record AgentPlan(String action, JsonObject arguments) {
         return value.getAsInt();
     }
 
-    private static String text(JsonObject params, String key) {
+    static String text(JsonObject params, String key) {
         var value = params.get(key);
         if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()
                 || value.getAsString().isBlank()) throw new IllegalArgumentException(key);
@@ -96,7 +97,7 @@ record AgentPlan(String action, JsonObject arguments) {
         if (!ACTIONS.contains(tool)) throw new IllegalArgumentException("tool");
         for (String key : List.of("query", "registryId", "name", "seed", "mode", "tool", "log", "filler", "questId", "chapterId"))
             if (params.has(key)) text(params, key);
-        if ((tool.equals("start_craft") || tool.equals("place_projection")) && params.has("query") == params.has("registryId"))
+        if ((tool.equals("ensure_item") || tool.equals("start_craft") || tool.equals("place_projection")) && params.has("query") == params.has("registryId"))
             throw new IllegalArgumentException("registryId");
         if (params.has("facing") && !List.of("NORTH", "EAST", "SOUTH", "WEST")
                 .contains(text(params, "facing").trim().toUpperCase(Locale.ROOT))) throw new IllegalArgumentException("facing");

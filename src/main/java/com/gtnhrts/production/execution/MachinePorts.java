@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** Physical resources of one live dispatch. Casing, coils and power hatches are not material paths. */
-final class MachinePorts {
+public final class MachinePorts {
     private MachinePorts() {}
 
     static List<WorldStation> controllers(ActiveMachineRun run) {
@@ -41,6 +41,23 @@ final class MachinePorts {
             eu += GtMachineInspector.estimateElectricDemandEuT(machine, tierEu);
         }
         return new Demand(steam, eu);
+    }
+
+    public record View(boolean connected, int steamLt, long electricEuT, Set<BlockPos3> destinations) {}
+
+    public static View inspect(World world, WorldStation machine) {
+        var ports=new HashSet<BlockPos3>();
+        addDestinations(world,machine,ports);
+        var demand=demand(machine,null,1,machine.tier);
+        boolean connected=machine.type!=StationType.GT_MULTIBLOCK ||
+                GtMachineInspector.bindingLive(world,machine.pos)
+                && (!machine.inputBuses.isEmpty() || !machine.inputHatches.isEmpty())
+                && (!machine.outputBuses.isEmpty() || !machine.outputHatches.isEmpty())
+                && machine.inputBuses.stream().allMatch(p->GtMachineInspector.liveItemBus(world,machine,p,true))
+                && machine.outputBuses.stream().allMatch(p->GtMachineInspector.liveItemBus(world,machine,p,false))
+                && machine.inputHatches.stream().allMatch(p->GtMachineInspector.liveFluidHatch(world,machine,p,true))
+                && machine.outputHatches.stream().allMatch(p->GtMachineInspector.liveFluidHatch(world,machine,p,false));
+        return new View(connected,demand.steam(),demand.electric(),Set.copyOf(ports));
     }
 
     static void reserve(ActiveMachineRun run, Set<BlockPos3> reserved) {

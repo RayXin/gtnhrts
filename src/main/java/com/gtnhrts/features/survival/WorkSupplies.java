@@ -2,7 +2,6 @@ package com.gtnhrts.features.survival;
 
 import com.gtnhrts.production.execution.AreaHarvest;
 import com.gtnhrts.production.execution.ProductionInventory;
-import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.GtnhToolMatcher;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.init.Blocks;
@@ -84,7 +83,7 @@ public enum WorkSupplies {
 
     Predicate<ItemStack> match(Need need, Predicate<ItemStack> required) {
         return switch (need) {
-            case TOOL -> s -> required.test(s) && !ToolSet1710.isBrokenOrNearBreaking(s);
+            case TOOL -> s -> required.test(s) && GtnhToolMatcher.readyForWork(s);
             case LIGHT -> WorkSupplies::torch;
             case FILL -> WorkSupplies::filler;
             case FOOD -> s -> AutoEat.edible(s) || AutoEat.healingAxe(s);

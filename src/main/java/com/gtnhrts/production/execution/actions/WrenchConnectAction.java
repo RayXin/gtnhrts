@@ -283,7 +283,7 @@ public final class WrenchConnectAction implements IExecutionStep {
         return null;
     }
 
-    private static boolean isCableTile(TileEntity te) {
+    static boolean isCableTile(TileEntity te) {
         if (te instanceof IGregTechTileEntity) {
             IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
             if (mte != null) {

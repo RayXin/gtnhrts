@@ -38,6 +38,12 @@ final class FunctionalDrawerAction {
     private final GuiClickDriver clicks;
     private Predicate<Minecraft> pending;
     private FluidExchange liquid;
+    boolean initializeSingle;
+    private FunctionalDrawer.Slot destination() {
+        var slot=StorageDrawerBridge.destination(host,batch);
+        if (slot==null && initializeSingle) return StorageDrawerBridge.emptySingle(host,batch);
+        return slot;
+    }
     private FunctionalDrawer.Tank tank;
     private FunctionalDrawer.RepeatGuard sweep;
     private ItemStack batch;
@@ -187,7 +193,7 @@ final class FunctionalDrawerAction {
                 return fail(mc, zhEn("待存物品已变化", "Selected stack changed"));
             batch = stack.copy();
             batch.stackSize = Math.min(stack.stackSize, remaining);
-            if (liquid == null && StorageDrawerBridge.destination(host, batch) == null)
+            if (liquid == null && destination() == null)
                 return fail(mc, zhEn("抽屉没有匹配的可写槽", "No matching writable drawer slot"));
             if (batch.stackSize < stack.stackSize) {
                 hotbar = -1;
@@ -208,7 +214,7 @@ final class FunctionalDrawerAction {
             } else hotbar = source;
             return Status.RUNNING;
         }
-        var destination = liquid == null ? StorageDrawerBridge.destination(host, batch) : null;
+        var destination = liquid == null ? destination() : null;
         if ((liquid == null ? destination == null : !tankReady())
                 || !ClickPrediction.same(batch, inventory.mainInventory[hotbar])
                 || TaskManager.isReservedProductionHotbarSlot(hotbar))

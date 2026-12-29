@@ -127,6 +127,7 @@ public final class PutItemAction implements IExecutionStep {
     private ItemStack terminalStack;
     private Container aeWindow;
     private final Ae2WindowCache network = new Ae2WindowCache();
+    boolean initializeSingle;
     private FunctionalDrawerAction drawer;
     private UnifiedStorageBridge.FluidExchange drain;
     private Ae2FluidTransfer aeFluid;
@@ -208,8 +209,10 @@ public final class PutItemAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 drawer = FunctionalDrawerAction.liquid(mc, targetPos, host, terminalSlot, terminalStack, clicker, tank, drain);
-            } else if (StorageDrawerBridge.hasItemFace(host))
+            } else if (StorageDrawerBridge.hasItemFace(host)) {
                 drawer = new FunctionalDrawerAction(mc, targetPos, host, itemKey, remainingCount, terminalSlot, terminalStack, clicker);
+                drawer.initializeSingle = initializeSingle;
+            }
         }
         if (drawer != null) {
             Status result = drawer.tick(mc);

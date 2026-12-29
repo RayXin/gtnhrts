@@ -90,6 +90,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         ORESIM(RtsIcons.Icon.ORESIM, "世界探索", "Exploration", true),
         TINKERS(RtsIcons.Icon.TINKERS, "匠魂工坊", "Tinkers' Workshop", true),
         WORLD(RtsIcons.Icon.WORLD, "建造与导航", "Build & Navigate", true),
+        PLANNING(RtsIcons.Icon.STEPS, "基地规划", "Base planner", true),
         TOOLS(RtsIcons.Icon.TOOLBOX, "工具", "Tools", false);
 
         static final List<Route> PRIMARY = List.of(HOME, INVENTORY, CRAFTING, QUEUE, STORAGE, TOOLS);
@@ -121,6 +122,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private final LiquidWidgets ui = new LiquidWidgets();
     private final CommanderWindow commander = new CommanderWindow();
     private final ToolShelf tools = new ToolShelf();
+    private final PlanningDesk planning = new PlanningDesk(this, ui);
     private final OrderBoard board = new OrderBoard(this);
     private final RecipeWorkspace recipes = new RecipeWorkspace(this);
     private final LiquidOverlays overlays = new LiquidOverlays();
@@ -511,6 +513,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         inBpSearch = ui.registerInput("bp_search", "",
                 RtsI18n.zhEn("搜索蓝图…", "Search blueprints…"), 40);
         workAreaPage.registerInputs();
+        planning.registerInputs();
         extraPages.registerInputs(ui);
         lastSyncedLangCode = RtsI18n.activeLanguageCode();
     }
@@ -1366,6 +1369,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             case INVENTORY, CRAFTING -> prepareCrafting(layout);
             case QUEUE -> inTree() ? recipes.view(treeMissingOnly, showTreeGraph, collapsedTreePaths)
                     : board.queueLayoutKey();
+            case PLANNING -> planning.prepare();
             case STORAGE, LINES -> workAreaPage.prepare(mx, my, bounds.w() - 2 * bounds.pad());
             case HOME -> List.of(board.layoutKey(), dashboard.layoutKey(cachedGlobalStatus.hasRecoverableJob,
                     cachedGlobalStatus.recoverableSummary));
@@ -1386,6 +1390,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             else if (layout != null) buildCrafting(k, layout);
             else if (route == Route.STORAGE || route == Route.LINES) workAreaPage.build(k);
             else if (page instanceof RecipeWorkspace.View tree) buildRecipeWorkspace(k, tree);
+            else if (route == Route.PLANNING) planning.build(k);
             else if (route == Route.TOOLS) tools.build(k, this::navigate, commander::invalidate, this::showToast);
             else k.content(k.body, this::renderStage);
         });
@@ -1826,7 +1831,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private static final Route[] NAVIGATION = {
-            Route.HOME, Route.INVENTORY, Route.CRAFTING, Route.QUEUE, Route.STORAGE, Route.TOOLS, Route.BLUEPRINTS,
+            Route.HOME, Route.INVENTORY, Route.CRAFTING, Route.QUEUE, Route.STORAGE, Route.TOOLS, Route.PLANNING, Route.BLUEPRINTS,
             Route.SPECIAL, Route.ORESIM, Route.TINKERS, Route.WORLD, Route.AI
     };
 

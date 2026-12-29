@@ -5,9 +5,6 @@ import com.gtnhrts.production.execution.gui.ClickPrediction;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.inventory.IInventory;
 import net.minecraft.item.ItemStack;
-import net.minecraftforge.common.util.ForgeDirection;
-
-import java.lang.ref.WeakReference;
 
 /**
  * TConstruct's client accepts a right click even when nothing happened on the server.
@@ -18,39 +15,17 @@ import java.lang.ref.WeakReference;
 public final class CastingPickup {
     static final int SETTLE_TICKS = 12;
     static final int MAX_ATTEMPTS = 3;
-    private static volatile WeakReference<CastingPickup> active = new WeakReference<>(null);
-
-    private final Object link;
-    private final BlockPos3 table;
-    private final BlockPos3 adjacent;
+    private final BlockUseReceipt receipt;
     private final ItemStack lower, upper;
     private final int before;
-    private boolean sawTable;
-    private volatile boolean answered;
     private boolean changed;
     private int stableTicks;
 
     CastingPickup(Object link, BlockPos3 table, int side, IInventory slots, ItemStack[] bag) {
-        this.link = link;
-        this.table = table;
-        ForgeDirection face = ForgeDirection.getOrientation(side);
-        adjacent = table.offset(face.offsetX, face.offsetY, face.offsetZ);
+        receipt = new BlockUseReceipt(link,table,side);
         lower = ItemStack.copyItemStack(slots.getStackInSlot(0));
         upper = ItemStack.copyItemStack(slots.getStackInSlot(1));
         before = count(bag);
-        // Exactly one interaction may be pending, including when other tables are cooling.
-        active = new WeakReference<>(this);
-    }
-
-    public static void blockChanged(Object link, int x, int y, int z) {
-        CastingPickup receipt = active.get();
-        if (receipt == null || receipt.answered || link == null || link != receipt.link) return;
-        if (receipt.sawTable && matches(receipt.adjacent, x, y, z)) receipt.answered = true;
-        receipt.sawTable = matches(receipt.table, x, y, z);
-    }
-
-    private static boolean matches(BlockPos3 pos, int x, int y, int z) {
-        return pos.x == x && pos.y == y && pos.z == z;
     }
 
     private int count(ItemStack[] bag) {
@@ -62,9 +37,9 @@ public final class CastingPickup {
     }
 
     boolean mayRetry(Object currentLink, IInventory slots, ItemStack[] bag, boolean idle) {
-        changed |= currentLink != link || !idle || !ClickPrediction.same(lower, slots.getStackInSlot(0))
+        changed |= !receipt.connected(currentLink) || !idle || !ClickPrediction.same(lower, slots.getStackInSlot(0))
                 || !ClickPrediction.same(upper, slots.getStackInSlot(1)) || count(bag) != before;
-        return !changed && answered && ++stableTicks >= SETTLE_TICKS;
+        return !changed && receipt.answered() && ++stableTicks >= SETTLE_TICKS;
     }
 
     static boolean fits(ItemStack[] bag, ItemStack item) {

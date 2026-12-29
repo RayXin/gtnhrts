@@ -299,6 +299,8 @@ public final class RecipeStep {
     public final int primaryOutputSlotIndex;
     public final int durationTicks;
     private int baseEUt;
+
+    public int baseEUt() { return baseEUt; }
     private EnderIoRecipe.Layout enderIo;
 
     RecipeStep withBaseEUt(int value) {
@@ -477,7 +479,7 @@ public final class RecipeStep {
         return controllerItems;
     }
 
-    String successfulRouteSignature() {
+    public String successfulRouteSignature() {
         String signature = successfulRouteSignature;
         if (signature == null) {
             signature = PinnedRecipeSpec.computeSuccessfulRouteSignature(this);

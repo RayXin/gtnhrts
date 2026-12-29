@@ -3,6 +3,7 @@ package com.gtnhrts.compat;
 import appeng.api.implementations.tiles.IMEChest;
 import appeng.api.storage.data.IAEFluidStack;
 import appeng.api.storage.data.IAEItemStack;
+import appeng.api.storage.data.IAEStack;
 import appeng.client.gui.implementations.GuiMEMonitorable;
 import appeng.client.me.ItemRepo;
 import appeng.container.implementations.ContainerMEMonitorable;
@@ -42,7 +43,7 @@ import java.util.function.Function;
 import java.util.function.ToLongFunction;
 
 /** 仅在 AE2 已加载时调用。rv3-beta-1095/1104 的 ItemList 迭代器会移除记录，不能用于旁路读取。 */
-final class Ae2Repository {
+public final class Ae2Repository {
     // 只有读取实际终端时才解析客户端 GUI 与仓库字段。
     private static final class Fields {
         static final Field REPO = GtMachineInspector.ReflectionCache.findField(GuiMEMonitorable.class, "repo");
@@ -139,6 +140,23 @@ final class Ae2Repository {
             throw new IllegalAccessException("Unsupported ME fluid list");
         }
         return list instanceof ItemList && Fields.ITEMS != null && Fields.ITEMS.get(list) instanceof Set<?> items ? items : null;
+    }
+
+    /** 保留零库存的可合成条目。直接读通道记录，避免 AE 迭代器清理原列表。 */
+    public static List<IAEStack<?>> orderable(Minecraft mc, ContainerMEMonitorable open) throws IllegalAccessException {
+        var snapshot=read(mc,open);
+        if (!snapshot.available()) throw new IllegalArgumentException("ME 终端库存未同步 "+snapshot.status());
+        var repo=(ItemRepo)Fields.REPO.get(active(mc,open));
+        var result=new ArrayList<IAEStack<?>>();
+        for (boolean fluid:new boolean[]{false,true}) {
+            if (fluid?!fluidsEnabled(mc,open):!itemsEnabled(mc,open)) continue;
+            var channel=rows(repo,fluid);
+            if (channel==null) continue;
+            for (var entry:channel)
+                if (entry instanceof IAEStack<?> stack && (stack.getStackSize()>0 || stack.isCraftable()))
+                    result.add(stack);
+        }
+        return result;
     }
 
     static Ae2Snapshot read(Minecraft mc, Container open) throws IllegalAccessException {

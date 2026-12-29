@@ -74,6 +74,8 @@ public final class MultiblockStructureExtractor {
         public final String id;
         public final String displayName;
         public final List<BlockSpec> blocks;
+        public final int maxX;
+        public final int minZ;
         public final int minY;
         public final int maxY;
         public final int sizeX;
@@ -98,6 +100,8 @@ public final class MultiblockStructureExtractor {
                     if (b.dz > maxZ) maxZ = b.dz;
                 }
             }
+            this.maxX = maxX;
+            this.minZ = minZ;
             this.minY = loY;
             this.maxY = hiY;
             this.sizeX = maxX - minX + 1;

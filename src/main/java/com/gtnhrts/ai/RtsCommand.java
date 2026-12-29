@@ -23,7 +23,7 @@ public final class RtsCommand extends CommandBase {
 
     @Override public String getCommandName() { return "rts"; }
     @Override public String getCommandUsage(ICommandSender sender) {
-        return "/rts confirm | cancel | full on | full off | stop | status | organize [radius] | visit | home [unload] | veins on | veins off | mine [x y z] | farm | grove | resin | level | meals [count] | advance [questId] | build | power | pe x y z [batches]";
+        return "/rts confirm | cancel | full on | full off | rewards on | rewards off | stop | status | organize [radius] | visit | home [unload] | veins on | veins off | mine [x y z] | farm | grove | slime | resin | level | meals [count] | advance [questId] | base | build | power | pe x y z [batches]";
     }
     @Override public int getRequiredPermissionLevel() { return 0; }
 
@@ -49,6 +49,11 @@ public final class RtsCommand extends CommandBase {
                 RtsConfig.save();
                 yield access();
             }
+            case "rewards on", "rewards off" -> {
+                RtsConfig.autoClaimBestRewards = command.equals("rewards on");
+                RtsConfig.save();
+                yield rewards();
+            }
             case "stop" -> {
                 TaskManager.get().stopAll(true);
                 yield zhEn("已停止自动任务", "Automation stopped");
@@ -60,7 +65,7 @@ public final class RtsCommand extends CommandBase {
                 String detail = BuildReview.waiting() ? BuildReview.prompt() : job != null
                         ? job.getPlan().target.displayName + " × " + job.getPlan().targetCount + "  " + job.getCurrentStepText()
                         : tasks.getLastNotice();
-                yield access() + "  " + progress + detail;
+                yield access() + "  " + rewards() + "  " + progress + detail;
             }
             default -> start(sender, args);
         };
@@ -73,6 +78,10 @@ public final class RtsCommand extends CommandBase {
         String tool;
         try {
             switch (args[0]) {
+                case "base", "slime" -> {
+                    if (args.length != 1) return getCommandUsage(sender);
+                    tool = args[0].equals("base") ? "plan_base" : "harvest_slime_trees";
+                }
                 case "visit" -> {
                     if (args.length != 6) throw new IllegalArgumentException("visit");
                     tool = "visit_home";
@@ -195,6 +204,11 @@ public final class RtsCommand extends CommandBase {
         if (args.length > 8) params.addProperty("tool", args[8]);
         if (args.length > 9) params.addProperty("log", args[9]);
         return new AgentPlan("tend_field", params);
+    }
+
+    private static String rewards() {
+        return RtsConfig.autoClaimBestRewards ? zhEn("主动领取最佳奖励已开启", "Auto-claim best rewards on")
+                : zhEn("主动领取最佳奖励已关闭", "Auto-claim best rewards off");
     }
 
     private static String access() {

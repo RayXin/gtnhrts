@@ -43,7 +43,8 @@ class AiApiIntegrationTest {
     @Test
     void toolSchemasAndFuzzySearchScoreChineseGtnhItems() {
         JsonArray tools = AiToolSchema.buildOpenAiToolsJson();
-        assertEquals(41, tools.size());
+        assertEquals(46, tools.size());
+        var names = new java.util.HashSet<String>();
 
         boolean hasStartCraft = false;
         boolean hasSearchItems = false;
@@ -57,6 +58,7 @@ class AiApiIntegrationTest {
             assertEquals("function", t.get("type").getAsString());
             JsonObject fn = t.getAsJsonObject("function");
             String name = fn.get("name").getAsString();
+            assertTrue(names.add(name), name);
             assertFalse(fn.get("description").getAsString().isEmpty());
             assertTrue(fn.get("parameters").isJsonObject());
             if ("run_plan".equals(name)) {
@@ -66,6 +68,7 @@ class AiApiIntegrationTest {
                 assertEquals("object", fields.getAsJsonObject("arguments").get("type").getAsString());
                 for (var key : item.getAsJsonArray("required")) assertTrue(fields.has(key.getAsString()));
                 var values = fields.getAsJsonObject("tool").getAsJsonArray("enum").toString();
+                assertTrue(values.contains("ensure_item"));
                 assertTrue(values.contains("mine_vein"));
                 assertTrue(values.contains("visit_home"));
                 assertTrue(values.contains("return_home"));
@@ -89,6 +92,7 @@ class AiApiIntegrationTest {
             if ("tc4_solve_research".equals(name)) hasTc4 = true;
             if ("oresim_mine_vein".equals(name)) hasOreSim = true;
         }
+        assertTrue(names.containsAll(List.of("plan_base", "harvest_slime_trees", "organize_storage", "inspect_storage")));
         assertTrue(hasStartCraft && hasSearchItems && hasConfigureStorage
                 && hasCrops && hasBees && hasTc4 && hasOreSim);
 
@@ -273,7 +277,10 @@ class AiApiIntegrationTest {
             HttpResp toolsResp = httpRequest("GET", base + "/api/v1/tools", "Bearer secret-token-123", null);
             assertEquals(200, toolsResp.code);
             JsonObject toolsJson = new JsonParser().parse(toolsResp.body).getAsJsonObject();
-            assertEquals(AiToolSchema.getExposedToolCount(), toolsJson.getAsJsonArray("tools").size());
+            var local = new java.util.HashSet<String>();
+            for (var tool : toolsJson.getAsJsonArray("tools"))
+                assertTrue(local.add(tool.getAsJsonObject().getAsJsonObject("function").get("name").getAsString()));
+            assertTrue(local.containsAll(java.util.List.of("get_status","quest_workshop","process_balance","trial_batch","machine_visit")));
 
             // 4. POST /api/v1/tools/call 可正常分发执行 start_craft
             HttpResp callResp = httpRequest("POST", base + "/api/v1/tools/call", "Bearer secret-token-123",

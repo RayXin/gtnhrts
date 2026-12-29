@@ -35,6 +35,7 @@ public final class RtsConfig {
     public static boolean autoSleep;
     public static boolean autoEat = true;
     public static boolean fullAccess = false;
+    public static boolean autoClaimBestRewards = false;
     public static int eatAt = 16;
     public static String homeCommand = "/home home";
     public static String backCommand = "/back";
@@ -179,8 +180,10 @@ public final class RtsConfig {
             allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may place scaffold blocks.");
             autoSleep = cfg.getBoolean("autoSleep", "survival", false, "Use a nearby bed at night when idle in the Overworld.");
-            autoEat = cfg.getBoolean("autoEat", "survival", true, "Eat safe food when hungry.");
-            fullAccess = cfg.getBoolean("fullAccess", "agent", false, "Automatically approve layouts, tool materials, quest submissions, checkboxes and fixed item rewards.");
+            autoEat = cfg.getBoolean("autoEat", "survival", true, "Eat between automated field work steps when the player is idle.");
+            fullAccess = cfg.getBoolean("fullAccess", "agent", false, "Automatically approve layouts, tool materials, quest submissions and checkboxes.");
+            autoClaimBestRewards = cfg.getBoolean("autoClaimBestRewards", "agent", false,
+                    "Automatically select and claim rewards during quest progression, independently of full access.");
             eatAt = cfg.getInt("eatAt", "survival", 16, 1, 19, "Eat at or below this many food points out of 20.");
             homeCommand = cfg.getString("homeCommand", "survival", "/home home", "Command to reach the supply base.");
             backCommand = cfg.getString("backCommand", "survival", "/back", "Command to return to the work site.");
@@ -316,6 +319,7 @@ public final class RtsConfig {
             cfg.get("survival", "autoSleep", false).set(autoSleep);
             cfg.get("survival", "autoEat", true).set(autoEat);
             cfg.get("agent", "fullAccess", false).set(fullAccess);
+            cfg.get("agent", "autoClaimBestRewards", false).set(autoClaimBestRewards);
             cfg.get("survival", "eatAt", 16).set(eatAt);
             cfg.get("survival", "homeCommand", "/home home").set(homeCommand);
             cfg.get("survival", "backCommand", "/back").set(backCommand);

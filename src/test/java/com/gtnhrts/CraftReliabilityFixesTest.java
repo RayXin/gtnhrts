@@ -1179,10 +1179,10 @@ class CraftReliabilityFixesTest {
                 new com.gtnhrts.production.execution.GtnhToolMatchLogic.BlockRequirement("pickaxe", -1, "", false, false, true);
         GtnhToolMatchLogic.ToolCandidate ironCrowbarSlot7 =
                 new GtnhToolMatchLogic.ToolCandidate(
-                        7, crowbarClasses, -1, true, true, 6.0F, 0.067F, false, true);
+                        7, crowbarClasses, -1, true, true, 6.0F, 0.067F, false, true, false);
         GtnhToolMatchLogic.ToolCandidate flintPickaxeSlot8 =
                 new GtnhToolMatchLogic.ToolCandidate(
-                        8, pickaxeClasses, 1, true, true, 4.0F, 0.044F, false, true);
+                        8, pickaxeClasses, 1, true, true, 4.0F, 0.044F, false, true, true);
 
         GtnhToolMatchLogic.MatchResult resWithBoth =
                 GtnhToolMatchLogic.selectBestTool(

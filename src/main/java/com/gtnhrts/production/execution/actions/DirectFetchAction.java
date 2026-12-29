@@ -66,6 +66,8 @@ public final class DirectFetchAction implements IExecutionStep {
         return (long) now - before == requested - remaining();
     }
 
+    public int received() { return requested - remaining(); }
+
     public String progress() {
         int left = remaining();
         String unit = target.isFluid() ? " mB" : "";

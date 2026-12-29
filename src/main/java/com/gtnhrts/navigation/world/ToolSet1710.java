@@ -43,57 +43,48 @@ public final class ToolSet1710 {
         } catch (Throwable ignored) {}
 
         int bestSlot = singleBlock ? -1 : origSlot;
-        boolean bestCanHarvest = false;
+        int bestRank = -1;
         float bestRate = -1.0F;
-
-        if (onClientMainThread) {
-            try {
-                for (int slot = 0; slot < 9; slot++) {
-                    ItemStack stack = player.inventory.getStackInSlot(slot);
-                    if (stack != null && stack.getItem() instanceof ItemSword) {
-                        continue;
-                    }
-                    if (isBrokenOrNearBreaking(stack) || (singleBlock && GtnhToolMatcher.isAreaOfEffectTool(stack))) {
-                        continue;
-                    }
-                    player.inventory.currentItem = slot;
-                    boolean canHarvest = block.getMaterial().isToolNotRequired()
-                            || ForgeHooks.canHarvestBlock(block, player, meta);
-                    float rate = computeBreakRatePerTick(player, world, block, meta, x, y, z, stack, canHarvest);
-                    if (rate <= 0.0F || (singleBlock && !canHarvest && !player.capabilities.isCreativeMode)) {
-                        continue;
-                    }
-                    if ((canHarvest && !bestCanHarvest) || (canHarvest == bestCanHarvest && rate > bestRate)) {
-                        bestCanHarvest = canHarvest;
-                        bestRate = rate;
-                        bestSlot = slot;
-                    }
-                }
-            } finally {
-                player.inventory.currentItem = origSlot;
-            }
-        } else {
+        try {
             for (int slot = 0; slot < 9; slot++) {
                 ItemStack stack = player.inventory.getStackInSlot(slot);
-                if (stack != null && stack.getItem() instanceof ItemSword) {
-                    continue;
+                if (stack != null && (stack.getItem() instanceof ItemSword || !GtnhToolMatcher.readyForWork(stack)
+                        || singleBlock && GtnhToolMatcher.isAreaOfEffectTool(stack))) continue;
+                boolean canHarvest;
+                float rate;
+                if (onClientMainThread) {
+                    player.inventory.currentItem = slot;
+                    canHarvest = block.getMaterial().isToolNotRequired()
+                            || ForgeHooks.canHarvestBlock(block, player, meta);
+                    rate = computeBreakRatePerTick(player, world, block, meta, x, y, z, stack, canHarvest);
+                } else {
+                    canHarvest = canStackHarvestBlockReadOnly(block, meta, stack);
+                    rate = computeStackBreakRateReadOnly(player, block, meta, hardness, stack, canHarvest);
                 }
-                if (isBrokenOrNearBreaking(stack) || (singleBlock && GtnhToolMatcher.isAreaOfEffectTool(stack))) {
-                    continue;
-                }
-                boolean canHarvest = canStackHarvestBlockReadOnly(block, meta, stack);
-                float rate = computeStackBreakRateReadOnly(player, block, meta, hardness, stack, canHarvest);
-                if (rate <= 0.0F || (singleBlock && !canHarvest && !player.capabilities.isCreativeMode)) {
-                    continue;
-                }
-                if ((canHarvest && !bestCanHarvest) || (canHarvest == bestCanHarvest && rate > bestRate)) {
-                    bestCanHarvest = canHarvest;
+                if (rate <= 0.0F || singleBlock && !canHarvest && !player.capabilities.isCreativeMode) continue;
+                int rank = harvestRank(block, meta, stack, canHarvest);
+                if (rank > bestRank || rank == bestRank && rate > bestRate) {
+                    bestRank = rank;
                     bestRate = rate;
                     bestSlot = slot;
                 }
             }
+        } finally {
+            if (onClientMainThread) player.inventory.currentItem = origSlot;
         }
         return bestSlot;
+    }
+
+    private static int harvestRank(Block block, int meta, ItemStack stack, boolean canHarvest) {
+        if (!canHarvest) return 0;
+        if (!GtnhToolMatcher.isTinkersTool(stack)) return 1;
+        // 草、火把等可以徒手敲掉，避免给不对口的工具加分。
+        var required = block.getHarvestTool(meta);
+        if (required != null && !required.isEmpty()) {
+            var classes = stack.getItem().getToolClasses(stack);
+            return classes != null && classes.contains(required) ? 2 : 1;
+        }
+        return stack.getItem().getDigSpeed(stack, block, meta) > 1.05F ? 2 : 1;
     }
 
     /**

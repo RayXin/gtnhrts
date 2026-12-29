@@ -16,6 +16,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class MixinGuiScreen {
     @Inject(method = "handleMouseInput", at = @At("HEAD"), cancellable = true, require = 0)
     private void gtnhrts$handleDynamicIslandClick(CallbackInfo ci) {
+        if (org.lwjgl.input.Mouse.getEventButtonState() || org.lwjgl.input.Mouse.getEventDWheel()!=0)
+            com.gtnhrts.ai.Harness.manualWindowInput();
         GuiScreen self = (GuiScreen) (Object) this;
         if (StandaloneQuantityPickerOverlay.get().handleGuiMouseInput(self)) {
             ci.cancel();
@@ -28,6 +30,7 @@ public class MixinGuiScreen {
 
     @Inject(method = "handleKeyboardInput", at = @At("HEAD"), cancellable = true, require = 0)
     private void gtnhrts$handleStandalonePickerKeyboard(CallbackInfo ci) {
+        if (org.lwjgl.input.Keyboard.getEventKeyState()) com.gtnhrts.ai.Harness.manualWindowInput();
         if (StandaloneQuantityPickerOverlay.get()
                 .handleGuiKeyboardInput((GuiScreen) (Object) this)) {
             ci.cancel();

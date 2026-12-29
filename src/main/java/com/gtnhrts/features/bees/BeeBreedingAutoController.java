@@ -9,6 +9,11 @@ import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.WalkAndOpenAction;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.MaterialReserves;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import net.minecraft.client.Minecraft;
@@ -102,6 +107,12 @@ public final class BeeBreedingAutoController {
     private final GuiClickDriver clicker = new GuiClickDriver();
     private int scanCooldown;
     private int generationsCompleted;
+    private final Set<BlockPos3> awaitingQueen = new HashSet<>();
+    private Container activeWindow;
+    private boolean completed, missingApiary;
+
+    public boolean completed() { return completed; }
+    public boolean missingApiary() { return isActive() && missingApiary; }
     private String statusText = "__IDLE__";
 
     public int getGenerationsCompleted() {
@@ -197,6 +208,8 @@ public final class BeeBreedingAutoController {
             return false;
         }
         stop();
+        generationsCompleted = 0;
+        completed = missingApiary = false;
         this.targetSpecies = speciesName.trim();
         this.homeAnchor = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         this.apiaryCooldownUntilMs.clear();
@@ -214,6 +227,7 @@ public final class BeeBreedingAutoController {
         boolean wasActive = isActive();
         phase = Phase.IDLE;
         activeApiaryPos = null;
+        awaitingQueen.clear();
         apiaryCooldownUntilMs.clear();
         attemptedOutputSlots.clear();
         if (walkAction != null) {
@@ -223,8 +237,11 @@ public final class BeeBreedingAutoController {
         clicker.clear();
         if (wasActive) {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
-            HeadlessContainerHelper.closeServerContainerSafely(Minecraft.getMinecraft());
+            Minecraft mc=Minecraft.getMinecraft();
+            if (activeWindow!=null && HeadlessContainerHelper.getOpenServerContainer(mc)==activeWindow)
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
         }
+        activeWindow=null;
         statusText = "__STOPPED__";
     }
 
@@ -239,9 +256,13 @@ public final class BeeBreedingAutoController {
                 }
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 List<BlockPos3> apiaries = findNearbyApiaries(mc.theWorld, homeAnchor, 20, feet);
-                if (apiaries.isEmpty()) {
+                for (int i=apiaries.size()-1;i>=0;i--) {
+                    if (!StorageAccessConfig.get().isStationPermitted(apiaries.get(i),feet)) apiaries.remove(i);
+                }
+                missingApiary = apiaries.isEmpty();
+                if (missingApiary) {
                     statusText = RtsI18n.zhEn(
-                            "养蜂育种: 附近未找到蜂箱/工业蜂箱/蜂房",
+                            "养蜂育种: 附近未找到获准使用的蜂箱或蜂房",
                             "Bee breeding: no Apiary / Industrial Apiary / Alveary found nearby");
                     scanCooldown = 40;
                     return;
@@ -285,6 +306,7 @@ public final class BeeBreedingAutoController {
                     phase = Phase.SCAN_AND_PICK_APIARY;
                 } else if (st == IExecutionStep.Status.DONE) {
                     attemptedOutputSlots.clear();
+                    activeWindow=HeadlessContainerHelper.getOpenServerContainer(mc);
                     phase = Phase.OPERATE_APIARY;
                 }
                 break;
@@ -292,41 +314,42 @@ public final class BeeBreedingAutoController {
 
             case OPERATE_APIARY: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open == null) {
+                if (open == null || open!=activeWindow) {
+                    clicker.clear();
+                    activeWindow=null;
                     phase = Phase.SCAN_AND_PICK_APIARY;
                     scanCooldown = 20;
+                    return;
+                }
+                if (!ChestWindowSync.received(open)) {
+                    statusText=RtsI18n.zhEn("等待蜂箱同步","Waiting for bee housing inventory");
+                    return;
+                }
+                if (clicker.isIdle() && (PassiveBlacklistStore.get().isBlacklisted(activeApiaryPos)
+                        || !StorageAccessConfig.get().isStationPermitted(activeApiaryPos,InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) {
+                    phase=Phase.CLOSING;
+                    return;
+                }
+                Housing hive=housing(open);
+                if (hive==null || hive.tile()!=mc.theWorld.getTileEntity(activeApiaryPos.x,activeApiaryPos.y,activeApiaryPos.z)) {
+                    stop();
+                    statusText=RtsI18n.zhEn("蜂箱窗口已改变", "Bee housing window changed");
                     return;
                 }
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                     clicker.tick(mc);
                     return;
                 }
-
-                // 按 slotIndex 正确解析非玩家背包的蜂箱槽位（注意 Forestry 会将玩家槽位 0..35 排在最前面！）：
-                // Forestry 蜂箱/大型蜂箱/蜂房：0=蜂后/公主蜂, 1=雄蜂, 2..8=产出槽, 9..11=巢框槽
-                // Gendustry 工业蜂箱：        0=蜂后/公主蜂, 1=雄蜂, 2..5=升级槽（严禁触碰！）, 6..14=产出槽
-                boolean isGendustry = open.getClass().getName().toLowerCase().contains("gendustry");
-                int outMin = isGendustry ? 6 : 2;
-                int outMax = isGendustry ? 14 : 8;
-                Slot queenSlot = null;
-                Slot droneSlot = null;
-                List<Slot> outputSlots = new ArrayList<>();
-                for (Object obj : open.inventorySlots) {
-                    if (!(obj instanceof Slot)) continue;
-                    Slot s = (Slot) obj;
-                    if (ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
-                    int idx = s.getSlotIndex();
-                    if (idx == 0 && queenSlot == null) {
-                        queenSlot = s;
-                    } else if (idx == 1 && droneSlot == null) {
-                        droneSlot = s;
-                    } else if (idx >= outMin && idx <= outMax) {
-                        outputSlots.add(s);
+                Slot queenSlot=hive.queen(), droneSlot=hive.drone();
+                List<Slot> outputSlots=hive.outputs();
+                var current=inspectBee(queenSlot.getStack(),queenSlot.slotNumber);
+                if (awaitingQueen.contains(activeApiaryPos)) {
+                    if (current!=null && current.queen) {
+                        awaitingQueen.remove(activeApiaryPos);
+                        generationsCompleted++;
+                    } else if (current==null) {
+                        awaitingQueen.remove(activeApiaryPos);
                     }
-                }
-                if (queenSlot == null || droneSlot == null) {
-                    phase = Phase.CLOSING;
-                    return;
                 }
 
                 // 1. 每个槽位仅尝试一次将产物收入玩家背包（防止满背包时以 20Hz 高频狂点刷屏！）
@@ -343,7 +366,14 @@ public final class BeeBreedingAutoController {
                     }
                 }
 
-                // 2. 若蜂箱当前为空（无在位蜂后/公主蜂），则挑选最优公主蜂 + 雄蜂配对放入！
+                if (current!=null && current.queen) {
+                    var errors=hive.errors();
+                    if (errors!=null && !errors.isEmpty()) {
+                        statusText="蜂箱 "+activeApiaryPos+" "+String.join(", ",errors);
+                    } else statusText=RtsI18n.zhEn("等待蜂后产出 ","Waiting for queen ")+activeApiaryPos;
+                    phase=Phase.CLOSING;
+                    return;
+                }
                 if (!queenSlot.getHasStack()) {
                     List<BeeBreedingPlanner.BeeCandidate> invBees = collectBeesFromOpenContainer(open);
                     Set<String> owned = BeeBreedingPlanner.collectOwnedSpeciesFromPool(invBees);
@@ -356,6 +386,7 @@ public final class BeeBreedingAutoController {
                         }
                     }
                     if (hasPureP && hasPureD) {
+                        completed = true;
                         statusText = RtsI18n.zhEn(
                                 "育种完成！已获得纯种 [" + targetSpecies + "] 公主蜂与雄蜂！",
                                 "Breeding complete! Obtained purebred [" + targetSpecies + "] Princess & Drone!");
@@ -377,6 +408,13 @@ public final class BeeBreedingAutoController {
                     }
 
                     BeeBreedingPlanner.PairChoice choice = BeeBreedingPlanner.chooseBestPair(invBees, pA, pB, stepTarget);
+                    if (choice==null && awaitingQueen.isEmpty()
+                            && findNearbyApiaries(mc.theWorld,homeAnchor,20).size()==1) {
+                        stop();
+                        statusText=RtsI18n.zhEn("没有可用的亲本组合，请核对蜂种、预留和背包空间",
+                                "No usable breeding pair. Check species, reserves and space.");
+                        return;
+                    }
                     if (choice != null) {
                         Slot srcP = findSlotByNumber(open, choice.princess.slotIndex);
                         if (srcP != null) {
@@ -390,7 +428,7 @@ public final class BeeBreedingAutoController {
                 } else if (!droneSlot.getHasStack()) {
                     // 公主蜂已装入 queenSlot -> 将已打开容器中的候选池严格过滤为仅雄蜂，
                     // 以 loadedP 作为池中唯一公主蜂，并将隐性基因 secondarySpecies 一并纳入已拥有物种集合！
-                    BeeBreedingPlanner.BeeCandidate loadedP = inspectBee(queenSlot.getStack(), queenSlot.slotNumber);
+                    BeeBreedingPlanner.BeeCandidate loadedP=current;
                     if (loadedP != null && loadedP.princess && !loadedP.queen) {
                         List<BeeBreedingPlanner.BeeCandidate> pool = BeeBreedingPlanner.buildDroneOnlyPoolForLoadedPrincess(
                                 loadedP, collectBeesFromOpenContainer(open));
@@ -406,7 +444,7 @@ public final class BeeBreedingAutoController {
                             Slot srcD = findSlotByNumber(open, choice.drone.slotIndex);
                             if (srcD != null) {
                                 clicker.enqueueMoveExact(open, srcD, droneSlot, 1);
-                                generationsCompleted++;
+                                awaitingQueen.add(activeApiaryPos);
                                 return;
                             }
                         }
@@ -419,7 +457,7 @@ public final class BeeBreedingAutoController {
 
             case CLOSING: {
                 Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null) {
+                if (open != null && open==activeWindow) {
                     if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                         clicker.tick(mc);
                         return;
@@ -429,6 +467,7 @@ public final class BeeBreedingAutoController {
                 if (activeApiaryPos != null) {
                     apiaryCooldownUntilMs.put(activeApiaryPos, System.currentTimeMillis() + PER_APIARY_COOLDOWN_MS);
                 }
+                activeWindow=null;
                 attemptedOutputSlots.clear();
                 scanCooldown = 2;
                 phase = Phase.SCAN_AND_PICK_APIARY;
@@ -457,6 +496,50 @@ public final class BeeBreedingAutoController {
             }
         }
         return false;
+    }
+
+    public record Housing(TileEntity tile,Slot queen,Slot drone,List<Slot> outputs) {
+        public List<String> errors() {
+            try {
+                Object logic=Class.forName("forestry.api.core.IErrorLogicSource").getMethod("getErrorLogic").invoke(tile);
+                var states=(Collection<?>)Class.forName("forestry.api.core.IErrorSource").getMethod("getErrorStates").invoke(logic);
+                var name=Class.forName("forestry.api.core.IErrorState").getMethod("getUniqueName");
+                List<String> result=new ArrayList<>();
+                for (Object state:states) result.add((String)name.invoke(state));
+                return result;
+            } catch (ReflectiveOperationException | IllegalArgumentException | LinkageError unavailable) {
+                return null;
+            }
+        }
+    }
+
+    // Forestry 按 inventory index 编号，玩家背包有时排在前面。工业蜂箱的 2..5 是升级槽。
+    public static Housing housing(Container open) {
+        if (open==null) return null;
+        String name=open.getClass().getName();
+        boolean industrial=name.equals("net.bdew.gendustry.machines.apiary.ContainerApiary");
+        TileEntity tile;
+        try {
+            if (industrial) {
+                tile=(TileEntity)open.getClass().getMethod("te").invoke(open);
+            } else if (name.equals("forestry.apiculture.gui.ContainerBeeHousing") || name.equals("forestry.apiculture.gui.ContainerAlveary")) {
+                var field=Class.forName("forestry.core.gui.ContainerTile").getDeclaredField("tile");
+                field.setAccessible(true);
+                tile=(TileEntity)field.get(open);
+            } else return null;
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            return null;
+        }
+        Slot queen=null, drone=null;
+        List<Slot> outputs=new ArrayList<>();
+        for (Object obj:open.inventorySlots) {
+            if (!(obj instanceof Slot slot) || ContainerSlotAdapter.isPlayerInventorySlot(slot)) continue;
+            int i=slot.getSlotIndex();
+            if (i==0 && queen==null) queen=slot;
+            else if (i==1 && drone==null) drone=slot;
+            else if (industrial ? i>=6 && i<=14 : i>=2 && i<=8) outputs.add(slot);
+        }
+        return tile==null || queen==null || drone==null ? null : new Housing(tile,queen,drone,List.copyOf(outputs));
     }
 
     public static List<BlockPos3> findNearbyApiaries(World world, BlockPos3 center, int radius) {
@@ -519,13 +602,15 @@ public final class BeeBreedingAutoController {
 
     private static List<BeeBreedingPlanner.BeeCandidate> collectBeesFromOpenContainer(Container open) {
         List<BeeBreedingPlanner.BeeCandidate> out = new ArrayList<>();
+        var mc=Minecraft.getMinecraft();
+        var free=MaterialReserves.get().available(mc,StationRegistry.get().getAvailableStockReadOnly(mc.thePlayer));
         for (Object obj : open.inventorySlots) {
             if (!(obj instanceof Slot)) continue;
             Slot s = (Slot) obj;
             if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
             if (!s.getHasStack()) continue;
             BeeBreedingPlanner.BeeCandidate bc = inspectBee(s.getStack(), s.slotNumber);
-            if (bc != null) out.add(bc);
+            if (bc!=null && free.getOrDefault(ItemKeyAdapter.fromStack(s.getStack()),0)>0) out.add(bc);
         }
         return out;
     }
@@ -538,9 +623,10 @@ public final class BeeBreedingAutoController {
             Object bee = mGetMember.invoke(beeRoot, stack);
             Object typeEnum = mGetType.invoke(beeRoot, stack);
             if (bee == null || typeEnum == null) return null;
-            String tName = typeEnum.toString().toUpperCase();
-            boolean isPrincess = tName.contains("PRINCESS");
-            boolean isQueen = tName.contains("QUEEN");
+            String tName=typeEnum instanceof Enum<?> e?e.name():typeEnum.toString();
+            boolean isPrincess="PRINCESS".equals(tName);
+            boolean isQueen="QUEEN".equals(tName);
+            if (!isPrincess && !isQueen && !"DRONE".equals(tName)) return null;
             Method isAnalyzedM = mBeeIsAnalyzed != null ? mBeeIsAnalyzed : (mBeeIsAnalyzed = bee.getClass().getMethod("isAnalyzed"));
             Method getGenomeM = mBeeGetGenome != null ? mBeeGetGenome : (mBeeGetGenome = bee.getClass().getMethod("getGenome"));
             boolean analyzed = Boolean.TRUE.equals(isAnalyzedM.invoke(bee));

@@ -331,7 +331,8 @@ public final class ProjectionRenderer {
                 showAccess && (mc.currentScreen instanceof BuilderScreen || binding != null || unified != null)
                         ? activeWorkAreas : List.of();
 
-        if (projections.isEmpty() && hoverPreviewPos == null && activeMbPreview == null && !hasToolOverlay
+        var markers = BuildReview.markers(mc.theWorld);
+        if (markers.isEmpty() && projections.isEmpty() && hoverPreviewPos == null && activeMbPreview == null && !hasToolOverlay
                 && demolitions.isEmpty() && located == null
                 && (!showAccess || (passiveOverlay.isEmpty() && deniedOverlay.isEmpty() && allowedOverlay.isEmpty()))
                 && workAreas.isEmpty() && productionLines.isEmpty() && machineIo == null && unified == null) {
@@ -673,6 +674,20 @@ public final class ProjectionRenderer {
                 }
             }
         }
+        for (var marker : markers) {
+            var p = marker.pos();
+            double margin = marker.blocked()?-.015:.16;
+            addWireBox(tess,p.x+margin,p.y+margin,p.z+margin,p.x+1-margin,p.y+1-margin,p.z+1-margin,
+                    marker.blocked()?1F:.22F,marker.blocked()?.32F:.9F,marker.blocked()?.22F:1F,.96F);
+        }
+        var base = BuildReview.base(mc.theWorld);
+        var zones = base == null ? List.<BaseLayout.Zone>of() : base.zones();
+        for (var zone : zones) {
+            var a = zone.a();
+            var b = zone.b();
+            addHorizontalRing(tess, Math.min(a.x, b.x) + .06, Math.min(a.z, b.z) + .06,
+                    Math.max(a.x, b.x) + .94, Math.max(a.z, b.z) + .94, a.y + .035, .43F, .94F, 1F, .95F);
+        }
         tess.draw();
 
         if (located != null) {
@@ -689,35 +704,51 @@ public final class ProjectionRenderer {
                     r.maxX + 1.04, r.maxY + 1.04, r.maxZ + 1.04, red, green, .32F, 1F);
             tess.draw();
         }
-        if (BuildReview.waiting()) drawMachineNames(mc);
+        for (var marker : markers) {
+            var p = marker.pos();
+            if (!marker.label().isBlank() && mc.renderViewEntity.getDistanceSq(p.x+.5,p.y+.5,p.z+.5)<32*32)
+                drawLabel(mc,marker.label(),p.x+.5,p.y+1.24,p.z+.5,2.2);
+        }
+        if (BuildReview.waiting()) {
+            GL11.glEnable(GL11.GL_DEPTH_TEST);
+            for (var zone : zones) {
+                var a = zone.a();
+                var b = zone.b();
+                drawLabel(mc, zone.name(), (a.x + b.x + 1) * .5, a.y + 1.45, (a.z + b.z + 1) * .5, 2.4);
+            }
+            drawMachineNames(mc);
+        }
         GL11.glDepthMask(true);
         GL11.glPopAttrib();
         GL11.glPopMatrix();
     }
 
     private static void drawMachineNames(Minecraft mc) {
-        var camera = RenderManager.instance;
-        var font = mc.fontRenderer;
-        GL11.glEnable(GL11.GL_DEPTH_TEST);
         for (var g : BuildReview.ghosts(mc.theWorld)) {
             if (!"gregtech:gt.blockmachines".equals(g.itemKey.registryId)
                     || mc.renderViewEntity.getDistanceSq(g.pos.x + .5, g.pos.y + .5, g.pos.z + .5) > 24 * 24) continue;
             String name = g.itemKey.displayName;
             if (g.setup != null && g.setup.circuit > 0) name += "  §e#" + g.setup.circuit;
-            int width = font.getStringWidth(name);
-            double scale = Math.min(.022, 1.45 / (width + 6));
-            GL11.glPushMatrix();
             // 相邻设备只隔一格，错开名称高度，给电路编号留出位置。
             double lift = ((g.pos.x ^ g.pos.z) & 1) * .36;
-            GL11.glTranslated(g.pos.x + .5, g.pos.y + 1.28 + lift, g.pos.z + .5);
-            GL11.glRotatef(-camera.playerViewY, 0, 1, 0);
-            GL11.glRotatef(camera.playerViewX, 1, 0, 0);
-            GL11.glScaled(-scale, -scale, scale);
-            net.minecraft.client.gui.Gui.drawRect(-width / 2 - 3, -2, width / 2 + 3, font.FONT_HEIGHT + 2, 0xDA0F222B);
-            GL11.glEnable(GL11.GL_TEXTURE_2D);
-            font.drawString(name, -width / 2, 0, 0xFFEBFCFF);
-            GL11.glPopMatrix();
+            drawLabel(mc, name, g.pos.x + .5, g.pos.y + 1.28 + lift, g.pos.z + .5, 1.45);
         }
+    }
+
+    private static void drawLabel(Minecraft mc, String name, double x, double y, double z, double maxWidth) {
+        var camera = RenderManager.instance;
+        var font = mc.fontRenderer;
+        int width = font.getStringWidth(name);
+        double scale = Math.min(.022, maxWidth / (width + 6));
+        GL11.glPushMatrix();
+        GL11.glTranslated(x, y, z);
+        GL11.glRotatef(-camera.playerViewY, 0, 1, 0);
+        GL11.glRotatef(camera.playerViewX, 1, 0, 0);
+        GL11.glScaled(-scale, -scale, scale);
+        net.minecraft.client.gui.Gui.drawRect(-width / 2 - 3, -2, width / 2 + 3, font.FONT_HEIGHT + 2, 0xDA0F222B);
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        font.drawString(name, -width / 2, 0, 0xFFEBFCFF);
+        GL11.glPopMatrix();
     }
 
     private BlockPos getCachedGhostPos(GhostProjection p) {

@@ -30,6 +30,7 @@ import net.minecraft.item.ItemStack;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 
 /** 在客户端线程读取当前玩家的任务副本，操作由 BetterQuesting 服务端验收。 */
@@ -44,6 +45,7 @@ final class BetterQuestingTools {
         UUID user = QuestingAPI.getQuestingUUID(player);
         JsonObject result = new JsonObject();
         result.addProperty("ok", true);
+        if ("quest_route".equals(tool)) return route(user, args);
         if ("quest_status".equals(tool) && !args.has("questId")) {
             if (args.has("chapterId")) {
                 UUID id = UUID.fromString(args.get("chapterId").getAsString());
@@ -168,6 +170,33 @@ final class BetterQuestingTools {
             out.add("items", items);
         }
         return out;
+    }
+
+    private static JsonObject route(UUID user, JsonObject args) {
+        if (!args.has("questId")) return error("需要目标任务编号");
+        var target = LiveQuestBook.id(args.get("questId").getAsString());
+        if (!QuestDatabase.INSTANCE.containsKey(target)) return error("找不到目标任务");
+        var path = LiveQuestBook.route(List.of(target), Map.of(), user);
+        var result = new JsonObject();
+        result.addProperty("ok", true);
+        result.addProperty("remaining", path.steps().size());
+        result.addProperty("completed", QuestDatabase.INSTANCE.values().stream().filter(q -> q.isComplete(user)).count());
+        result.addProperty("total", QuestDatabase.INSTANCE.size());
+        var steps = new JsonArray();
+        for (var node : path.steps()) {
+            var quest = QuestDatabase.INSTANCE.get(node.id());
+            var item = summary(node.id(), quest, user);
+            item.addProperty("name", LiveQuestBook.title(node.id(), quest));
+            item.addProperty("number", LiveQuestBook.number(node.id()));
+            item.addProperty("url", com.gtnhrts.production.recipe.BrowserRecipes.quest(node.id()).toASCIIString());
+            item.addProperty("automatic", node.automatic());
+            item.addProperty("manualBranch", path.blocked().contains(node.id()));
+            if (path.branches().containsKey(node.id()))
+                item.addProperty("selectedPrerequisite", path.branches().get(node.id()).toString());
+            steps.add(item);
+        }
+        result.add("steps", steps);
+        return result;
     }
 
     private static JsonObject error(String message) {

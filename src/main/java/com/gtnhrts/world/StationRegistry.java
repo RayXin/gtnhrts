@@ -1,5 +1,7 @@
 package com.gtnhrts.world;
 
+import com.gtnhrts.compat.Kitchen;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
@@ -172,6 +174,7 @@ public final class StationRegistry {
     }
 
     public void clear() {
+        MachineSurvey.clear();
         lastStationScanFeet = null;
         lastMachineCheckNanos = 0;
         controllerCursor = 0;
@@ -286,6 +289,8 @@ public final class StationRegistry {
         File routesDir = new File(mc.mcDataDir, "config/gtnhrts/successful_routes");
         ProductionQueue.get().useSuccessfulRecipeWorld(new File(routesDir, worldKey + ".json"));
         ProductionQueue.get().useQueueWorld(new File(mc.mcDataDir, "config/gtnhrts/queues/" + worldKey + ".json"));
+        com.gtnhrts.production.recipe.MaterialReserves.get().useWorld(
+                new File(mc.mcDataDir, "config/gtnhrts/reserves/" + worldKey + ".json"));
     }
 
     /** 在退出存档或断开服务器连接时，立即将待写入的存储缓存变更刷入磁盘。 */
@@ -298,6 +303,7 @@ public final class StationRegistry {
         StorageAccessConfig.get().clearMemory();
         JobRecoveryManager.get().clearMemoryCache();
         ProductionQueue.get().useQueueWorld(null);
+        com.gtnhrts.production.recipe.MaterialReserves.get().useWorld(null);
         ProductionQueue.get().useSuccessfulRecipeWorld(null);
         lastDimension = Integer.MIN_VALUE;
         lastWorldKey = "";
@@ -353,6 +359,7 @@ public final class StationRegistry {
     }
 
     private void forgetRemovedStation(BlockPos3 pos) {
+        MachineSurvey.forget(pos);
         invalidateStorageSnapshot(pos);
         StorageAccessConfig.get().rememberChestPartner(pos, null);
         stations.remove(pos);
@@ -802,6 +809,7 @@ public final class StationRegistry {
             if (previous != null && (previous.type == StationType.GT_MULTIBLOCK
                     || previous.type == StationType.GT_SINGLEBLOCK || previous.type == StationType.VANILLA_FURNACE
                     || previous.type == StationType.ENDER_IO)) {
+                MachineSurvey.forget(pos);
                 allDiscoveredStations.remove(pos);
                 stations.remove(pos);
                 bumpStorageRevision();
@@ -1544,6 +1552,12 @@ public final class StationRegistry {
             if (clsName.contains("FramingTable")) {
                 return null;
             }
+            String device=Kitchen.kind(clsName);
+            if (Kitchen.storage(device)) {
+                var other=Kitchen.partner(te);
+                if (other!=null && pos.y>other.y) return null;
+                return WorldStation.storage(pos,resolveStorageDisplayName(world,pos,(IInventory)te));
+            }
             if (StorageTilePolicy.isGenericStorageClassName(clsName)) {
                 String name = resolveStorageDisplayName(world, pos, (IInventory) te);
                 return WorldStation.storage(pos, name);
@@ -1567,6 +1581,8 @@ public final class StationRegistry {
 
         public static boolean isGenericStorageClassName(String clsName) {
             if (clsName == null || clsName.isEmpty() || clsName.contains("FramingTable") || isMeDrive(clsName)) return false;
+            // 厨房不参加普通仓库的自动整理。
+            if (clsName.startsWith("net.blay09.mods.cookingforblockheads.")) return false;
             String lower = clsName.toLowerCase(java.util.Locale.ROOT);
             return lower.contains("chest") || lower.contains("barrel") || lower.contains("drawer")
                     || lower.contains("crate") || lower.contains("cabinet") || lower.contains("storage")
@@ -2176,7 +2192,7 @@ public final class StationRegistry {
     }
 
     private BlockPos3 currentPartner(World world, BlockPos3 pos, TileEntity te) {
-        if (!(te instanceof net.minecraft.tileentity.TileEntityChest)) return null;
+        if (!(te instanceof net.minecraft.tileentity.TileEntityChest)) return Kitchen.partner(te);
         BlockPos3 paired = findPairedDoubleChestPos(world, pos);
         StorageObservation old = observations.get(pos);
         if (paired == null) {
@@ -2744,6 +2760,10 @@ public final class StationRegistry {
      * 采用短 TTL（250ms）+ 背包槽位快照 + {@link StorageAccessConfig#getRevision()} 版本缓存，
      * 避免高频查询时反复扫描 36 个玩家槽位、格式化状态字符串或遍历数百个容器。
      */
+    public Map<ItemKey,Integer> planningStock(Minecraft mc) {
+        return com.gtnhrts.production.recipe.MaterialReserves.get().available(mc,getAvailableStockReadOnly(mc.thePlayer));
+    }
+
     public Map<ItemKey, Integer> collectAvailableStock(EntityPlayerSP player) {
         ensureAvailableStockCached(
                 player,

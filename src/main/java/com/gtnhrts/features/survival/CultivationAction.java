@@ -1,6 +1,7 @@
 package com.gtnhrts.features.survival;
 
 import com.gtnhrts.production.execution.AreaHarvest;
+import com.gtnhrts.production.execution.GtnhToolMatcher;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
@@ -9,6 +10,7 @@ import com.gtnhrts.production.execution.actions.CollectDropsAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.MineBlockAction;
 import com.gtnhrts.production.execution.actions.StorageFetchAction;
+import com.gtnhrts.production.execution.actions.StorageSearch;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -16,7 +18,6 @@ import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemBlock;
-import net.minecraft.item.ItemHoe;
 import net.minecraft.item.ItemStack;
 import net.minecraft.world.World;
 import net.minecraftforge.common.IPlantable;
@@ -41,10 +42,18 @@ public final class CultivationAction implements FieldAction {
     private final Set<BlockPos3> roots = new LinkedHashSet<>();
     private Phase phase = Phase.SCAN;
     private IExecutionStep step;
+    private StorageSearch hoes;
     private BlockPos3 at;
     private BlockPos3 trimming;
     private int rounds, planted, harvested, wait, attempts, original = -1;
     private String problem = "";
+    private java.util.function.BooleanSupplier quota;
+    private boolean planting;
+
+    public CultivationAction until(java.util.function.BooleanSupplier enough) {
+        quota=enough;
+        return this;
+    }
 
     public CultivationAction(WorkArea area, int passes, ItemStack seed, String tool, String log) {
         this(area, passes, seed, tool, log, tool.isEmpty() ? WorkSupplies.FARM : WorkSupplies.FORESTRY);
@@ -70,6 +79,7 @@ public final class CultivationAction implements FieldAction {
     @Override public String toolId() { return tool; }
     @Override public WorkSupplies supplies() { return work; }
     @Override public BlockPos3 focus() { return at; }
+    @Override public boolean betweenSteps() { return step == null; }
     @Override public boolean canPause() { return !(step instanceof StorageFetchAction); }
 
     private boolean trunk(World w, BlockPos3 p) {
@@ -165,6 +175,11 @@ public final class CultivationAction implements FieldAction {
         if (original < 0) original = mc.thePlayer.inventory.currentItem;
         if (wait > 0) { wait--; return Status.RUNNING; }
         if (step != null) return advance(mc);
+        // 必须完成本次砍伐的补种再停，不能让下一棵树抢在核对产量之前开工。
+        if (quota!=null && !planting && quota.getAsBoolean()) {
+            cancel(mc);
+            return Status.DONE;
+        }
         var w = mc.theWorld;
         if (cells.isEmpty()) {
             if ((forest() || work == WorkSupplies.RESIN) && rounds > 0) {
@@ -209,9 +224,15 @@ public final class CultivationAction implements FieldAction {
         if (current == Blocks.air && seed != null) {
             var below = w.getBlock(at.x, at.y - 1, at.z);
             if (!forest() && (below == Blocks.dirt || below == Blocks.grass) && plant(w, at) != Blocks.nether_wart) {
-                int slot = WorkSupplies.find(mc.thePlayer.inventory.mainInventory, s -> s != null
-                        && s.getItem() instanceof ItemHoe && !ToolSet1710.isBrokenOrNearBreaking(s));
-                if (slot < 0) return fail(zhEn("需要一把锄头 ", "Need a hoe at ") + at);
+                int slot = GtnhToolMatcher.preferredToolSlot(mc.thePlayer.inventory.mainInventory,
+                        GtnhToolMatcher::isTillingTool);
+                if (slot < 0) {
+                    if (hoes == null) hoes = StorageSearch.forTool(GtnhToolMatcher::isTillingTool);
+                    var replacement = hoes.inWorkspace(mc, 1);
+                    if (replacement == null) return fail(zhEn("需要一把锄头 ", "Need a hoe at ") + at);
+                    return start(Phase.FETCH, replacement);
+                }
+                hoes = null;
                 return start(Phase.TILL, new TendCropAction(at.down(), mc.thePlayer.inventory.mainInventory[slot].copy(), Blocks.farmland));
             }
             if (soil(w, at)) {
@@ -298,12 +319,14 @@ public final class CultivationAction implements FieldAction {
             return start(Phase.COLLECT, new CollectDropsAction(new BlockPos3(trimming.x, at.y, trimming.z), 3));
         }
         if (finished == Phase.FELL) {
+            planting=true;
             harvested++;
             wait = 15;
             return start(Phase.COLLECT, new CollectDropsAction(at, 4));
         }
         if (finished == Phase.HARVEST) harvested++;
         if (finished == Phase.PLANT) {
+            planting=false;
             if (mc.theWorld.getBlock(at.x, at.y, at.z) != plant(mc.theWorld, at))
                 return fail(zhEn("补种未确认 ", "Replant not confirmed at ") + at);
             planted++;

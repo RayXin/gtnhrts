@@ -549,10 +549,9 @@ public final class MineBlockAction implements IExecutionStep {
             }
         }
         if (selectedKind != null) {
-            for (int i = 0; i < com.gtnhrts.production.execution.ProductionInventory.limit(player.inventory.mainInventory); i++) {
-                var tool = player.inventory.mainInventory[i];
-                if (tool != null && !GtnhToolMatcher.isAreaOfEffectTool(tool) && selectedKind.test(tool) && !ToolSet1710.isBrokenOrNearBreaking(tool)) return equip(mc, i);
-            }
+            int slot = GtnhToolMatcher.preferredToolSlot(player.inventory.mainInventory,
+                    tool -> selectedKind.test(tool) && !GtnhToolMatcher.isAreaOfEffectTool(tool));
+            if (slot >= 0) return equip(mc, slot);
             failureReason = RtsI18n.zhEn("缺少可用工具 ", "Missing usable tool ") + toolLabel;
             return Status.FAILED;
         }

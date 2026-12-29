@@ -178,6 +178,24 @@ RTS 自动测试存档、UI 临时世界和抽屉墙沙盒使用存档内的测�
 
 ## 在本机验证
 
+本项目默认最多同时使用两个 Gradle Worker，构建结束后退出守护进程。需要同时跑多项检查时可以在同一个 Gradle 命令里列出任务。
+
+### 开发客户端热替换
+
+在单独的 Prism 实例里使用文件名以 `-harness-dev.jar` 结尾的开发模组和独立的本机接口端口。下列命令里的 `H` 指向该实例的游戏目录，`JAR` 为同名的新版开发模组文件路径。使用 JDK 17，在仓库根目录执行。
+
+1. 客户端关闭时运行 `node tools/harness-dev.mjs setup "$H"`。只给开发实例追加命令输出的 JVM 启动参数。
+2. 启动前在游戏目录的 `gtnhrts-e2e.trigger` 写入 `loopback:25566`。端口按测试服修改，启动时读取一次，自动连接本机测试服。看到 `harness-dev/result.txt` 中的 `READY` 表示热替换可用。需要关闭时在游戏目录新建空文件 `gtnhrts-e2e.stop`。
+3. 修改方法后，用与该实例相同的开发版本执行 `./gradlew --offline -PrtsPackageVersion=0.2.0.3-harness-dev reobfJar`，然后运行 `node tools/harness-dev.mjs reload "$H" "$JAR"`。Windows 使用 `.\gradlew.bat`。独立回归命令为 `node --test tools/harness-dev.test.mjs`。
+
+`APPLIED n` 表示本次替换了 n 个类。新调用使用新实现，正在执行的栈帧和已有对象保留。更新仅在本进程有效。类结构、未加载类、资源或启动补丁有变化时会返回 `RESTART`，整批保留旧实现。合并这些变化后，在下次启动前更新独立实例里的开发模组。工具不会自动重启游戏，也不开放调试端口。
+
+启动时已启用 `loopback` 的客户端可用游戏目录下的一次性空文件触发回归。断线后创建 `gtnhrts-e2e.reconnect` 重连原测试服，在死亡界面创建 `gtnhrts-e2e.respawn` 触发重生。打开容器时创建 `gtnhrts-e2e.takeover` 触发与键鼠相同的接管处理，可检查窗口归属和旧核对号。它不模拟物理按键。热替换不会重新执行类初始化，新增参数注册需要下次冷启动。
+
+开发版本的 `harnessServerFixture` 任务从重映射产物中只提取本地服测试代码，生成 `build/harness/gtnhrts-lab-server.jar`。测试服需绑定 `127.0.0.1`，显式启用 `-Dgtnhrts.lab=true`，测试角色为 `HarnessDev`。仅服务器控制台可用 `harnesslab screen`、`harnesslab inventory` 和 `harnesslab stock` 核对服务端窗口、背包、测试设备和 ME 库存。`harnesslab ae` 会在独立测试平台放置设备，`harnesslab bees` 会发放蜜蜂，只用于隔离测试世界。
+
+### 编译和单测
+
 仓库的 Gradle 守护进程使用 [Java 25](gradle/gradle-daemon-jvm.properties)，项目的 [编译工具链](gradle.properties) 和 [测试进程](addon.gradle) 使用 Java 17。首次运行需要下载构建插件、Minecraft 和模组依赖。
 
 普通单测放在 [src/test/java](src/test/java)。直接使用 Minecraft 物品栈、NBT 的兼容性测试放在 [src/minecraftTest/java](src/minecraftTest/java)。Gradle 的 `test` 任务会运行这两组测试，无需启动游戏。

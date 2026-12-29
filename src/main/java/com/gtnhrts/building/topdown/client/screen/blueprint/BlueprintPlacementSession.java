@@ -285,11 +285,7 @@ final class BlueprintPlacementSession {
             }
             output = rotateFace(ForgeDirection.getOrientation(face), ForgeDirection.UNKNOWN, y, x, z);
         }
-        return new BlueprintSetup(circuit == 0 ? -1 : circuit,
-                !bus && tag.getBoolean("mFluidTransfer"), !bus && tag.getBoolean("mItemTransfer"),
-                !bus && tag.hasKey("rtsWorking", 99) ? tag.getBoolean("rtsWorking") : null,
-                !bus && tag.hasKey("rtsMuffled", 99) ? tag.getBoolean("rtsMuffled") : null,
-                output, Collections.emptyList(), covers);
+        return BlueprintSetup.controls(tag, output, covers);
     }
 
     /** 朝向是一个方向向量，沿用方块坐标的旋转次序，不加锚点位移。 */
