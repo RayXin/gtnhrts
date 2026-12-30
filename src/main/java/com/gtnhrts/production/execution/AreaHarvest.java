@@ -83,7 +83,8 @@ public final class AreaHarvest {
             blocks.add(p);
             if (scope.counts.test(p)) targets.add(p);
         }
-        if (!targets.contains(center) || targets.size() > scope.limit) return null;
+        // 探巷的落锤点可以是夹石，采矿配额只计算命中的目标矿。
+        if (!blocks.contains(center) || targets.size() > scope.limit) return null;
         return new Strike(side, List.copyOf(blocks), List.copyOf(targets));
     }
 

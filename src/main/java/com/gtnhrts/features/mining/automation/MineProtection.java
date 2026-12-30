@@ -10,7 +10,10 @@ import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockFalling;
 import net.minecraft.client.Minecraft;
+import net.minecraft.entity.EnumCreatureType;
+import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemBlock;
+import net.minecraft.world.SpawnerAnimals;
 import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
 import net.minecraftforge.common.util.ForgeDirection;
@@ -89,43 +92,44 @@ public final class MineProtection implements IExecutionStep {
         return new MineProtection(mc, false, wall.air(at) ? List.of(at.up(), at) : List.of(at.up()));
     }
 
+    private record Floor(World world, Block stoneTorch) implements MineLighting.Floor {
+        public boolean clear(BlockPos3 p) {
+            if (!world.blockExists(p.x, p.y, p.z)) return false;
+            Block b = world.getBlock(p.x, p.y, p.z);
+            return b == Blocks.torch || b == stoneTorch || world.isAirBlock(p.x, p.y, p.z);
+        }
+
+        public boolean support(BlockPos3 p) {
+            return world.blockExists(p.x, p.y, p.z) && World.doesBlockHaveSolidTopSurface(world, p.x, p.y, p.z);
+        }
+
+        public int light(BlockPos3 p) {
+            return world.getSavedLightValue(EnumSkyBlock.Block, p.x, p.y, p.z);
+        }
+
+        public boolean spawnable(BlockPos3 p) {
+            return SpawnerAnimals.canCreatureTypeSpawnAtLocation(EnumCreatureType.monster, world, p.x, p.y, p.z);
+        }
+    }
+
     public static MineProtection inspect(Minecraft mc, BlockPos3 target, BlockPos3 ore, Set<BlockPos3> trail) {
         var player = mc.thePlayer;
         var world = mc.theWorld;
         if (!player.onGround || player.isInWater() || player.capabilities.isFlying) return null;
         var feet = InputOverrideHandler.getPlayerFeet(player);
         var tunnel = new Tunnel(world, trail, player.boundingBox);
-        if (!tunnel.solid(feet.down()) || tunnel.solid(feet)) return null;
-        int block = world.getSavedLightValue(EnumSkyBlock.Block, feet.x, feet.y, feet.z);
+        var floor = new Floor(world, Block.getBlockFromName("TConstruct:decoration.stonetorch"));
+        if (!floor.support(feet.down()) || !floor.clear(feet)) return null;
+        var breach = TunnelSafety.breach(tunnel, feet, target);
+        if (!breach.isEmpty()) return new MineProtection(mc, false, breach);
         int sun = world.provider.hasNoSky ? 0 : world.getSavedLightValue(EnumSkyBlock.Sky, feet.x, feet.y, feet.z)
                 - world.skylightSubtracted;
-        if (!TunnelSafety.needsTorch(feet, ore, sun) || block >= 11 && hasTorch(world, feet)) {
-            var breach = TunnelSafety.breach(tunnel, feet, target);
-            return breach.isEmpty() ? null : new MineProtection(mc, false, breach);
-        }
-        if (tunnel.air(feet)) return new MineProtection(mc, true, List.of(feet));
-        for (var dir : ForgeDirection.VALID_DIRECTIONS) {
-            if (dir.offsetY != 0) continue;
-            var at = feet.offset(dir.offsetX, 0, dir.offsetZ);
-            if (tunnel.air(at) && tunnel.solid(at.down()) && !at.equals(target))
-                return new MineProtection(mc, true, List.of(at));
-        }
-        return new MineProtection(mc, true, List.of());
-    }
-
-    /** 岩浆和发光矿也会照亮隧道。采掉矿石后仍要有稳定光源。 */
-    private static boolean hasTorch(World world, BlockPos3 feet) {
-        var stoneTorch = Block.getBlockFromName("TConstruct:decoration.stonetorch");
-        for (int dx = -4; dx <= 4; dx++) for (int dy = -2; dy <= 3; dy++) {
-            int reach = 4 - Math.abs(dx) - Math.abs(dy);
-            for (int dz = -reach; dz <= reach; dz++) {
-                int x = feet.x + dx, y = feet.y + dy, z = feet.z + dz;
-                if (!world.blockExists(x, y, z)) continue;
-                var b = world.getBlock(x, y, z);
-                if (b == net.minecraft.init.Blocks.torch || b == stoneTorch) return true;
-            }
-        }
-        return false;
+        if (!TunnelSafety.needsTorch(feet, ore, sun)) return null;
+        var site = MineLighting.choose(floor, feet, at -> !at.equals(target) && !at.equals(ore)
+                && tunnel.air(at) && tunnel.solid(at.down()) && world.getTileEntity(at.x, at.y - 1, at.z) == null
+                && StorageAccessConfig.get().allowsFieldChange(at)
+                && InputOverrideHandler.findReachableBlockSideHit(mc, at.down(), ForgeDirection.UP, false) != null);
+        return site == null ? null : new MineProtection(mc, true, List.of(site));
     }
 
     @Override public Status tick(Minecraft mc) {

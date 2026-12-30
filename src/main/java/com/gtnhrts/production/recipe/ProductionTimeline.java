@@ -23,11 +23,14 @@ public final class ProductionTimeline {
 
     private static final Object PLAYER = new Object();
     private final Step[] steps;
+    private final long[] end;
     private final long remaining;
     private final int bottleneck;
     private final boolean overdue;
 
     public Step step(int index) { return steps[index]; }
+    /** 只用于预览，材料依赖和同机占用解除后的预计开工时间。 */
+    public long startAfterTicks(int index) { return Math.max(0, end[index] - steps[index].remaining); }
     public long remainingTicks() { return remaining; }
     public int bottleneck() { return bottleneck; }
     public boolean overdue() { return overdue; }
@@ -65,7 +68,7 @@ public final class ProductionTimeline {
         // can use an idle processor before a job still waiting for a different machine.
         var dependents = new ArrayList<List<Integer>>(n);
         var waiting = new int[n];
-        var end = new long[n];
+        end = new long[n];
         var previous = new int[n];
         Arrays.fill(previous, -1);
         for (int i = 0; i < n; i++) dependents.add(new ArrayList<>());

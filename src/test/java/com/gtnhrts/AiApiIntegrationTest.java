@@ -280,7 +280,10 @@ class AiApiIntegrationTest {
             var local = new java.util.HashSet<String>();
             for (var tool : toolsJson.getAsJsonArray("tools"))
                 assertTrue(local.add(tool.getAsJsonObject().getAsJsonObject("function").get("name").getAsString()));
-            assertTrue(local.containsAll(java.util.List.of("get_status","quest_workshop","process_balance","trial_batch","machine_visit")));
+            assertTrue(local.containsAll(java.util.List.of("get_status","quest_workshop","process_balance","trial_batch","machine_visit","check_light")));
+            var queries = new java.util.HashSet<String>();
+            for (var query : toolsJson.getAsJsonArray("queries")) queries.add(query.getAsString());
+            assertTrue(queries.contains("check_light"));
 
             // 4. POST /api/v1/tools/call 可正常分发执行 start_craft
             HttpResp callResp = httpRequest("POST", base + "/api/v1/tools/call", "Bearer secret-token-123",

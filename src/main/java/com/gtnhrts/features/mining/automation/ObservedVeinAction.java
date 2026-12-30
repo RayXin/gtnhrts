@@ -24,6 +24,7 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** 从已加载的露头沿相邻矿石推进。只清理阻挡开采或拾取的天然岩石。 */
 public final class ObservedVeinAction implements FieldAction {
+    private static final int CONFIRM_TICKS = 10;
     private final int limit;
     private BlockPos3 start;
     private final java.util.ArrayDeque<BlockPos3> alternatives = new java.util.ArrayDeque<>();
@@ -43,7 +44,7 @@ public final class ObservedVeinAction implements FieldAction {
     private BlockPos3 dropSource;
     private BlockPos3 waitingDrop;
     private boolean finalSweep;
-    private int mined, skipped, ticks, clearances, stranded;
+    private int mined, skipped, ticks, clearances, stranded, confirmTicks;
     private String problem = "";
 
     private ObservedVeinAction(BlockPos3 start, int limit, OreQuota quota) {
@@ -57,7 +58,7 @@ public final class ObservedVeinAction implements FieldAction {
 
     public void preserve(MineProtection protection) { protection.protectSeal(sealed); }
 
-    private static boolean ore(World world, BlockPos3 pos) {
+    static boolean ore(World world, BlockPos3 pos) {
         if (!world.blockExists(pos.x, pos.y, pos.z)) return false;
         var block = world.getBlock(pos.x, pos.y, pos.z);
         if (block instanceof BlockOre || block == Blocks.redstone_ore || block == Blocks.lit_redstone_ore
@@ -221,7 +222,7 @@ public final class ObservedVeinAction implements FieldAction {
                 if (open == null) continue;
                 clearances++;
                 waitingDrop = drop;
-                begin(new VeinRoute.Step(open, true));
+                begin(mc, new VeinRoute.Step(open, true));
                 return Status.RUNNING;
             }
             dropSource = null;
@@ -256,16 +257,21 @@ public final class ObservedVeinAction implements FieldAction {
                 }
                 return finishAt(feet);
             }
-            begin(next);
+            begin(mc, next);
         }
         if (!world.blockExists(target.x, target.y, target.z)) return fail(zhEn("目标区块已卸载", "Target chunk unloaded"));
         if (!world.isAirBlock(target.x, target.y, target.z) && !stillValid(world, feet)) return skip(mc);
         if (++ticks > 600) return fail(zhEn("采矿超时 ", "Timed out mining ") + target);
-        var status = breaking.tick(mc);
-        if (status == Status.FAILED) return breaking.unreachable() ? skip(mc) : fail(breaking.getFailureReason());
-        if (status == Status.DONE) {
-            if (!world.isAirBlock(target.x, target.y, target.z)) return fail(zhEn("服务器未确认采矿 ", "Mining unconfirmed at ") + target);
-            complete(world);
+        if (confirmTicks == 0) {
+            var status = breaking.tick(mc);
+            if (status == Status.FAILED) return breaking.unreachable() ? skip(mc) : fail(breaking.getFailureReason());
+            if (status == Status.RUNNING) return Status.RUNNING;
+        }
+        // 客户端破块动画完成后，服务端仍可能先回传原矿。只等方块同步，期间不再挥镐。
+        if (world.isAirBlock(target.x, target.y, target.z)) complete(world);
+        else if (++confirmTicks >= CONFIRM_TICKS) {
+            if (mined == 0 && !alternatives.isEmpty()) return skip(mc);
+            return fail(zhEn("服务器未确认采矿 ", "Mining unconfirmed at ") + target);
         }
         return Status.RUNNING;
     }
@@ -281,19 +287,18 @@ public final class ObservedVeinAction implements FieldAction {
         return Status.RUNNING;
     }
 
-    private void begin(VeinRoute.Step step) {
+    private void begin(Minecraft mc, VeinRoute.Step step) {
         target = step.pos();
         headroom = step.headroom();
         breaking = new MineBlockAction(target, false, true).preserveTerrain().requireMatchedTool();
         if (!headroom) {
-            var mc = Minecraft.getMinecraft();
             World world = mc.theWorld;
             breaking.inArea(new AreaHarvest.Scope(AreaHarvest.Tool.HAMMER, p ->
                     start.distSq(p) <= 64 * 64 && !sealed.contains(p)
                             && !unsafe(world, InputOverrideHandler.getPlayerFeet(mc.thePlayer), p)
                             && (ore(world, p) || rock(world, p)), p -> ore(world, p), limit - mined));
         }
-        ticks = 0;
+        ticks = confirmTicks = 0;
     }
 
     private void complete(World world) {
@@ -333,7 +338,7 @@ public final class ObservedVeinAction implements FieldAction {
             pickup.cancel(mc);
             pickup = CollectDropsAction.atMine(dropSource, finalSweep ? 5 : 2);
         }
-        if (breaking != null) {
+        if (breaking != null && confirmTicks == 0) {
             breaking.cancel(mc);
             if (mc.theWorld.blockExists(target.x, target.y, target.z)
                     && mc.theWorld.isAirBlock(target.x, target.y, target.z)) complete(mc.theWorld);

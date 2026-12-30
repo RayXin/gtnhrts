@@ -8,10 +8,10 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** Shared labels for the NEI order sheet and live queue. All durations are game ticks. */
-final class OrderTiming {
+public final class OrderTiming {
     private OrderTiming() {}
 
-    static String duration(long ticks) {
+    public static String duration(long ticks) {
         return clock(ticks <= 0 ? 0 : 1 + (ticks - 1) / 20);
     }
 
@@ -28,7 +28,7 @@ final class OrderTiming {
         return (live ? zhEn("剩余约 ", "Left ~") : zhEn("预计 ", "Est. ")) + duration(time.remainingTicks());
     }
 
-    static String bottleneck(ProductionPlan plan, ProductionTimeline time) {
+    public static String bottleneck(ProductionPlan plan, ProductionTimeline time) {
         int index = time.bottleneck();
         if (index < 0) return "";
         var stage = plan.stages.get(index);

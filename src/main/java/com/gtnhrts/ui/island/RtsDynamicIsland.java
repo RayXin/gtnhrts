@@ -273,10 +273,12 @@ public final class RtsDynamicIsland {
             }
             float noticeAlpha = hasNotice ? Layout.computeNoticeAlpha(now, noticeStartedAt, noticeExpiresAt) : 0;
             boolean taskCard = surface == IslandLayout.Surface.TASK;
-            double targetW = expanded ? CARD_W : taskCard ? (report.alert() ? 426 : 374)
+            boolean production = taskCard && taskDetails.production() != null;
+            double targetW = expanded ? CARD_W : production ? ProductionPanel.WIDTH : taskCard ? (report.alert() ? 426 : 374)
                     : computeStableCollapsedWidth(style, hasNotice);
             targetW = clampIslandWidth(targetW, sw);
-            double minHeight = expanded ? CARD_H : taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
+            double minHeight = expanded ? CARD_H : production && style != STYLE_COMPACT ? ProductionPanel.MIN_HEIGHT
+                    : taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
             var slot = IslandObstacles.place(mc, targetW, minHeight);
             if (expanded && slot.availableHeight() < CARD_H) {
                 expanded = false;
@@ -1030,6 +1032,10 @@ public final class RtsDynamicIsland {
         int vx = UiScaleFrame.fromMcGuiX(mcMouseX, mc.currentScreen.width);
         int vy = UiScaleFrame.fromMcGuiY(mcMouseY, mc.currentScreen.height);
         return handleVirtualMouseClick(vx, vy, button);
+    }
+
+    public boolean advanceProductionPage() {
+        return RtsConfig.showHud && hasLiveBounds && !playerSurfaceTransition && taskPanel.advanceProductionPage();
     }
 
     /** 直接在 Hi-DPI 虚拟 CSS 像素坐标系下处理鼠标点击。 */

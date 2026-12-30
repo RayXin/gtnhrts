@@ -37,10 +37,13 @@ final class JobReports {
         if (step instanceof StorageDepositAction deposit)
             return join(zhEn("存仓 ", "Deposit ") + TaskReport.position(deposit.getChestPos()), stage(plan, index, null));
         WorldStation actual = step instanceof MachineProcessAction machine ? machine.getStation() : null;
-        String phase = load ? zhEn("投料", "Load") : collect ? zhEn("收料或补料", "Collect or refill") : "";
         String where = stage(plan, index, actual);
         if (pos != null && !where.contains(pos.toString())) where = join(where, TaskReport.position(pos));
-        return join(phase, where);
+        return join(phase(load, collect), where);
+    }
+
+    static String phase(boolean load, boolean collect) {
+        return load ? zhEn("投料", "Load") : collect ? zhEn("收料或补料", "Collect or refill") : "";
     }
 
     static TaskReport machine(ProductionPlan plan, ActiveMachineRun run, long tick) {

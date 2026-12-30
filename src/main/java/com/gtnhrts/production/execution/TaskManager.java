@@ -37,6 +37,7 @@ import com.gtnhrts.features.lootgames.PuzzleController;
 import com.gtnhrts.features.thaumcraft.Tc4CrucibleAutoController;
 import com.gtnhrts.features.thaumcraft.Tc4InfusionAutoController;
 import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.command.BaritoneCommands;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.actions.Ae2PickBlockFetchAction;
@@ -316,6 +317,16 @@ public final class TaskManager {
 
         public static int nextIndexAfterRemoving(int removedIdx, int newQueueSize) {
             return newQueueSize > 0 ? 0 : -1;
+        }
+
+        static String nextLabel(ProductionQueue queue, String currentId, String requestedId) {
+            var requested = requestedId == null ? null : queue.findByEntryId(requestedId);
+            if (requested != null && !requested.entryId.equals(currentId))
+                return TaskReport.amount(requested.target, requested.getCount());
+            for (var entry : queue.getEntries()) {
+                if (!entry.entryId.equals(currentId)) return TaskReport.amount(entry.target, entry.getCount());
+            }
+            return "";
         }
 
         public static boolean shouldPauseForShortage(boolean planSuccess, boolean hasAutoIndexFallback) {
@@ -605,6 +616,12 @@ public final class TaskManager {
         return runningQueue;
     }
 
+    /** 预览不会消耗玩家指定的下一单，也不会让单次生产变成连续生产。 */
+    public String nextOrderLabel() {
+        if (!runningQueue || activeJob == null || activeJobIsForProjection) return "";
+        return QueueDispatchLogic.nextLabel(ProductionQueue.get(), activeQueueEntryId, nextRequestedEntryId);
+    }
+
     /** 已经在投料的订单仍按开工时的计划执行，不能让界面显示成刚选的新路线。 */
     public boolean isExecutingEntry(ProductionQueue.QueueEntry row) {
         return row != null && (row.entryId.equals(activeQueueEntryId) && activeJob != null
@@ -673,6 +690,7 @@ public final class TaskManager {
                 || Tc4CrucibleAutoController.get().isActive()
                 || Tc4InfusionAutoController.get().isActive()
                 || MiningManager.get().getMiner().isActive()
+                || BaritoneCommands.get().moving()
                 || NavigationEngine.get().isBusy();
     }
 
@@ -1858,6 +1876,7 @@ public final class TaskManager {
         nextRequestedEntryId = null;
         Minecraft mc = Minecraft.getMinecraft();
         boolean wasAutoActive = isAutoControlActive();
+        BaritoneCommands.get().stop();
         if (mc != null && mc.thePlayer != null && ClickReceipts.live().owns(mc.thePlayer.openContainer))
             HeadlessContainerHelper.requestPlayerHandoff(mc);
         ClickReceipts.live().reset();
@@ -2098,6 +2117,7 @@ public final class TaskManager {
 
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase == TickEvent.Phase.END) BaritoneCommands.get().tick(Minecraft.getMinecraft());
         if (event.phase != TickEvent.Phase.START) return;
         Minecraft mc = Minecraft.getMinecraft();
         HeadlessContainerHelper.tickPlayerHandoff(mc);

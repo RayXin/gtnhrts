@@ -12,9 +12,11 @@ import com.gtnhrts.navigation.world.MinecraftWorldView;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockDoor;
 import net.minecraft.block.BlockFenceGate;
+import net.minecraft.block.BlockLadder;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.init.Blocks;
@@ -281,6 +283,16 @@ public final class PathExecutor {
         BlockPos3 dst = path.positions.get(index + 1);
         MoveType move = path.moves.get(index);
 
+        // 铺管会改变已经算好的路，迈步前重查落脚点和斜走时脚下的两个拐角。
+        if (GtMachineInspector.isUnsafePipe(mc.theWorld, dst.x, dst.y - 1, dst.z)
+                || (src.x != dst.x && src.z != dst.z
+                && (GtMachineInspector.isUnsafePipe(mc.theWorld, src.x, dst.y - 1, dst.z)
+                || GtMachineInspector.isUnsafePipe(mc.theWorld, dst.x, dst.y - 1, src.z)))) {
+            failed = true;
+            input.clearLookTarget();
+            return;
+        }
+
         boolean stair = isOnStairStep();
         if (stair && stairIndex != index) {
             stairIndex = index;
@@ -421,6 +433,20 @@ public final class PathExecutor {
             } else if (leverDistSq > 4.2 * 4.2) {
                 openedLeverToClose = null;
             }
+        }
+
+        // 梯脚可能是凹下去的炼药锅。对准梯子后持续起跳，避免追着格心来回走出梯列。
+        if (move == MoveType.PILLAR_UP && !swimming
+                && mc.theWorld.getBlock(dst.x, dst.y, dst.z) instanceof BlockLadder
+                && horizontalDistSq(player, dst) <= MobilityMath.BASE_WAYPOINT_ARRIVAL_RADIUS
+                        * MobilityMath.BASE_WAYPOINT_ARRIVAL_RADIUS) {
+            input.clearLookTarget();
+            if (input.walkOnly() || !InputOverrideHandler.isPassableStandSpace(mc.theWorld, dst.x, dst.y + 1, dst.z)) {
+                failed = true;
+            } else {
+                input.setInput(Input.JUMP, true);
+            }
+            return;
         }
 
         // Bug #12：当路径需要垫方块时，执行临时搭脚手架 / 垂直垫高 / 搭桥逻辑

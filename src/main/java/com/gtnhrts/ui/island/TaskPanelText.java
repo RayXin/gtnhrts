@@ -21,9 +21,9 @@ final class TaskPanelText {
                 case CHECK -> zhEn("建议", "Next");
                 case DETAIL -> zhEn("详情", "Info");
                 case TARGET -> zhEn("目标", "Target");
-                case RUN -> zhEn("运行", "Active");
+                case RUN -> zhEn("加工", "Work");
                 case QUEUE -> zhEn("待办", "Next");
-                case STOCK -> zhEn("库存", "Stock");
+                case STOCK -> zhEn("用料", "Input");
                 case KEYS -> zhEn("按键", "Keys");
             };
         }

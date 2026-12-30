@@ -122,9 +122,14 @@ class MachineInputVisitTest {
 
     // Enter the same phase that follows walking, opening and circuit configuration.
     private MachineProcessAction visit(ActiveMachineRun run, Mode mode) throws Exception {
+        return visit(run, mode, 0);
+    }
+
+    private MachineProcessAction visit(ActiveMachineRun run, Mode mode, int collected) throws Exception {
         var action = new MachineProcessAction(run, mode, true, Map.of());
-        String phase = mode == Mode.COLLECT_OR_TOPUP ? "WAIT_AND_COLLECT" : "INSERT_INPUTS";
-        for (var pair : Map.<String, Object>of("phase", phase, "machineWindow", window, "machineWindowId", 5,
+        String phase = mode == Mode.COLLECT_OR_TOPUP && collected == 0 ? "WAIT_AND_COLLECT" : "INSERT_INPUTS";
+        for (var pair : Map.<String, Object>of("phase", phase, "visitCollected", collected,
+                "machineWindow", window, "machineWindowId", 5,
                 "machineTile", host, "machineConnection", link, "openedMachine", true).entrySet()) {
             var field = MachineProcessAction.class.getDeclaredField(pair.getKey());
             field.setAccessible(true);
@@ -140,6 +145,57 @@ class MachineInputVisitTest {
             if (result != RUNNING) return result;
         }
         return fail("visit did not finish: " + action.diagnosticDetail());
+    }
+
+    private ActiveMachineRun bronzeRun() {
+        var copper = ItemKey.of("test:copper");
+        var tin = ItemKey.of("test:tin");
+        var smelter = WorldStation.gtMachine(pos, "gt.recipe.alloysmelter", "合金炉", 1, 118, -1)
+                .withExtraTag("gt:steam_bronze");
+        when(rules.canOperateDirectly(smelter)).thenReturn(true);
+        var recipe = new RecipeStep("bronze", RecipeStep.Kind.GT_MACHINE, smelter.machineId, 1, -1, 200,
+                List.of(IngredientSpec.consumed(copper, 3), IngredientSpec.consumed(tin, 1)),
+                List.of(), false, ItemKey.of("test:bronze"), 4, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, smelter, 13, 52, Map.of(copper, 39, tin, 13), List.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.loadedOnce = true;
+        run.collectedOutput = 28;
+        run.remainingItemsToLoad.put(copper, 18);
+        run.remainingItemsToLoad.put(tin, 6);
+        return run;
+    }
+
+    @ParameterizedTest @ValueSource(ints = {80, 100})
+    void aStalledSteamTopUpCanYieldOnceAfterConfirmedCollection(int readyAt) throws Exception {
+        var run = bronzeRun();
+        var action = visit(run, Mode.COLLECT_OR_TOPUP, 4).withOtherWorkCheck(() -> player.ticksExisted >= readyAt);
+        for (player.ticksExisted = 1; player.ticksExisted < readyAt; player.ticksExisted++) {
+            assertEquals(RUNNING, action.checkSteam(mc, 12000, 11628, 32000));
+            assertFalse(action.diagnosticDetail().contains("phase=CLOSING"));
+        }
+        assertEquals(RUNNING, action.checkSteam(mc, 12000, 11628, 32000));
+        assertTrue(action.diagnosticDetail().contains("phase=CLOSING"), action.diagnosticDetail());
+        assertEquals(DONE, action.tick(mc));
+        assertFalse(run.canReleaseStation());
+        assertEquals(28, run.collectedOutput);
+        assertEquals(Map.of(ItemKey.of("test:copper"), 18, ItemKey.of("test:tin"), 6), run.remainingItemsToLoad);
+        verifyNoInteractions(mc.playerController);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"alone", "cursor", "noReceipt", "charging"})
+    void steamWaitDoesNotLeaveWithoutSafeProgress(String situation) throws Exception {
+        var run = bronzeRun();
+        int collected = situation.equals("noReceipt") ? 0 : 4;
+        var action = visit(run, Mode.COLLECT_OR_TOPUP, collected)
+                .withOtherWorkCheck(() -> !situation.equals("alone"));
+        if (situation.equals("cursor")) bag.setItemStack(ingots.splitStack(1));
+        for (int t = 0; t < 110; t++) {
+            long available = situation.equals("charging") ? 11628 + t : 11628;
+            assertEquals(RUNNING, action.checkSteam(mc, 12000, available, 32000));
+            assertFalse(action.diagnosticDetail().contains("phase=CLOSING"));
+        }
+        assertEquals(DONE, action.checkSteam(mc, 12000, 12000, 32000));
+        verifyNoInteractions(mc.playerController);
     }
 
     @ParameterizedTest @EnumSource(Mode.class)

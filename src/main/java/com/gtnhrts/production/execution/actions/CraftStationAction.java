@@ -925,10 +925,9 @@ public final class CraftStationAction implements IExecutionStep {
             if (reclaim) throw unconfirmedReclaim();
             throw new ClickReceipts.Hold(stage.recipe.primaryOutput.displayName + " 入包或材料消耗未确认，已停止补做，请核对合成格和背包");
         }
-        // When every transaction has settled AND the full Shift result, grid deductions,
-        // tool/container returns and destinations match, another six ticks cannot add evidence.
+        // 背包合成的工具格可能在取成品回执后才同步耐久。末批沿用原有同步等待，避免刚拿走的工具又出现在格里。
         boolean settledShift = !pickup.direct && pickupConfirmation != null && pickupConfirmation.settled()
-                && received == pickup.limit;
+                && received == pickup.limit && (station != null || !pickup.hasReturningTool());
         if (!reclaim && !settledShift && pickupTicks < SETTLE_TICKS && (pickup.direct || BatchSafetyPolicy.waitForInventorySync(
                 station == null, SETTLE_TICKS - pickupTicks, received * stage.recipe.primaryOutputCount,
                 stage.recipe.primaryOutputCount, stage.batches - batchesCompleted, pickup.limit))) return Status.RUNNING;

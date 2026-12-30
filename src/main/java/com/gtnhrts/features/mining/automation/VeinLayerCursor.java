@@ -2,65 +2,81 @@ package com.gtnhrts.features.mining.automation;
 
 import com.gtnhrts.world.BlockPos3;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/** 勘探完成后一次排好整条采矿路线。每层逐行往返，从上层末端接到下层。 */
+/** 首层先打探巷，再按三格宽的巷道往返。每次仅保留当前三格高的采面。 */
 final class VeinLayerCursor {
-    private final List<BlockPos3> route;
+    private final VeinOutline outline;
     final MiningArea bounds;
-    private int layerStart;
-    private int nextLayer;
+    private MiningArea face;
     private final Deque<BlockPos3> pending = new ArrayDeque<>();
     private final Deque<BlockPos3> deferred = new ArrayDeque<>();
-    private boolean retrying;
-    private boolean changed;
+    private final Set<BlockPos3> pilot = new HashSet<>();
+    private List<BlockPos3> route;
+    private boolean retrying, changed;
     private BlockPos3 blocked;
 
-    VeinLayerCursor(Set<BlockPos3> targets, BlockPos3 feet) {
-        route = new ArrayList<>(targets);
-        route.sort(Comparator.comparingInt((BlockPos3 p) -> p.y).reversed()
-                .thenComparingInt(p -> p.z).thenComparingInt(p -> p.x));
-        int west = Integer.MAX_VALUE, east = Integer.MIN_VALUE;
-        int north = Integer.MAX_VALUE, south = Integer.MIN_VALUE;
-        int start = 0;
-        while (start < route.size()) {
-            int end = start;
-            boolean reverseRow = false;
-            while (end < route.size() && route.get(end).y == route.get(start).y) {
-                int row = end;
-                BlockPos3 first = route.get(row);
-                while (end < route.size() && route.get(end).y == first.y && route.get(end).z == first.z) end++;
-                west = Math.min(west, first.x);
-                east = Math.max(east, route.get(end - 1).x + 1);
-                north = Math.min(north, first.z);
-                south = Math.max(south, first.z + 1);
-                if (reverseRow) Collections.reverse(route.subList(row, end));
-                reverseRow = !reverseRow;
-            }
-            if (feet.distSq(route.get(end - 1)) < feet.distSq(route.get(start))) {
-                Collections.reverse(route.subList(start, end));
-            }
-            feet = route.get(end - 1);
-            start = end;
-        }
-        bounds = new MiningArea(west, east, north, south, route.get(route.size()-1).y, route.get(0).y);
-        openNextLayer();
+    VeinLayerCursor(VeinOutline outline, BlockPos3 feet) {
+        this.outline = outline;
+        bounds = outline.ore();
+        openLayer(bounds.top(), feet);
     }
 
     BlockPos3 current() { return pending.peekFirst(); }
     BlockPos3 blocked() { return blocked; }
+    MiningArea face() { return face; }
 
-    private void openNextLayer() {
-        if (nextLayer == route.size()) return;
-        layerStart = nextLayer;
-        int y = route.get(nextLayer).y;
-        while (nextLayer < route.size() && route.get(nextLayer).y == y) pending.addLast(route.get(nextLayer++));
+    boolean allowed(BlockPos3 p) {
+        return face.contains(p.x, p.y, p.z) && (bounds.contains(p.x, p.y, p.z) || pilot.contains(p));
+    }
+
+    private void openLayer(int top, BlockPos3 feet) {
+        int bottom = Math.max(bounds.bottom(), top - 2);
+        int middle = (top + bottom) / 2;
+        var order = new LinkedHashSet<BlockPos3>();
+        int west = bounds.west(), east = bounds.east(), north = bounds.north(), south = bounds.south();
+        pilot.clear();
+        if (top == bounds.top()) {
+            for (var p : outline.pilot()) {
+                addFace(order, p.center(), p.alongX(), bottom, top, true);
+                feet = p.center();
+            }
+            pilot.addAll(order);
+            for (var p : order) {
+                west = Math.min(west, p.x);
+                east = Math.max(east, p.x + 1);
+                north = Math.min(north, p.z);
+                south = Math.max(south, p.z + 1);
+            }
+        }
+        face = new MiningArea(west, east, north, south, bottom, top);
+        boolean eastward = feet.x - bounds.west() < bounds.east() - feet.x;
+        boolean southward = feet.z - bounds.north() < bounds.south() - feet.z;
+        int depth = bounds.south() - bounds.north();
+        for (int row = 0; row < depth; row += 3) {
+            int size = Math.min(3, depth - row);
+            int z = southward ? bounds.north() + row + size / 2 : bounds.south() - 1 - row - size / 2;
+            for (int i = 0; i < bounds.east() - bounds.west(); i++) {
+                int x = eastward ? bounds.west() + i : bounds.east() - 1 - i;
+                addFace(order, new BlockPos3(x, middle, z), true, bottom, top, false);
+            }
+            eastward = !eastward;
+        }
+        route = List.copyOf(order);
+        pending.addAll(route);
         retrying = false;
+    }
+
+    private void addFace(LinkedHashSet<BlockPos3> order, BlockPos3 center, boolean alongX, int bottom, int top, boolean probe) {
+        order.add(center);
+        for (int y = top; y >= bottom; y--) for (int across = -1; across <= 1; across++) {
+            var p = center.offset(alongX ? 0 : across, y - center.y, alongX ? across : 0);
+            if (probe || bounds.contains(p.x, p.y, p.z)) order.add(p);
+        }
     }
 
     void defer() {
@@ -69,20 +85,19 @@ final class VeinLayerCursor {
     }
 
     void advance(boolean mined) {
-        pending.removeFirst();
+        BlockPos3 last = pending.removeFirst();
         changed |= mined;
         if (!pending.isEmpty()) return;
         if (changed) {
-            // 沙砾可能回填已挖过的位置，换层前复查同层所有计划格。
-            for (int i = nextLayer - 1; i >= layerStart; i--) pending.addLast(route.get(i));
+            // 从另一端复查整层，包含锤子顺带清掉的位置和落沙回填的位置。
+            for (int i = route.size() - 1; i >= 0; i--) pending.addLast(route.get(i));
             deferred.clear();
             retrying = true;
         } else if (deferred.isEmpty()) {
-            openNextLayer();
+            if (face.bottom() > bounds.bottom()) openLayer(face.bottom() - 1, last);
         } else if (retrying) {
             blocked = deferred.getFirst();
         } else {
-            // 从本层另一端补挖；已经挖通的石头可能给剩余目标打开了新的一面。
             while (!deferred.isEmpty()) pending.addLast(deferred.removeLast());
             retrying = true;
         }

@@ -11,6 +11,7 @@ import com.gtnhrts.navigation.pathing.FlightMotion;
 import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.item.ItemStack;
@@ -634,7 +635,8 @@ public final class InputOverrideHandler {
         if (world == null || y < 2 || y > 253 || !world.blockExists(x, y, z)) return false;
         if (!world.isAirBlock(x, y, z) || !world.isAirBlock(x, y + 1, z)) return false;
         var floor = world.getBlock(x, y - 1, z);
-        if (isDangerousStandBlock(floor) || floor instanceof net.minecraft.block.BlockFence
+        if (GtMachineInspector.isUnsafePipe(world, x, y - 1, z) || isDangerousStandBlock(floor)
+                || floor instanceof net.minecraft.block.BlockFence
                 || floor instanceof net.minecraft.block.BlockWall || floor instanceof net.minecraft.block.BlockFenceGate)
             return false;
         AxisAlignedBB box = floor == null ? null : floor.getCollisionBoundingBoxFromPool(world, x, y - 1, z);
@@ -645,7 +647,7 @@ public final class InputOverrideHandler {
         if (world == null || y < 1 || y > 253 || !world.blockExists(x, y, z)) return false;
         net.minecraft.block.Block floor = world.getBlock(x, y - 1, z);
         if (floor == null || floor == net.minecraft.init.Blocks.air) return false;
-        if (isDangerousStandBlock(floor)) return false;
+        if (isDangerousStandBlock(floor) || GtMachineInspector.isUnsafePipe(world, x, y - 1, z)) return false;
         if (floor instanceof net.minecraft.block.BlockFence
                 || floor instanceof net.minecraft.block.BlockWall
                 || floor instanceof net.minecraft.block.BlockFenceGate) {

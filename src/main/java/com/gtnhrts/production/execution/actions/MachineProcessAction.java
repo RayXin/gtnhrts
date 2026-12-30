@@ -54,6 +54,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.BooleanSupplier;
 
 /**
  * 按以下三种模式之一执行单方块机器工序（GT5u 单方块机器或原版熔炉）：
@@ -468,6 +469,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
     private final WorldStation station;
     private final Mode mode;
     private final boolean allowLeaveEarly;
+    private BooleanSupplier otherWorkReady;
     private final Map<ItemKey, Integer> protectedIngredients;
     private BlockPos3 nextTargetHint;
     private WalkAndOpenAction walkAction;
@@ -599,6 +601,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         return this;
     }
 
+    public MachineProcessAction withOtherWorkCheck(BooleanSupplier otherWorkReady) {
+        this.otherWorkReady = otherWorkReady;
+        return this;
+    }
+
     public BlockPos3 getNextTargetHint() {
         return nextTargetHint;
     }
@@ -686,9 +693,21 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                 && !run.usesExternalInput() && stage.recipe.outputChance >= 10000 && !stage.recipe.hasChancedInputs();
     }
 
+    private static final int STEAM_STALL_TICKS = 80;
+
     // 同一台锅炉会给多台机器分汽。只有上一次补煤确实提高了本机储量，才允许再补。
     static boolean needsBoilerCheck(long current, long atLastRefill, int idleTicks) {
-        return idleTicks == 80 && current > atLastRefill;
+        return idleTicks == STEAM_STALL_TICKS && current > atLastRefill;
+    }
+
+    private boolean canYieldSteamWait(Minecraft mc) {
+        // 每次让出窗口前都要有新收货，防止两台缺汽机器反复互相唤醒。
+        return mode == Mode.COLLECT_OR_TOPUP && visitCollected > 0 && !loadedAnythingThisVisit
+                && steamIdleTicks >= STEAM_STALL_TICKS && steamIdleTicks % 20 == 0
+                && energySupply == null && steamBeforeRefill < 0 && run.boundLine == null
+                && !hasPendingTransfer() && clicker.isIdle() && !ClickReceipts.live().unsettled()
+                && mc.thePlayer.inventory.getItemStack() == null && !HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                && otherWorkReady != null && otherWorkReady.getAsBoolean();
     }
 
     // 锁住这一轮的批数。投放第一种材料后蒸汽表仍会变化，不能给第二种材料重新预算。
@@ -705,6 +724,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
         var max = panel == null ? null : panel.findSyncHandlerNullable("maxSteam", LongSyncValue.class);
         long current = gauge == null ? -1 : gauge.getLongValue();
         long capacity = max == null ? 0 : max.getLongValue();
+        return checkSteam(mc, cost, current, capacity);
+    }
+
+    Status checkSteam(Minecraft mc, long cost, long current, long capacity) {
         if (cost <= 0 || capacity <= 0 || current < 0 || current > capacity) {
             if (++steamIdleTicks <= 80) return Status.RUNNING;
             failureReason = RtsI18n.zhEn("无法确认单批耗汽或蒸汽表，请检查机器 ", "Cannot verify steam cost or gauge ") + station.pos;
@@ -722,6 +745,11 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     GtnhRtsMod.LOG.info("[MachineProcess] Checking adjacent boiler for {} ({}/{} mB)", station.pos, current, cost);
                 }
+            }
+            if (canYieldSteamWait(mc)) {
+                waitingForSteam = false;
+                phase = Phase.CLOSING;
+                return Status.RUNNING;
             }
             if (steamIdleTicks <= 2000) return Status.RUNNING;
             failureReason = RtsI18n.zhEn("蒸汽不足，请检查锅炉和管道 ", "Check boiler and steam supply ")
@@ -1663,7 +1691,10 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                             int moveCount = FurnaceFuelLogic.computeFuelItemsToLoad(
                                     deficitBurn, burnPerItem, safeAvail, maxFit);
                             if (moveCount > 0) {
-                                beginLoad(mc, open, fuelSrc, slots.fuelSlot, Kind.FUEL, null, moveCount, 0);
+                                var move = furnace.nextFuelMove(slots, mc.thePlayer, fuelSrc, moveCount);
+                                if (move.target() == slots.fuelSlot)
+                                    beginLoad(mc, open, move.source(), move.target(), Kind.FUEL, null, move.amount(), 0);
+                                else clicker.enqueueMoveExact(open, move.source(), move.target(), move.amount());
                                 return Status.RUNNING;
                             }
                         }
@@ -2879,6 +2910,7 @@ public final class MachineProcessAction implements IExecutionStep.FluidCollector
                         ? computeTargetUnitsContainedInInputStack(move.sample, stage.recipe.primaryOutput, amount) : 0;
                 if (units > 0) {
                     recordCollection(units);
+                    if (move.kind == Kind.OUTPUT && units == amount) run.noteCollectedStack(move.outputLimit);
                 } else if (move.kind == Kind.OUTPUT) {
                     run.creditByproduct(ItemKeyAdapter.fromStack(move.sample), amount);
                 }

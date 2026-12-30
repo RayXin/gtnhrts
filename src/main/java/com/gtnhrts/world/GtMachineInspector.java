@@ -10,7 +10,10 @@ import gregtech.api.interfaces.ICleanroomReceiver;
 import gregtech.api.interfaces.IHeatingCoil;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
 import gregtech.api.interfaces.tileentity.IGregTechTileEntity;
+import gregtech.api.metatileentity.BaseMetaPipeEntity;
 import gregtech.api.metatileentity.MetaPipeEntity;
+import gregtech.api.metatileentity.implementations.MTECable;
+import gregtech.api.metatileentity.implementations.MTEFluidPipe;
 import gregtech.api.metatileentity.implementations.MTEBasicMachine;
 import gregtech.api.metatileentity.implementations.MTEBasicMachineBronze;
 import gregtech.api.metatileentity.implementations.MTEHatchEnergy;
@@ -2070,10 +2073,23 @@ public final class GtMachineInspector {
         return 0;
     }
 
-    /**
-     * 收集指定区块内危险 GT5U 方块的压缩 (x,y,z) 坐标，确保自动寻路时绝不会踩上
-     * 高温/深冷流体管道（蒸汽/岩浆/熔融金属/深冷液）、裸露带电导线或正在喷气的蒸汽排气口（#71）。
-     */
+    // 客户端可能只收到管道连接信息。空管也随时会通汽，不能根据当前流体决定是否允许踩踏。
+    static boolean mayCarryFluid(Class<? extends IMetaTileEntity> type) {
+        return type == null || MTEFluidPipe.class.isAssignableFrom(type);
+    }
+
+    private static boolean unsafePipe(IMetaTileEntity pipe) {
+        return mayCarryFluid(pipe == null ? null : pipe.getClass())
+                || pipe instanceof MTECable cable && !cable.mInsulated;
+    }
+
+    public static boolean isUnsafePipe(World world, int x, int y, int z) {
+        return GT_LOADED && world.blockExists(x, y, z)
+                && world.getTileEntity(x, y, z) instanceof BaseMetaPipeEntity pipe
+                && unsafePipe(pipe.getMetaTileEntity());
+    }
+
+    /** A* 在后台读快照，不能在搜索过程中访问客户端的方块实体。 */
     public static java.util.Set<Long> collectHazardousTilePositions(World clientWorld,
                                                                     java.util.Collection<net.minecraft.world.chunk.Chunk> chunks) {
         if (!GT_LOADED || clientWorld == null || chunks == null || chunks.isEmpty()) {
@@ -2087,35 +2103,13 @@ public final class GtMachineInspector {
                 java.util.Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
                 for (TileEntity te : tes) {
                     if (te == null || te.isInvalid()) continue;
-                    // 1. 高温/深冷流体管道与无绝缘裸电线
-                    if (te instanceof gregtech.api.metatileentity.BaseMetaPipeEntity) {
-                        IMetaTileEntity mte = ((gregtech.api.metatileentity.BaseMetaPipeEntity) te).getMetaTileEntity();
-                        if (mte instanceof gregtech.api.metatileentity.implementations.MTEFluidPipe) {
-                            gregtech.api.metatileentity.implementations.MTEFluidPipe pipe =
-                                    (gregtech.api.metatileentity.implementations.MTEFluidPipe) mte;
-                            boolean hotOrCryo = false;
-                            if (pipe.mFluids != null) {
-                                for (net.minecraftforge.fluids.FluidStack fs : pipe.mFluids) {
-                                    if (isHazardousPipeFluid(fs)) {
-                                        hotOrCryo = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (!hotOrCryo && isHazardousPipeFluid(pipe.getFluid())) {
-                                hotOrCryo = true;
-                            }
-                            if (hotOrCryo) {
-                                hazards.add(packBlockPos(te.xCoord, te.yCoord, te.zCoord));
-                            }
-                        } else if (mte instanceof gregtech.api.metatileentity.implementations.MTECable) {
-                            if (!((gregtech.api.metatileentity.implementations.MTECable) mte).mInsulated) {
-                                hazards.add(packBlockPos(te.xCoord, te.yCoord, te.zCoord));
-                            }
+                    if (te instanceof BaseMetaPipeEntity pipe) {
+                        if (unsafePipe(pipe.getMetaTileEntity())) {
+                            hazards.add(packBlockPos(te.xCoord, te.yCoord, te.zCoord));
                         }
                         continue;
                     }
-                    // 2. 活跃 GT 蒸汽机器排气口朝向的目标格（避开滚烫的蒸汽喷流！）
+                    // 活跃蒸汽机器的排气口
                     if (te instanceof IGregTechTileEntity) {
                         IGregTechTileEntity gte = (IGregTechTileEntity) te;
                         IMetaTileEntity mte = gte.getMetaTileEntity();
@@ -2130,15 +2124,6 @@ public final class GtMachineInspector {
             }
         } catch (Throwable ignored) {}
         return hazards;
-    }
-
-    private static boolean isHazardousPipeFluid(net.minecraftforge.fluids.FluidStack fs) {
-        if (fs == null || fs.amount <= 0 || fs.getFluid() == null) return false;
-        net.minecraftforge.fluids.Fluid fl = fs.getFluid();
-        int temp = fl.getTemperature(fs);
-        if (temp >= 350 || temp <= 220) return true;
-        String name = fl.getName() != null ? fl.getName().toLowerCase(java.util.Locale.ROOT) : "";
-        return name.contains("steam") || name.contains("lava") || name.contains("molten") || name.contains("plasma");
     }
 
     public static long packBlockPos(int x, int y, int z) {

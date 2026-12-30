@@ -8,6 +8,7 @@ import com.gtnhrts.building.topdown.client.bootstrap.ClientKeyMappings;
 import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
+import com.gtnhrts.ui.island.RtsDynamicIsland;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import cpw.mods.fml.client.registry.ClientRegistry;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
@@ -160,6 +161,8 @@ public final class RtsKeyHandler {
         }
         if (KEY_TOGGLE_HUD.isPressed()) {
             if (!ClientRtsController.get().isEnabled()) {
+                if (net.minecraft.client.gui.GuiScreen.isShiftKeyDown()
+                        && RtsDynamicIsland.get().advanceProductionPage()) return;
                 RtsConfig.showHud = !RtsConfig.showHud;
                 RtsConfig.save();
                 MuoniumIslandBridge.publishNotice(

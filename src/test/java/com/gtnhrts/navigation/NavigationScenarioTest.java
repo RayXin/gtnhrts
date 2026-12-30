@@ -21,6 +21,30 @@ class NavigationScenarioTest {
         return new AStarPathFinder(start,goal,world).calculate(500,1000,Map.of(),true).orElseThrow();
     }
 
+    @Test void detourAroundPipeAvoidsBothDiagonalCorners() {
+        var world = new FactoryWorld(100,false) {
+            @Override public boolean isDangerous(int x, int y, int z) {
+                return x == 1 && y == 85 && z == 0;
+            }
+        };
+        var goal = new BlockPos3(2,86,0);
+        var path = route(world, START, Goals.block(goal));
+        assertEquals(goal, path.dest());
+        assertEquals(4, path.moves.size());
+        for (var step : path.positions) assertFalse(world.isDangerous(step.x,step.y - 1,step.z));
+    }
+
+    @Test void noRouteWhenOnlyBridgeIsPipe() {
+        var world = new FactoryWorld(100,false) {
+            @Override public boolean isDangerous(int x, int y, int z) {
+                return x == 1 && y == 85;
+            }
+        };
+        var goal = Goals.block(new BlockPos3(2,86,0));
+        var path = new AStarPathFinder(START,goal,world).calculate(500,1000,Map.of(),true);
+        assertTrue(path.isEmpty() || !goal.isInGoal(path.get().dest()));
+    }
+
     @Test void machineDirectlyOverCeilingRequiresTheUpperFloor() {
         FactoryWorld world = new FactoryWorld(89,true);
         var bus = new BlockPos3(1,89,0);

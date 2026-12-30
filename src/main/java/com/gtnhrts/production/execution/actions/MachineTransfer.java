@@ -121,7 +121,7 @@ final class MachineTransfer {
         final Kind kind;
         final ItemKey key;
         final ItemStack sample;
-        final int machineSlot, index, requested, reserved, machineBefore, playerBefore;
+        final int machineSlot, index, requested, reserved, machineBefore, playerBefore, outputLimit;
         private int witnessed;
         ClickPrediction.MachineOutput output;
         private boolean consistent = true;
@@ -138,6 +138,7 @@ final class MachineTransfer {
             this.reserved = reserved;
             machineSlot = machine.slotNumber;
             index = machine.getSlotIndex();
+            outputLimit = kind == Kind.OUTPUT ? Math.min(stack.getMaxStackSize(), machine.getSlotStackLimit()) : 0;
             machineBefore = count(machine.getStack(), sample);
             playerBefore = carried(player, sample);
         }
@@ -183,7 +184,7 @@ final class MachineTransfer {
             // 尚未从玩家格拿起就中断时，机器格不可能已经收到材料。
             int onCursor = count(mc.thePlayer.inventory.getItemStack(), sample);
             // enqueueMoveExact 在超过半组时先把多余物品放回来源格。
-            boolean splittingAtSource = requested > sample.stackSize - requested && onCursor > requested;
+            boolean splittingAtSource = GuiClickDriver.returnsRemainderFirst(sample.stackSize, requested) && onCursor > requested;
             boolean mayTransfer = !kind.loading || (onCursor > 0 && !splittingAtSource);
             boolean previous = attempted;
             attempted |= mayTransfer;

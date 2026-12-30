@@ -126,6 +126,10 @@ final class CraftResultPickup {
         return true;
     }
 
+    boolean hasReturningTool() {
+        return !tools.isEmpty();
+    }
+
     private int toolCount(ItemStack tool) {
         return countTool(players, tool) + countTool(grid, tool);
     }

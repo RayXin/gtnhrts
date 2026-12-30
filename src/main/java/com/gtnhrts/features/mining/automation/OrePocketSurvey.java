@@ -67,8 +67,14 @@ final class OrePocketSurvey {
 
     int count() { return regular.size(); }
 
-    VeinLayerCursor planRoute(BlockPos3 feet) {
-        // 只把确认过的目标矿排进队列。夹石交给寻路器按需掘进，孤立矿也能成为目的地。
-        return regular.isEmpty() ? null : new VeinLayerCursor(regular, feet);
+    VeinLayerCursor planRoute(BlockPos3 feet, java.util.function.Function<BlockPos3, VeinOutline.Cell> sample) {
+        if (regular.isEmpty()) return null;
+        var outline = VeinOutline.measure(regular, feet, p -> {
+            if (p.y < 1 || p.y > 254 || p.x < west - FOLLOW_MARGIN - 3 || p.x >= east + FOLLOW_MARGIN + 3
+                    || p.z < north - FOLLOW_MARGIN - 3 || p.z >= south + FOLLOW_MARGIN + 3)
+                return VeinOutline.Cell.BARRIER;
+            return sample.apply(p);
+        });
+        return new VeinLayerCursor(outline, feet);
     }
 }

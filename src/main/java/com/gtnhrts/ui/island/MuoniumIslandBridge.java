@@ -389,8 +389,8 @@ public final class MuoniumIslandBridge {
             }
             if (report != null) {
                 boolean crafting = job != null && job.active;
-                if (crafting && job.furnaceSuspended && !report.alert()) {
-                    report = new TaskReport(TaskReport.State.PAUSED, report.task(), report.step(),
+                if (crafting && job.furnaceSuspended && !job.userPaused && !report.alert()) {
+                    report = new TaskReport(TaskReport.State.WAITING, report.task(), report.step(),
                             job.currentStepText, report.advice(), report.detail());
                 }
                 boolean paused = report.stopped() || report.state() == TaskReport.State.PAUSED

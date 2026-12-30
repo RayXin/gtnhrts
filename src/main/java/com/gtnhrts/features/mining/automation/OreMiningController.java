@@ -473,6 +473,7 @@ public final class OreMiningController {
 
     private BlockPos3 miningTarget;
     private MineBlockAction harvest;
+    private boolean miningOre;
     private final java.util.Set<BlockPos3> sealed = new java.util.HashSet<>();
     private java.util.List<BlockPos3> cleared = java.util.List.of();
 
@@ -628,7 +629,12 @@ public final class OreMiningController {
     public void pauseForSupplies(Minecraft mc) {
         if (!isActive()) return;
         NavigationEngine.get().cancel();
-        cancelHarvest(mc);
+        // 补火把可能与服务器确认破块发生在同一 tick。先结算这一锤，保留整面复查和掉落统计。
+        if (state == State.MINING_BLOCK && miningTarget != null
+                && mc.theWorld.blockExists(miningTarget.x, miningTarget.y, miningTarget.z)
+                && mc.theWorld.isAirBlock(miningTarget.x, miningTarget.y, miningTarget.z))
+            recordHarvest(mc, mc.theWorld, mc.thePlayer.dimension, miningTarget);
+        else cancelHarvest(mc);
         mc.playerController.resetBlockRemoving();
         miningTarget = activePrimaryTarget = dropTarget = null;
         pickupItem = null;
@@ -887,10 +893,10 @@ public final class OreMiningController {
         }
         NavigationEngine.get().cancel();
         surveyed = true;
-        plannedRoute = survey.planRoute(feet);
+        plannedRoute = survey.planRoute(feet, p -> material(world, p));
         survey = null;
-        // 矿石队列不含夹石，额外留出楼梯、站位和头部空间，避免单块矿的寻路范围只有一格。
-        MiningArea ore = plannedRoute.bounds;
+        // 进场楼梯与站位可以在采面外，实际下锤仍受本层范围限制。
+        MiningArea ore = plannedRoute.face();
         area = new MiningArea(ore.west() - 3, ore.east() + 3, ore.north() - 3, ore.south() + 3,
                 ore.bottom(), Math.min(254, ore.top() + 1));
         approachIssued = false;
@@ -926,8 +932,8 @@ public final class OreMiningController {
     }
 
     private MiningArea currentFace() {
-        BlockPos3 target = layers == null ? null : layers.current();
-        return target == null ? area : area.withHeights(target.y, target.y);
+        if (layers == null) return area.withHeights(area.top(), area.top());
+        return area.withHeights(layers.face().bottom(), layers.face().top());
     }
 
     private Goal onCurrentFloor(Goal goal) {
@@ -1083,7 +1089,12 @@ public final class OreMiningController {
                 return;
             }
             boolean loaded = GtnhOreSimulator.isSurveyChunkLoaded(world, pos.x, pos.z);
-            boolean matches = loaded && isRegularVeinOre(world, pos.x, pos.y, pos.z);
+            VeinOutline.Cell cell = loaded ? material(world, pos) : null;
+            if (cell == VeinOutline.Cell.BARRIER) {
+                deferLayerBlock(RtsI18n.zhEn("采面有受保护方块或危险地形", "Protected block or hazard on working face"));
+                return;
+            }
+            boolean matches = loaded && cell != VeinOutline.Cell.OPEN;
             boolean sameTarget = pos.equals(activePrimaryTarget);
             if (matches && MineProtection.supportsLoad(world, pos)) {
                 deferLayerBlock(RtsI18n.zhEn("上方有设备或落沙", "Supports equipment or falling blocks"));
@@ -1128,6 +1139,21 @@ public final class OreMiningController {
             engine.setGoalAndPath(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
             return;
         }
+    }
+
+    private VeinOutline.Cell material(World world, BlockPos3 p) {
+        if (!world.blockExists(p.x, p.y, p.z)) return VeinOutline.Cell.BARRIER;
+        Block block = world.getBlock(p.x, p.y, p.z);
+        if (world.isAirBlock(p.x, p.y, p.z) || block == Blocks.torch
+                || "TConstruct:decoration.stonetorch".equals(Block.blockRegistry.getNameForObject(block)))
+            return VeinOutline.Cell.OPEN;
+        if (sealed.contains(p) || !StorageAccessConfig.get().allowsFieldChange(p)
+                || world.getTileEntity(p.x, p.y, p.z) != null) return VeinOutline.Cell.BARRIER;
+        if (ObservedVeinAction.hostRock(world, p)) return VeinOutline.Cell.STONE;
+        if (block == Blocks.dirt || block == Blocks.gravel || block == Blocks.sand || block == Blocks.clay
+                || block == Blocks.grass || block == Blocks.soul_sand) return VeinOutline.Cell.SOIL;
+        if (isRegularVeinOre(world, p.x, p.y, p.z)) return VeinOutline.Cell.ORE;
+        return ObservedVeinAction.ore(world, p) ? VeinOutline.Cell.OTHER_ORE : VeinOutline.Cell.BARRIER;
     }
 
     private boolean isRegularVeinOre(World world, int x, int y, int z) {
@@ -1180,12 +1206,31 @@ public final class OreMiningController {
         miningTarget = pos;
         FailureLog.event("开始挖掘 " + pos);
         originalBlock = world.getBlock(pos.x, pos.y, pos.z);
+        miningOre = isRegularVeinOre(world, pos.x, pos.y, pos.z);
         fallingBlocks.reset();
         settlingTicks = 0;
         bestBlockDamage = 0;
         miningTicks = 0;
         state = State.MINING_BLOCK;
         statusText = RtsI18n.zhEnf("分层开采 Y=%d %s（已采矿 %d）", "Mining layer Y=%d %s (%d ore)", pos.y, pos, minedCount);
+    }
+
+    private void recordHarvest(Minecraft mc, World world, int dimId, BlockPos3 pos) {
+        // 探巷会穿过夹石。只给下锤前确认过的目标矿记数。
+        layers.advance(true);
+        if (miningOre) {
+            manager.getTracker().markResolved(dimId, pos.x, pos.y, pos.z);
+            minedCount++;
+        }
+        cleared = harvest == null ? java.util.List.of(pos) : harvest.clearedArea(world);
+        if (harvest != null) {
+            for (var n : harvest.targets()) {
+                if (n.equals(pos) || !world.isAirBlock(n.x, n.y, n.z)) continue;
+                manager.getTracker().markResolved(dimId, n.x, n.y, n.z);
+                minedCount++;
+            }
+            cancelHarvest(mc);
+        }
     }
 
     private void tickMineCurrentBlock(Minecraft mc, World world, int dimId) {
@@ -1208,19 +1253,7 @@ public final class OreMiningController {
         }
         boolean refilled = b instanceof BlockFalling && b != originalBlock;
         if (refilled || b == null || b.isAir(world, pos.x, pos.y, pos.z) || b.getMaterial().isLiquid()) {
-            // beginMining 仅接受已核对的目标矿，落沙回填也只结算一次。
-            layers.advance(true);
-            manager.getTracker().markResolved(dimId, pos.x, pos.y, pos.z);
-            minedCount++;
-            if (harvest != null) {
-                cleared = harvest.clearedArea(world);
-                for (var n : harvest.targets()) {
-                    if (n.equals(pos) || !world.isAirBlock(n.x, n.y, n.z)) continue;
-                    manager.getTracker().markResolved(dimId, n.x, n.y, n.z);
-                    minedCount++;
-                }
-                cancelHarvest(mc);
-            }
+            recordHarvest(mc, world, dimId, pos);
             miningTarget = null;
             miningTicks = 0;
             NavigationEngine.get().input().clearAllKeys();
@@ -1239,10 +1272,11 @@ public final class OreMiningController {
         } else {
             miningTicks++;
         }
-        if (!isRegularVeinOre(world, pos.x, pos.y, pos.z)) {
+        var cell = material(world, pos);
+        if (b != originalBlock || cell == VeinOutline.Cell.OPEN || cell == VeinOutline.Cell.BARRIER) {
             cancelHarvest(mc);
             NavigationEngine.get().input().stopAll(mc);
-            layers.advance(false);
+            layers.defer();
             miningTarget = activePrimaryTarget = null;
             state = State.PATHING_TO_ORE;
             return;
@@ -1274,9 +1308,12 @@ public final class OreMiningController {
         }
 
         if (harvest == null && miningTicks <= 1) {
-            var scope = new AreaHarvest.Scope(AreaHarvest.Tool.HAMMER, p -> area.contains(p.x, p.y, p.z)
-                    && !sealed.contains(p) && (isRegularVeinOre(world, p.x, p.y, p.z)
-                    || ObservedVeinAction.hostRock(world, p)),
+            var kind = cell == VeinOutline.Cell.SOIL ? AreaHarvest.Tool.EXCAVATOR : AreaHarvest.Tool.HAMMER;
+            var scope = new AreaHarvest.Scope(kind, p -> layers.allowed(p) && switch (material(world, p)) {
+                        case STONE, ORE, OTHER_ORE -> kind == AreaHarvest.Tool.HAMMER;
+                        case SOIL -> kind == AreaHarvest.Tool.EXCAVATOR;
+                        default -> false;
+                    },
                     p -> isRegularVeinOre(world, p.x, p.y, p.z), Integer.MAX_VALUE);
             for (var tool : mc.thePlayer.inventory.mainInventory) {
                 if (AreaHarvest.check(mc, pos, aim, tool, scope) == null) continue;
@@ -1324,7 +1361,7 @@ public final class OreMiningController {
             if (item.isDead || skippedDrops.containsKey(item.getEntityId())
                     || !canPickUp(player, item, noEmptySlot)) continue;
             double dx = item.posX - player.posX, dz = item.posZ - player.posZ;
-            if (item.posY < currentFace().top() || dx * dx + dz * dz > 64 || Math.abs(item.posY - feet.y) > 2.5
+            if (item.posY < currentFace().bottom() || dx * dx + dz * dz > 64 || Math.abs(item.posY - feet.y) > 2.5
                     || item.posX < area.west() - 1 || item.posX >= area.east() + 1
                     || item.posZ < area.north() - 1 || item.posZ >= area.south() + 1) continue;
             double dy = item.posY - feet.y;
@@ -1362,7 +1399,7 @@ public final class OreMiningController {
         EntityItem item = pickupItem;
         NavigationEngine engine = NavigationEngine.get();
         boolean gone = item == null || item.isDead || world.getEntityByID(item.getEntityId()) != item;
-        boolean belowLayer = !gone && item.posY < currentFace().top();
+        boolean belowLayer = !gone && item.posY < currentFace().bottom();
         if (gone || belowLayer || !canPickUp(mc.thePlayer, item, isInventoryFull(mc.thePlayer))
                 || ++dropCollectTicks > MAX_DROP_COLLECT_TICKS) {
             if (!gone && !belowLayer) skippedDrops.put(item.getEntityId(), world.getTotalWorldTime() + 600);

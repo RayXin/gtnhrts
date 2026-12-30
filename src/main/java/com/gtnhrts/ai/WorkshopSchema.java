@@ -11,7 +11,7 @@ import java.util.Set;
 
 /** 本地助手按需发现工具，避免把整个工坊目录塞进每次游戏内聊天。 */
 final class WorkshopSchema {
-    private static final Set<String> READ = Set.of("bee_survey","crop_survey","research_status","aspect_sources","map_area","kitchen","food_status","observe", "get_status", "get_stock", "inspect_storage", "search_items",
+    private static final Set<String> READ = Set.of("bee_survey","crop_survey","research_status","aspect_sources","map_area","check_light","kitchen","food_status","observe", "get_status", "get_stock", "inspect_storage", "search_items",
             "scan_stations", "plan_craft", "list_production_lines", "crops_preview_mutation", "oresim_find_veins",
             "oresim_find_oil", "quest_status", "quest_route", "quest_chapters","quest_read","quest_search", "quest_workshop", "material_check",
             "live_recipes", "recipe_browser", "workshop_plan", "workshop_result", "trial_receipt", "steam_ore", "machine_status", "machine_list", "planner_requirements", "machine_diff",
@@ -88,6 +88,11 @@ final class WorkshopSchema {
         tool("map_area","读取地形、楼层或剖面。点为空气，问号为未加载。坐标从左上角沿列和行递增。",nearby,
                 str("plane","xz、xy、zy 或 surface（地表高度）"),num("radius","半径，默认 6",1,32),
                 flag("detail","列出带方块实体的设备和引用"),offset,limit);
+        tool("check_light","批量读取脚部所在格的方块光 blockLight 和原始天空光 skyLight（0–15），不移动、不加载区块。每个坐标距玩家最多 96 格。未加载的行标为 loaded=false。",
+                list("points","按顺序测量指定位置，最多 512 格。与 pos、radius 互斥",512,pos),
+                nearby,num("radius","以 pos 或玩家脚部为中心的水平正方形半径，默认 0",0,10),
+                num("minBlock","低于此方块光计入 below，默认 8，不计天空光",0,15),
+                flag("darkOnly","仅列出低于阈值和未加载的格子，汇总仍覆盖全部坐标"));
         var scan=num("radius","扫描半径，默认 12",1,32);
         var filter=str("query","按名称、编号或条件过滤");
         tool("crop_survey","当前 CropsNH 育种、已登记农田、附近作物、种子、杂交与土壤。",str("view","status、zones、plots、seeds、crops、mutations"),flag("detail","作物架的土壤、耕地湿度和光照"),scan,filter,offset,limit);
@@ -231,6 +236,8 @@ final class WorkshopSchema {
 
     static void validate(String name,JsonObject args) {
         validate(name,TOOLS.get(name).getAsJsonObject("function").getAsJsonObject("parameters"),args);
+        if (name.equals("check_light") && args.has("points") && (args.has("pos") || args.has("radius")))
+            throw new IllegalArgumentException("check_light.points 不能与 pos 或 radius 同时使用");
     }
 
     private static final class Base {

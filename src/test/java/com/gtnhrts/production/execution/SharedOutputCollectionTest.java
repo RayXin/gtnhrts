@@ -238,6 +238,66 @@ class SharedOutputCollectionTest {
         assertFalse(run.isComplete());
     }
 
+    private ActiveMachineRun bender(int remaining, int capacity) {
+        var press = WorldStation.gtMachine(new BlockPos3(18, 65, 73), "gt.recipe.bender", "卷板机", 1, 221, -1);
+        var recipe = new RecipeStep("plate", RecipeStep.Kind.GT_MACHINE, press.machineId, 1, -1, 56,
+                List.of(IngredientSpec.consumed(INGOT, 1)), null, false, ItemKey.of("test:plate"), 1, List.of());
+        var run = new ActiveMachineRun(new PlannedStage(0, recipe, press, 64, 64, Map.of(INGOT, 64), List.of()), 0);
+        run.loadedOnce = true;
+        run.remainingItemsToLoad.clear();
+        run.finishVisit(81);
+        run.observeActivity(1, 82);
+        assertFalse(run.prioritizeOutputVisit(380));
+        assertTrue(run.prioritizeOutputVisit(381));
+        run.collectedOutput = 64 - remaining;
+        if (capacity > 0) run.noteCollectedStack(capacity);
+        run.finishVisit(458);
+        return run;
+    }
+
+    @Test void benderRechecksTheFirstStackThenRespondsToTheStopSignal() {
+        var run = bender(58, 64);
+        // 64 块钢板的联机记录。第一次收走 6 块后，在原来的巡检时点重放持续运转信号。
+        for (int tick : new int[]{758, 1135, 1512, 1889, 2269, 2650}) {
+            run.observeActivity(1, tick);
+            assertFalse(run.prioritizeOutputVisit(tick));
+        }
+        assertEquals(6, run.collectedOutput);
+        assertTrue(run.prioritizeOutputVisit(2858));
+        assertTrue(run.prioritizeOutputVisit(3031));
+        run.collectedOutput = 55;
+        run.noteCollectedStack(64);
+        run.finishVisit(3113);
+        assertFalse(run.prioritizeOutputVisit(3413));
+        run.observeActivity(0, 3591);
+        assertTrue(run.prioritizeOutputVisit(3591));
+        assertFalse(run.isComplete());
+        assertEquals(55, run.collectedOutput);
+    }
+
+    @Test void aConfirmedStackDoesNotDeferARefillOrAnEarlyStop() {
+        var run = bender(58, 64);
+        run.observeActivity(0, 468);
+        assertTrue(run.prioritizeOutputVisit(473));
+        run.remainingItemsToLoad.put(INGOT, 12);
+        run.noteCollectedStack(64);
+        run.finishVisit(500);
+        run.observeActivity(1, 501);
+        assertEquals(0, run.ticksToOutputCheck(800));
+        assertFalse(run.prioritizeOutputVisit(800));
+        assertEquals(12, run.remainingItemsToLoad.get(INGOT));
+    }
+
+    @Test void noRepeatedDeferralWithoutAnotherConfirmedPickup() {
+        var run = bender(18, 64);
+        assertFalse(run.prioritizeOutputVisit(458 + 300));
+        assertTrue(run.prioritizeOutputVisit(458 + 18 * 56 + 60));
+        run.finishVisit(1600);
+        assertTrue(run.prioritizeOutputVisit(1900));
+        assertTrue(bender(58, 16).prioritizeOutputVisit(758));
+        assertTrue(bender(58, 0).prioritizeOutputVisit(758));
+    }
+
     @Test void twoSharedControllersCollectPartialOutputThenHandTheBusToTheNextRecipe() {
         var second = furnace(2, SHARED);
         var run = pair(16, second);

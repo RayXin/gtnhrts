@@ -105,11 +105,25 @@ public final class ActiveMachineRun {
     public long lastVisitTick;
     public boolean sawActive;
     private int activeControllers;
+    private boolean[] activeMembers;
+    private boolean activeDuringLoad;
 
     int observedActiveControllers() { return activeControllers; }
+    boolean memberActive(int index) {
+        return parallel == null ? activeControllers > 0 || activeDuringLoad
+                : activeMembers != null && index < activeMembers.length && activeMembers[index];
+    }
+
+    /** 贴机加工尚未注册到后台调度，采样不能顺带启动收货计时。 */
+    int sampleLoadActivity(Minecraft mc) {
+        activeDuringLoad = isWorkingInWorld(mc);
+        return activeDuringLoad ? 1 : 0;
+    }
     private long controllerStoppedAt = -1;
     private long firstOutputDue = -1;
     private long steamWaveEnd = -1;
+    private int confirmedOutputLimit;
+    private long stackCheckAt = -1;
     /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
     public boolean everSawActivity;
     public boolean loadedOnce;
@@ -650,9 +664,12 @@ public final class ActiveMachineRun {
 
     private int countActiveControllers(Minecraft mc) {
         int count = 0;
-        for (WorldStation member : parallel.members) {
-            BlockPos3 p = member.pos;
-            if (GtMachineInspector.isMachineActive(mc.theWorld.getTileEntity(p.x, p.y, p.z))) count++;
+        if (activeMembers == null || activeMembers.length != parallel.members.size())
+            activeMembers = new boolean[parallel.members.size()];
+        for (int i = 0; i < activeMembers.length; i++) {
+            BlockPos3 p = parallel.members.get(i).pos;
+            activeMembers[i] = GtMachineInspector.isMachineActive(mc.theWorld.getTileEntity(p.x, p.y, p.z));
+            if (activeMembers[i]) count++;
         }
         return count;
     }
@@ -734,6 +751,7 @@ public final class ActiveMachineRun {
     }
 
     void observeActivity(int count, long nowTick) {
+        activeDuringLoad = false;
         if (count < activeControllers) controllerStoppedAt = nowTick;
         // 相邻两批之间可能短暂熄灯，重新启动后旧的停机时间不能触发整批验货。
         if (steamWaveEnd >= 0 && count == controllerCount()) controllerStoppedAt = -1;
@@ -786,9 +804,31 @@ public final class ActiveMachineRun {
                 || assignedStation.isSteamMultiblock();
     }
 
+    public void noteCollectedStack(int slotLimit) {
+        confirmedOutputLimit = slotLimit;
+    }
+
+    // 实收一部分后，若剩余整批能装入同一输出槽，就等停机或预计完工。下一次空手离开会恢复巡检。
+    private long nextStackCheck(long now, int capacity) {
+        if (capacity <= 0 || !loadedOnce || boundLine != null || assignedStation.type != StationType.GT_SINGLEBLOCK
+                || assignedStation.isBronzeSteam() || assignedStation.isHighPressureSteam()
+                || hasRemainingInputsToLoad() || outputBlockedByInventory || interruptedTransfer != null
+                || stage.recipe.outputChance < 10000 || stage.recipe.hasChancedInputs()
+                || stage.recipe.producesFluid() || !stage.recipe.extraOutputs.isEmpty()) return -1;
+        int perBatch = stage.recipe.primaryOutputCount;
+        long left = (long) stage.batches * perBatch - collectedOutput;
+        if (perBatch <= 0 || left <= 0 || left > capacity) return -1;
+        int batches = (int) ((left + perBatch - 1) / perBatch);
+        long duration = WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, batches);
+        return now + Math.min(com.gtnhrts.RtsConfig.machineWaitTimeoutTicks,
+                duration + ProductionJob.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS);
+    }
+
     /** 只从本次已实投的批次推算下一次验货时刻，不能把未投的原料计入等待。 */
     void finishVisit(long now) {
         lastVisitTick = now;
+        stackCheckAt = nextStackCheck(now, confirmedOutputLimit);
+        confirmedOutputLimit = 0;
         if (!loadedOnce || !isSteamProcess()) return;
         int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 stage.batches, stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad);
@@ -830,7 +870,8 @@ public final class ActiveMachineRun {
         if (steamWaveEnd >= 0 && activeControllers > 0 && controllerStoppedAt <= lastVisitTick) {
             return steamWaveEnd + ProductionJob.FurnaceSuspendPolicy.MAX_OVERTIME_VERIFY_TICKS;
         }
-        return nextOutputCheck(lastVisitTick, controllerStoppedAt, estimatedAssignedDurationTicks(), controllerCount());
+        long periodic = nextOutputCheck(lastVisitTick, controllerStoppedAt, estimatedAssignedDurationTicks(), controllerCount());
+        return activeControllers > 0 && controllerStoppedAt <= lastVisitTick ? Math.max(periodic, stackCheckAt) : periodic;
     }
 
     private boolean checksMachineOutput() {

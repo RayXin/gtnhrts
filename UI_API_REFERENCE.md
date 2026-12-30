@@ -217,6 +217,24 @@ String url = ai.getLocalServerBaseUrl(); // "http://127.0.0.1:25575/api/v1"
 
 `pos` 可填坐标或现场返回的 `{"ref":"引用值"}`。换世界、换维度或方块改变后重新观察。GT 方块的 `meta` 是世界中的方块数据，`machineMeta` 对应机器物品的 meta。机器状态中的 `front` 是主面，`outputFacing` 是输出或排汽方向。未同步的主面留空。
 
+**批量测光**
+
+`check_light` 是只读查询。使用 `./gtnh help check_light` 查看参数。Agent 可从 `GET /api/v1/tools` 的 `queries` 列表发现它，无需任务号或玩家移动。
+
+```sh
+./gtnh query check_light
+./gtnh query check_light '{"points":[{"x":-8353,"y":85,"z":-11573},{"x":-8359,"y":84,"z":-11573}]}'
+./gtnh query check_light '{"pos":{"x":-8353,"y":85,"z":-11573},"radius":4,"minBlock":8,"darkOnly":true}'
+```
+
+- 默认查玩家脚部所在格。传 `points` 时按输入顺序查 1 至 512 个坐标或引用，可跨高度。单独使用 `pos` 和 `radius` 时，在中心所在的 XZ 平面从北向南逐行读，每行从西向东读。半径为 0 至 10，默认 0。每个采样点距玩家最多 96 格。
+- `rows` 中的 `blockLight` 是方块光，`skyLight` 是未经昼夜修正的天空光，均为 0 至 15。无天空维度的天空光为 0。未加载的格子只有 `pos` 和 `loaded:false`，不会触发加载。
+- `total` 是采样总数，`below` 统计方块光低于 `minBlock` 的已加载格，`unloaded` 统计未知格。`minBlock` 默认 8。`darkOnly:true` 仅保留暗格和未知格，汇总不变。检查通道时传入实际站立格，斜坡按每格脚部高度传点。仅当 `below` 和 `unloaded` 都是 0 时，整批才达到亮度目标。查询不判断地面材质、通行条件或怪物生成规则。
+
+HTTP 请求可向 `POST /api/v1/harness` 发送 `{"name":"check_light","query":true,"arguments":{"radius":4,"darkOnly":true}}`。使用 `POST /api/v1/tools/call` 时只传 `name` 和 `arguments`。
+
+**设备操作**
+
 `open_device` 走到指定面并核实打开的设备。只有对应的 `openedBy` 能关闭这个窗口。玩家接管后，原任务停止编辑，保留窗口和草稿。蜂箱视图给出蜂后、雄蜂、产物槽和当前环境问题。代数在观察到新蜂后时增加。
 
 ```sh

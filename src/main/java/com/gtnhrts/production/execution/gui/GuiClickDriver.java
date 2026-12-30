@@ -188,6 +188,11 @@ public final class GuiClickDriver {
         enqueue(op);
     }
 
+    /** 退回余量和逐件放入目标两种拆分方法中，选择右键次数少的那一种。 */
+    public static boolean returnsRemainderFirst(int available, int take) {
+        return available - take < take;
+    }
+
     /** Only the pickup is known in advance. Bulk storage can display thousands of items
      * and deliver just one stack (or less) per click. Never click the source with an
      * empty cursor to "return" the difference between its counter and the request. */
@@ -257,7 +262,7 @@ public final class GuiClickDriver {
         int take = Math.min(picked.stackSize, move.requested);
         int remainder = picked.stackSize - take;
         // Prepend in reverse so chained moves retain their original order.
-        if (remainder < take) {
+        if (returnsRemainderFirst(picked.stackSize, take)) {
             prependPlacement(op, move.target, 0);
             for (int i = 0; i < remainder; i++) prependPlacement(op, move.source, 1);
         } else {

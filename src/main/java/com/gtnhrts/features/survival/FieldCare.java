@@ -18,6 +18,8 @@ import net.minecraft.entity.EntityLivingBase;
 public final class FieldCare {
     private IExecutionStep active;
     private int nextInspection;
+    private BlockPos3 inspectedFeet, inspectedFocus;
+    private boolean inspectedAir, daylight;
     private final java.util.LinkedHashSet<BlockPos3> trail = new java.util.LinkedHashSet<>();
     private Object session;
 
@@ -37,6 +39,7 @@ public final class FieldCare {
         if (session != task) {
             session = task;
             trail.clear();
+            inspectedFeet = null;
             nextInspection = 0;
         }
         if (task == null || work != null && !work.canPause()) return null;
@@ -59,7 +62,8 @@ public final class FieldCare {
         var block = (type == WorkSupplies.MINING || type == WorkSupplies.EARTHWORK) && focus != null
                 && mc.theWorld.blockExists(focus.x, focus.y, focus.z)
                 ? GtnhToolMatcher.inspectBlockRequirement(mc.theWorld, focus) : null;
-        var required = type.requiredTool(work == null ? "" : work.toolId(), block, p.inventory.mainInventory);
+        var required = work == null ? WorkSupplies.veinTool(block, p.inventory.mainInventory)
+                : type.requiredTool(work.toolId(), block, p.inventory.mainInventory);
         if (evacuate || type.missing(p.inventory.mainInventory, p.getFoodStats().getFoodLevel(), required) != null) {
             active = new SupplyTrip(mc, type, required, evacuate);
         } else if (type == WorkSupplies.MINING && --nextInspection <= 0) {
@@ -67,9 +71,18 @@ public final class FieldCare {
             var next = NavigationEngine.get().getNextWaypoint();
             if (next == null) next = focus;
             // 刚打出的 3×3 工作面仍要进入拾取掉落物，不能把自己挖开的通道当成天然洞口封住。
-            if (work instanceof ObservedVeinAction vein) trail.addAll(vein.clearedArea(mc.theWorld));
-            else if (work == null) trail.addAll(miner.clearedArea(mc.theWorld));
+            boolean opened = work instanceof ObservedVeinAction vein ? trail.addAll(vein.clearedArea(mc.theWorld))
+                    : work == null && trail.addAll(miner.clearedArea(mc.theWorld));
             while (trail.size() > 128) trail.remove(trail.iterator().next());
+            var feet = InputOverrideHandler.getPlayerFeet(p);
+            boolean air = focus != null && mc.theWorld.isAirBlock(focus.x, focus.y, focus.z);
+            boolean day = mc.theWorld.isDaytime();
+            if (!opened && feet.equals(inspectedFeet) && java.util.Objects.equals(focus, inspectedFocus)
+                    && inspectedAir == air && day == daylight) return null;
+            inspectedFeet = feet;
+            inspectedFocus = focus;
+            inspectedAir = air;
+            daylight = day;
             var protection = MineProtection.inspect(mc, next, focus, trail);
             if (protection != null && work instanceof ObservedVeinAction vein) vein.preserve(protection);
             if (protection != null && work == null) miner.preserve(protection);
@@ -104,6 +117,7 @@ public final class FieldCare {
     }
 
     public void finish() {
+        inspectedFeet = null;
         active = null;
         nextInspection = 0;
     }

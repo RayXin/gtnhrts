@@ -640,6 +640,14 @@ public final class ProductionJob {
         return timing.snapshot(plan, jobTick);
     }
 
+    /** 取料可能属于另一个工序，完成数量也不等于当前工序编号。 */
+    public JobProgress progress() {
+        var melts = new LinkedHashMap<Integer, BlockPos3>();
+        activeSmelteryMelts.forEach((index, melt) -> melts.put(index, melt.smelteryPos));
+        return JobProgress.capture(plan, timeline(), runningStages, melts, jobTick, activeStepStageIdx, activeStep,
+                JobReports.phase(activeStepIsLoad, activeStepIsCollect), pauseNewDispatches);
+    }
+
     public ProductionPlan getPlan() {
         return plan;
     }
@@ -879,7 +887,7 @@ public final class ProductionJob {
         ActiveMachineRun foreground = unregisteredLoad();
         if (foreground != null) {
             timing.observe(foreground.stage.stageIndex, jobTick, foreground.assignedStation,
-                    foreground.isWorkingInWorld(mc) ? 1 : 0, 1, foreground.collectedOutput);
+                    foreground.sampleLoadActivity(mc), 1, foreground.collectedOutput);
         }
         if (!updateActiveSmelteryMelts(mc)) {
             if (activeStep != null) {
@@ -2131,7 +2139,8 @@ public final class ProductionJob {
             // 蒸汽机补完这一批就能关窗离开，无需在窗口内再守候 120 tick。
             boolean releaseAfterRefill = readyToCollect.isSteamProcess() && readyToCollect.hasRemainingInputsToLoad();
             MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.COLLECT_OR_TOPUP,
-                    hasOtherWork || releaseAfterRefill, prot).withNextTargetHint(postCollectHint);
+                    hasOtherWork || releaseAfterRefill, prot).withNextTargetHint(postCollectHint)
+                    .withOtherWorkCheck(() -> hasOtherWorkAvailable(mc, s.stageIndex));
             startStep(mp, s.stageIndex, false, true, mp.getStation().pos);
         }
     }

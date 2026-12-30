@@ -63,6 +63,17 @@ public enum WorkSupplies {
                 || GtnhToolMatcher.collectToolClasses(stack).contains("pickaxe"));
     }
 
+    /** 矿脉工作面用大锤和开掘铲。保留单格镐处理不能整面破坏的边角。 */
+    static Predicate<ItemStack> veinTool(GtnhToolMatcher.BlockRequirement block, ItemStack[] bag) {
+        if (block != null && "shovel".equals(block.requiredToolClass))
+            return stack -> AreaHarvest.kind(stack) == AreaHarvest.Tool.EXCAVATOR;
+        int level = block != null && "pickaxe".equals(block.requiredToolClass) ? block.requiredHarvestLevel : -1;
+        Predicate<ItemStack> hammer = stack -> AreaHarvest.kind(stack) == AreaHarvest.Tool.HAMMER
+                && (level < 0 || GtnhToolMatcher.harvestLevel(stack, "pickaxe") >= level);
+        if (level > 0 && find(bag, hammer) < 0) return MINING.requiredTool("", block, bag);
+        return hammer;
+    }
+
     Predicate<ItemStack> requiredTool(String id, GtnhToolMatcher.BlockRequirement block, ItemStack[] bag) {
         if (this == FARM) return null;
         if (this == EARTHWORK) {

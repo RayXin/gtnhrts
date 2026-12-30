@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
@@ -8,6 +10,27 @@ import net.minecraft.tileentity.TileEntityFurnace;
 
 /** 打开熔炉后以窗口同步的格子和进度条为准。联机时窗口与世界里的方块实体可能是两个对象。 */
 record FurnaceWindow(int inputs, int fuel, int burnTicks, int cookTicks, boolean lit) {
+    record FuelMove(Slot source, Slot target, int amount) {}
+
+    FuelMove nextFuelMove(ContainerSlotAdapter slots, EntityPlayer player, Slot source, int amount) {
+        ItemStack stack = source.getStack();
+        // 点火会立即吃掉第一件燃料，后续右键可能仍按点火前的数量发送。
+        if (cooking() || amount == 1 || amount == stack.stackSize || !source.canTakeStack(player))
+            return new FuelMove(source, slots.fuelSlot, amount);
+        Slot empty = null;
+        for (Slot slot : slots.playerSlots) {
+            if (!slot.canTakeStack(player)) continue;
+            if (MachineInputCheck.sameStack(stack, slot.getStack()) && slot.getStack().stackSize == amount)
+                return new FuelMove(slot, slots.fuelSlot, amount);
+            if (empty == null && !slot.getHasStack() && slot.getSlotStackLimit() >= amount && slot.isItemValid(stack))
+                empty = slot;
+        }
+        // 超过半组时驱动会先退回余量，直接投一次。优先取刚分好的整叠，避免把余量留在两格。
+        if (GuiClickDriver.returnsRemainderFirst(stack.stackSize, amount)) return new FuelMove(source, slots.fuelSlot, amount);
+        // 分好后重读燃烧进度和缺口。背包已满时只放一件点火，剩余燃料留在原格。
+        return empty == null ? new FuelMove(source, slots.fuelSlot, 1) : new FuelMove(source, empty, amount);
+    }
+
     static FurnaceWindow read(ContainerSlotAdapter slots, TileEntity worldTile, boolean lit) {
         Slot fuelSlot = slots.fuelSlot;
         TileEntityFurnace furnace = fuelSlot != null && fuelSlot.inventory instanceof TileEntityFurnace synced

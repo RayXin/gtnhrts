@@ -82,6 +82,7 @@ final class WorkshopTools {
         return switch (name) {
             case "crop_survey","bee_survey","research_status","aspect_sources" -> FieldTools.survey(mc,name,a);
             case "map_area" -> SiteMap.read(mc,a);
+            case "check_light" -> LightSurvey.read(mc,a);
             case "store_output" -> Harness.store(mc,a);
             case "food_status" -> TasteGoal.status(mc,a);
             case "taste_food" -> {

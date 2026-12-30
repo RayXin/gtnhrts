@@ -7,6 +7,7 @@ import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler.Input;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.world.World;
 
@@ -172,7 +173,8 @@ final class StairMovement {
                         BlockPos3 next, int runningTicks) {
         int dx = dst.x - src.x, dz = dst.z - src.z;
         int beyondX = dst.x + dx, beyondZ = dst.z + dz;
-        boolean safe = next == null || next.x - dst.x != dx || next.z - dst.z != dz || next.y > dst.y;
+        boolean safe = next == null || next.x - dst.x != dx || next.z - dst.z != dz || next.y > dst.y
+                || GtMachineInspector.isUnsafePipe(world, beyondX, dst.y - 1, beyondZ);
         if (!safe && !InputOverrideHandler.isPassableStandSpace(world, beyondX, dst.y, beyondZ)
                 && InputOverrideHandler.isPassableStandSpace(world, beyondX, dst.y + 1, beyondZ)
                 && InputOverrideHandler.isPassableStandSpace(world, beyondX, dst.y + 2, beyondZ)) safe = true;

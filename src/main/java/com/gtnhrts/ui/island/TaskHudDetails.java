@@ -5,11 +5,13 @@ import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.production.execution.JobProgress;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.ui.island.MuoniumIslandBridge.RtsSummarySnapshot;
 import com.gtnhrts.ui.island.TaskPanelText.Field;
 import com.gtnhrts.ui.island.TaskPanelText.Line;
+import com.gtnhrts.ui.screen.OrderTiming;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
@@ -18,8 +20,12 @@ import java.util.List;
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** Extra facts from the former HUD, sampled together with the report, never drawn separately. */
-record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
+record TaskHudDetails(String action, List<Line> lines, Inspection inspection, JobProgress production,
+                      String nextOrder, String pageKey) {
     record Inspection(String name, String location, String skip, String exclude) {}
+    TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
+        this(action, lines, inspection, null, "", "");
+    }
     TaskHudDetails(String action, List<Line> lines) { this(action, lines, null); }
     static final TaskHudDetails EMPTY = new TaskHudDetails("", List.of());
 
@@ -65,27 +71,12 @@ record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
                 lines.add(new Line(Field.DETAIL, zhEn("已挖矿石 ", "Mined ") + miner.getMinedCount()));
         }
         var job = tm.getActiveJob();
-        if (job != null && job.getPlan() != null) {
+        JobProgress production = null;
+        if (summary.modeId == RtsSummarySnapshot.MODE_CRAFTING && job != null && !job.getPlan().stages.isEmpty()) {
             var plan = job.getPlan();
-            int machines = job.getRunningMachineCount();
-            if (machines > 1) lines.add(new Line(Field.RUN,
-                    zhEn(machines + " 台机器同时工作", machines + " machines running")));
-            int shown = 0;
-            for (var run : job.getRunningRunsSnapshot()) {
-                if (shown >= 6) break;
-                lines.add(new Line(Field.RUN, run.shortLabel()));
-                shown++;
-            }
-            for (int i = 0; i < plan.stages.size() && shown < 6; i++) {
-                if (job.isStageCompleted(i) || job.isStageRunning(i)) continue;
-                var stage = plan.stages.get(i);
-                String where = stage.station != null ? stage.station.displayName : "2×2";
-                lines.add(new Line(Field.QUEUE, "#" + (i + 1) + " " + where + " → "
-                        + TaskReport.amount(stage.recipe.primaryOutput, stage.expectedOutputCount)));
-                shown++;
-            }
-            int more = plan.stages.size() - job.getCompletedStageCount() - shown;
-            if (more > 0) lines.add(new Line(Field.QUEUE, zhEn("另有 " + more + " 步", more + " more stages")));
+            production = job.progress();
+            String bottleneck = OrderTiming.bottleneck(plan, job.timeline());
+            if (!bottleneck.isBlank()) lines.add(new Line(Field.RUN, bottleneck));
             if (plan.baseResourcesUsed != null) {
                 int stock = 0;
                 for (var entry : plan.baseResourcesUsed.entrySet()) {
@@ -104,6 +95,7 @@ record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
                     : "[" + key + "] " + zhEn("处理后继续", "Fix and resume");
             case FAILED -> panel;
             default -> {
+                if (job != null && job.isFurnaceSuspended()) yield "[" + key + "] " + zhEn("继续", "Resume");
                 if (job != null) yield "[" + key + "] " + zhEn("暂停", "Pause");
                 if (tm.isAutoControlActive() || summary.modeId == RtsSummarySnapshot.MODE_PROJECTION)
                     yield "[" + key + "] " + zhEn("停止", "Stop");
@@ -116,6 +108,10 @@ record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
                 + zhEn("建造", "Build") + "   [" + RtsKeyHandler.openOreSimKeyLabel() + "] "
                 + zhEn("探索", "Explore") + "   [" + RtsKeyHandler.toggleHudKeyLabel() + "] "
                 + zhEn("隐藏浮窗", "Hide HUD")));
-        return new TaskHudDetails(action, List.copyOf(lines));
+        if (production == null) return new TaskHudDetails(action, List.copyOf(lines));
+        String next = tm.nextOrderLabel();
+        if (!next.isEmpty()) lines.add(new Line(Field.QUEUE, next));
+        return new TaskHudDetails(action, List.copyOf(lines), null, production, next,
+                "[Shift+" + RtsKeyHandler.toggleHudKeyLabel() + "] " + zhEn("翻页", "Next"));
     }
 }

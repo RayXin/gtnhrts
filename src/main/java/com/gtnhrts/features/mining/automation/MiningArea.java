@@ -16,7 +16,7 @@ public record MiningArea(int west, int east, int north, int south, int bottom, i
     }
 
     MiningArea breakBounds(int highestAccessY) {
-        return withHeights(top, Math.min(255, Math.max(top + 1, highestAccessY)));
+        return withHeights(bottom, Math.min(255, Math.max(top + 1, highestAccessY)));
     }
 
     MiningArea shaftBreakBounds(BlockPos3 feet, BlockPos3 landing) {
@@ -25,7 +25,7 @@ public record MiningArea(int west, int east, int north, int south, int bottom, i
     }
 
     Goal keepAboveFloor(Goal goal) {
-        return new LayerGoal(goal, top);
+        return new LayerGoal(goal, bottom);
     }
 
     private record LayerGoal(Goal goal, int floor) implements Goal {
