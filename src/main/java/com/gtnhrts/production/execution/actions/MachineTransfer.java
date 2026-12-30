@@ -50,16 +50,23 @@ final class MachineTransfer {
     private static boolean reclaimable(ActiveMachineRun run, FluidStack fluid) {
         if (fluid == null || fluid.amount <= 0 || fluid.getFluid() == null) return false;
         String name = fluid.getFluid().getName().toLowerCase(java.util.Locale.ROOT);
-        return (run.getPouredInputFluidMb(name) > 0 || run.reusedRemainders.contains(name)) && run.canKeepInput(name);
+        // 已经核对过入机数量。此处只判断余液是否属于本单，不再用未投料时的供给条件阻止回收。
+        return (run.getPouredInputFluidMb(name) > 0 || run.reusedRemainders.contains(name))
+                && run.canOwnInputRemainder(name);
     }
 
     /** 箱子收货时只判断是否值得回访。实际取液仍要在原机窗口核对液位和槽位。 */
     static boolean hasFinishedRemainder(ActiveMachineRun run, TileEntity tile) {
-        if (tile == null || tile.isInvalid() || !run.isComplete() || run.hasRemainingInputsToLoad()) return false;
+        return retainedInput(run, tile) != null;
+    }
+
+    static FluidStack retainedInput(ActiveMachineRun run, TileEntity tile) {
+        if (tile == null || tile.isInvalid() || !run.isComplete() || run.hasRemainingInputsToLoad()) return null;
         var remembered = remainders.get(tile);
-        if (remembered == null) return false;
-        for (var rest : remembered.values()) if (reclaimable(run, rest)) return true;
-        return false;
+        if (remembered != null) {
+            for (var rest : remembered.values()) if (reclaimable(run, rest)) return rest;
+        }
+        return null;
     }
 
     static FluidSlotSyncHandler finishedRemainder(ActiveMachineRun run, TileEntity tile, Container open) {
@@ -90,7 +97,7 @@ final class MachineTransfer {
     }
 
     enum Kind {
-        INPUT(true), FUEL(true), TOOL_IN(true), OVEN_EMPTY(true),
+        INPUT(true), FUEL(true), TOOL_IN(true), RESTORE_MOLD(true), OVEN_EMPTY(true),
         OUTPUT(false), OVEN_FILLED(false), TOOL_OUT(false), RESIDUE(false);
 
         final boolean loading;
@@ -101,7 +108,7 @@ final class MachineTransfer {
         return stack != null && stack.stackSize > 0 && ClickPrediction.sameKind(sample, stack) ? stack.stackSize : 0;
     }
 
-    private static int carried(InventoryPlayer inventory, ItemStack sample) {
+    static int carried(InventoryPlayer inventory, ItemStack sample) {
         int total = count(inventory.getItemStack(), sample);
         for (ItemStack stack : ProductionInventory.slots(inventory.mainInventory)) total += count(stack, sample);
         return total;
@@ -117,6 +124,12 @@ final class MachineTransfer {
         return dynamic && accepted && witnessed == player && machine < player ? player : 0;
     }
 
+    // S32 确认了点击，但背包可能又被较早的同步包覆盖。只对确实移空的整组在第 20 刻重读一次。
+    static boolean rereadOutput(int wait, int requested, int witnessed, int removed, int gained, boolean accepted) {
+        return wait == 20 && accepted && requested > 0 && witnessed == requested && removed == requested
+                && gained >= 0 && gained < requested;
+    }
+
     static final class Solid {
         final Kind kind;
         final ItemKey key;
@@ -128,6 +141,7 @@ final class MachineTransfer {
         private boolean awaitingAck;
         boolean attempted;
         boolean startedDuringDeposit;
+        boolean awaitingOutputSnapshot;
         int wait;
 
         Solid(InventoryPlayer player, Kind kind, Slot machine, ItemStack stack, ItemKey key, int requested, int reserved) {
@@ -150,7 +164,7 @@ final class MachineTransfer {
                 case OVEN_EMPTY -> slot == slots.fluidContainerInSlot;
                 case OVEN_FILLED -> slot == slots.fluidContainerOutSlot;
                 case OUTPUT -> slots.machineOutputSlots.contains(slot);
-                case TOOL_IN, TOOL_OUT -> slots.machineInputSlots.contains(slot) || slot == slots.specialSlot;
+                case TOOL_IN, TOOL_OUT, RESTORE_MOLD -> slots.machineInputSlots.contains(slot) || slot == slots.specialSlot;
                 default -> slots.machineInputSlots.contains(slot);
             };
         }
@@ -246,15 +260,25 @@ final class MachineTransfer {
             });
         }
 
+        int gain(InventoryPlayer inventory) {
+            return carried(inventory, sample) - playerBefore;
+        }
+
+        boolean needsOutputSnapshot(InventoryPlayer inventory, Slot slot) {
+            return kind == Kind.OUTPUT && output != null && !awaitingOutputSnapshot
+                    && inventory.getItemStack() == null && !slot.getHasStack()
+                    && rereadOutput(wait, requested, witnessed, machineBefore, gain(inventory), witnessedTransfer(witnessed));
+        }
+
         int received(InventoryPlayer inventory, Slot slot) {
             int sign = kind.loading ? 1 : -1;
-            int player = sign * (playerBefore - carried(inventory, sample));
+            int player = -sign * gain(inventory);
             if (kind == Kind.OUTPUT && output != null && output.received() > 0) {
                 return attempted && !awaitingAck && consistent && player == output.received() ? player : 0;
             }
             int machine = sign * (count(slot.getStack(), sample) - machineBefore);
-            if (kind == Kind.OUTPUT && witnessedTransfer(witnessed) && player >= witnessed) return witnessed;
-            boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT && kind != Kind.RESIDUE;
+            boolean dynamic = kind != Kind.TOOL_IN && kind != Kind.TOOL_OUT
+                    && kind != Kind.RESTORE_MOLD && kind != Kind.RESIDUE;
             return solidAmount(requested, player, machine, witnessed, consistent && !awaitingAck, dynamic);
         }
 
@@ -262,7 +286,7 @@ final class MachineTransfer {
             // 旧窗口的回执不会再到。只对已见整组 Shift 的主产物，重新按空来源和背包净增量核账。
             if (kind == Kind.OUTPUT && output != null && attempted && consistent && witnessed == machineBefore
                     && inventory.getItemStack() == null && !slot.getHasStack()) {
-                int gain = carried(inventory, sample) - playerBefore;
+                int gain = gain(inventory);
                 if (output.matchesPickup(sample, gain)) return gain;
             }
             return received(inventory, slot);
@@ -314,7 +338,9 @@ final class MachineTransfer {
         int sent, witnessed, wait, cooldown;
         boolean returningCursor;
         boolean standingSupply;
+        boolean watchMold;
         boolean reclaimingRemainder;
+        boolean keepSharedRemainder;
 
         Fluid(Minecraft mc, Container open, FluidSlotSyncHandler tank, ItemStack stack, FluidStack fluid,
               ItemKey input, ItemStack filled, int unitMb, int limit, boolean batch, boolean strict, boolean returnExcess) {
@@ -345,16 +371,22 @@ final class MachineTransfer {
 
         int confirmInput(ActiveMachineRun run, BlockPos3 port, TileEntity tile, int amount, ItemKey empty,
                          boolean privateInput) {
-            boolean keep = privateInput && tile != null && drainable && run.canKeepInput(name);
-            int credited = run.confirmFluidInput(port, input, amount, empty, keep);
-            if (keep && amount > credited) {
+            return confirmInput(run, port, tile, amount, empty, privateInput, -1L);
+        }
+
+        int confirmInput(ActiveMachineRun run, BlockPos3 port, TileEntity tile, int amount, ItemKey empty,
+                         boolean privateInput, long remainingUnreservedInventoryMb) {
+            boolean keep = !watchMold && privateInput && tile != null && drainable;
+            var receipt = run.confirmFluidInput(port, input, amount, empty, keep,
+                    keepSharedRemainder ? remainingUnreservedInventoryMb : -1L);
+            if (receipt.retained() > 0) {
                 FluidStack rest = fluid.copy();
-                rest.amount = amount - credited;
+                rest.amount = receipt.retained();
                 remainders.computeIfAbsent(tile, k -> new java.util.HashMap<>()).put(tankIndex, rest);
             } else if (remainders.containsKey(tile)) {
                 remainders.get(tile).remove(tankIndex);
             }
-            return credited;
+            return receipt.credited();
         }
 
         void confirmDrain(TileEntity tile, int amount) {

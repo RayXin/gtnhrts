@@ -195,13 +195,12 @@ final class StageSupplies {
             int remItems = run.stage.expectedOutputCount - run.collectedOutput;
             int remBatches = remItems <= 0 ? 0 : 1 + (remItems - 1) / run.stage.recipe.primaryOutputCount;
             addVanillaFurnaceFuelDeficits(mc, deficits, run.assignedStation,
-                    Math.min(remBatches, run.unlitFurnaceInputs), run.stage, run.remainingItemsToLoad, true, Collections.emptyList());
+                    Math.min(remBatches, run.unlitFurnaceInputs), run.stage, run.remainingItemsToLoad, true);
         }
         return deficits;
     }
 
-    void addStationSupplies(Minecraft mc, ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> deficits,
-                            Collection<ProductionPlan.PlannedStage> peers) {
+    void addStationSupplies(Minecraft mc, ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> deficits) {
         // 只绑出料口时仍然直投机器，要带上它需要的燃料和维护工具。
         var proxy = stage.station == null ? null : ProductionLineStore.get().findSingleMachineProxy(stage.station.pos);
         if (proxy != null && stage.consumedInputs.keySet().stream().allMatch(proxy::routesInput)) return;
@@ -245,7 +244,7 @@ final class StageSupplies {
 
         // 原版熔炉燃料补充（焦煤 / 煤炭 / 烈焰棒 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算）
         if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
-            addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage, stage.consumedInputs, false, peers);
+            addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage, stage.consumedInputs, false);
         }
     }
 
@@ -258,36 +257,19 @@ final class StageSupplies {
         }
     }
 
-    // 一块煤只能在一台炉子里烧，不能把各炉的零头合成一块煤。
-    static int allocateFuel(int[] ticks, int burn, int count) {
-        if (burn <= 0 || count <= 0) return 0;
-        int used = 0;
-        for (int i = 0; i < ticks.length && used < count; i++) {
-            if (ticks[i] <= 0) continue;
-            int take = Math.min(count - used, 1 + (ticks[i] - 1) / burn);
-            ticks[i] = (int) Math.max(0L, ticks[i] - (long) take * burn);
-            used += take;
-        }
-        return used;
-    }
-
     private void addVanillaFurnaceFuelDeficits(Minecraft mc, Map<ItemKey, Integer> deficits,
                                                WorldStation furnaceStation, int remainingSmelts,
                                                ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> pendingInputs,
-                                               boolean confirmedEmpty, Collection<ProductionPlan.PlannedStage> peers) {
+                                               boolean confirmedEmpty) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null || furnaceStation == null || remainingSmelts <= 0) {
             return;
         }
-        int[] ticks = new int[1 + peers.size()];
-        ticks[0] = missingBurn(mc, furnaceStation, remainingSmelts, stage, confirmedEmpty);
-        if (ticks[0] <= 0) return;
-        int index = 1;
-        for (var peer : peers) ticks[index++] = missingBurn(mc, peer.station, peer.batches, peer, false);
-        reserveFuel(mc, deficits, stage, pendingInputs, ticks);
+        int demand = burnNeeded(mc, furnaceStation, remainingSmelts, stage, confirmedEmpty);
+        if (demand > 0) reserveFuel(mc, deficits, new FurnaceDemand(demand), stage, pendingInputs, null);
     }
 
-    private static int missingBurn(Minecraft mc, WorldStation furnaceStation, int remainingSmelts,
-                                   ProductionPlan.PlannedStage stage, boolean confirmedEmpty) {
+    private static int burnNeeded(Minecraft mc, WorldStation furnaceStation, int remainingSmelts,
+                                  ProductionPlan.PlannedStage stage, boolean confirmedEmpty) {
         int activeBurnTicks = 0;
         int loadedCount = 0;
         int loadedBurnPerItem = 0;
@@ -305,20 +287,79 @@ final class StageSupplies {
                 remainingSmelts, stage.recipe.durationTicks, activeBurnTicks, loadedCount, loadedBurnPerItem);
     }
 
-    private void reserveFuel(Minecraft mc, Map<ItemKey, Integer> deficits, ProductionPlan.PlannedStage stage,
-                             Map<ItemKey, Integer> pendingInputs, int[] ticks) {
+    /** An item can only burn in one furnace. Round up each oven independently and spend each stack once. */
+    static final class FurnaceDemand {
+        private final int[] ticks;
+        private int cursor;
+
+        FurnaceDemand(int... burnTicks) { ticks = burnTicks.clone(); }
+
+        boolean supplied() {
+            while (cursor < ticks.length && ticks[cursor] <= 0) cursor++;
+            return cursor == ticks.length;
+        }
+
+        int use(int available, int burnPerItem) {
+            if (available <= 0 || burnPerItem <= 0) return 0;
+            int left = available;
+            while (left > 0 && !supplied()) {
+                int count = Math.min(left, 1 + (ticks[cursor] - 1) / burnPerItem);
+                ticks[cursor] = (int) Math.max(0L, ticks[cursor] - (long) count * burnPerItem);
+                left -= count;
+            }
+            return available - left;
+        }
+    }
+
+    record FurnaceFuel(int fromBag, int missing) {
+        // The chest trip accounts for carried stock later. The fuel already earmarked for
+        // burning cannot also cover an ingredient, even when the chest holds spare stock.
+        int shoppingTarget(int carried, int ingredient) {
+            return add(Math.max(carried, add(ingredient, fromBag)), missing);
+        }
+    }
+
+    /** Optional pickup at a chest we already have to open. Never block the first oven on its peers. */
+    Map<ItemKey, FurnaceFuel> furnaceGroupFuel(Minecraft mc, java.util.List<ProductionPlan.PlannedStage> wave) {
+        if (wave.size() < 2 || mc == null || mc.theWorld == null || mc.thePlayer == null) return Map.of();
+        var primary = wave.get(0);
+        int[] needs = new int[wave.size()];
+        for (int i = 0; i < needs.length; i++) {
+            var stage = wave.get(i);
+            needs[i] = burnNeeded(mc, stage.station, stage.batches, stage, false);
+        }
+        var demand = new FurnaceDemand(needs);
+        if (demand.supplied()) return Map.of();
+        var missing = new LinkedHashMap<ItemKey, Integer>();
+        var used = new LinkedHashMap<ItemKey, Integer>();
+        reserveFuel(mc, missing, demand, primary, primary.consumedInputs, used);
+        var result = new LinkedHashMap<ItemKey, FurnaceFuel>();
+        missing.forEach((key, n) -> result.put(key, new FurnaceFuel(used.getOrDefault(key, 0), n)));
+        used.forEach((key, n) -> result.putIfAbsent(key, new FurnaceFuel(n, 0)));
+        return result;
+    }
+
+    private void reserveFuel(Minecraft mc, Map<ItemKey, Integer> deficits, FurnaceDemand demand,
+                             ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> pendingInputs,
+                             Map<ItemKey, Integer> assignedFromBag) {
         // 和实际投炉使用相同的本地预留口径。箱内已有的原木可以承担后续造纸需求。
         Map<ItemKey, Integer> carryReserve = reservations.playerReservationsExcluding(stage.stageIndex);
         pendingInputs.forEach((key, count) -> carryReserve.merge(key, count, Integer::sum));
         Map<ItemKey, Integer> remainingCarried = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
-        for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-            if (st == null || st.stackSize <= 0 || !MachineProcessAction.isSafeFurnaceFuelStack(st)) continue;
+        // Match the real loader: use dedicated fuel before wood, even if the wood is in an earlier slot.
+        var fuels = new ArrayList<ItemStack>();
+        for (ItemStack stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+            if (stack != null && stack.stackSize > 0 && MachineProcessAction.isSafeFurnaceFuelStack(stack)) fuels.add(stack);
+        }
+        fuels.sort(Comparator.comparing(stack -> !MachineProcessAction.isDedicatedFuel(stack)));
+        for (ItemStack st : fuels) {
             ItemKey key = ItemKeyAdapter.fromStack(st);
             int heldBack = FluidContainerReservationPolicy.consumeMatchingReservation(carryReserve, key, st.stackSize);
             int usable = st.stackSize - heldBack;
-            remainingCarried.computeIfPresent(key, (k, n) -> Math.max(0, n - usable));
-            allocateFuel(ticks, TileEntityFurnace.getItemBurnTime(st), usable);
-            if (java.util.Arrays.stream(ticks).allMatch(n -> n <= 0)) return;
+            int used = demand.use(usable, TileEntityFurnace.getItemBurnTime(st));
+            if (assignedFromBag != null && used > 0) assignedFromBag.merge(key, used, StageSupplies::add);
+            remainingCarried.computeIfPresent(key, (k, n) -> Math.max(0, n - used));
+            if (demand.supplied()) return;
         }
         ItemKey[] candidates = new ItemKey[]{
                 ItemKey.of("Railcraft:fuel.coke", 0, "Coal Coke"),
@@ -343,10 +384,10 @@ final class StageSupplies {
                 if (!MachineProcessAction.isSafeFurnaceFuelStack(sample)) continue;
                 int burnPer = TileEntityFurnace.getItemBurnTime(sample);
                 int reserved = FluidContainerReservationPolicy.consumeMatchingReservation(storageReserve, key, entry.getValue());
-                int count = allocateFuel(ticks, burnPer, entry.getValue() - reserved);
+                int count = demand.use(entry.getValue() - reserved, burnPer);
                 if (count <= 0) continue;
-                deficits.merge(key, count, Integer::sum);
-                if (java.util.Arrays.stream(ticks).allMatch(n -> n <= 0)) return;
+                deficits.merge(key, count, StageSupplies::add);
+                if (demand.supplied()) return;
             }
         }
     }

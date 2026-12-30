@@ -19,11 +19,13 @@ public final class QueuePlanCache {
                                   BlockPos3 feet, ItemKey cell, List<WorldStation> stations) {
         List<List<?>> machines = new ArrayList<>(stations.size());
         for (WorldStation station : stations) machines.add(station.planningProperties());
-        return Arrays.asList(session, recipes, lines, language, feet, cell, machines, QuestRecipeHints.current(), ProductionQueue.get().disabledRecipes());
+        return Arrays.asList(session, recipes, lines, language, feet, cell, machines, QuestRecipeHints.current(),
+                ProductionQueue.get().disabledRecipes());
     }
 
     public static List<?> stockKey(Map<ItemKey, Integer> stock) {
-        return List.of(new LinkedHashMap<>(stock), ItemKey.observedUses(stock, key -> true));
+        return List.of(new LinkedHashMap<>(stock), ItemKey.observedUses(stock, key -> true),
+                ItemKey.observedCells(stock, key -> true));
     }
 
     public static List<?> orderKey(List<?> context, ItemKey target, int count,

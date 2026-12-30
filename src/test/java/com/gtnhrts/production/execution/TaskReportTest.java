@@ -36,6 +36,7 @@ class TaskReportTest {
         assertTrue(report.reason().contains("MV T2") && report.reason().contains("LV T1"), report.reason());
         assertTrue(report.step().contains("Plate"));
         assertEquals("Missing press", report.detail());
+        assertTrue(TaskReport.resumeBlocker(failed).contains("Missing press"));
     }
 
     @Test
@@ -44,6 +45,7 @@ class TaskReportTest {
         var failed = ProductionPlan.fail(target, 16, Map.of(), List.of(), root, "generic");
         var report = TaskReport.planning(target, 16, failed, "", true, r -> fail("No station lookup"));
         assertEquals(root.statusNote, report.reason());
+        assertEquals(failed.availabilitySummary(), TaskReport.resumeBlocker(failed));
     }
 
     @Test
@@ -60,6 +62,7 @@ class TaskReportTest {
         assertTrue(report.step().contains("Plate"));
         assertTrue(report.step().contains("Oxygen"));
         assertTrue(report.reason().contains("8000 L"));
+        assertTrue(TaskReport.resumeBlocker(failed).contains("Oxygen 8000 L"));
         assertTrue(report.detail().contains("Iron ×3"));
         assertFalse(report.advice().isBlank());
     }

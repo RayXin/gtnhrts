@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.building.projection.ProjectionRenderer;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineStore;
@@ -29,15 +30,19 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 /** Display only declared endpoints and observed shared machine ports. No inferred pipe routes. */
 final class LineDiagram {
     enum Kind { INPUT, OUTPUT, MACHINE, PIPE, TOOL, WASTE, SHARED }
-    record Node(Kind kind, BlockPos3 pos, ItemKey material, String title, String detail) {}
+    record Node(Kind kind, BlockPos3 pos, ItemKey material, String title, String detail) {
+        boolean offerLocate(BlockPos3 visibleAnchor) {
+            return pos != null && !pos.equals(visibleAnchor) && !WorldStation.isZeroWalkVirtualStorage(pos);
+        }
+    }
     record Model(List<Node> inputs, Node machine, List<Node> outputs, List<Node> attachments) {}
 
     static Model describe(ProductionLine line, Function<BlockPos3, WorldStation> lookup) {
         var in = new ArrayList<Node>();
         var out = new ArrayList<Node>();
         var extra = new ArrayList<Node>();
-        for (var port : line.inputPorts) in.add(port(port, true));
-        for (var port : line.outputPorts) out.add(port(port, false));
+        for (var port : line.inputPorts) in.add(port(port, true, in.size() + 1));
+        for (var port : line.outputPorts) out.add(port(port, false, out.size() + 1));
         for (var key : line.setup.supplies()) {
             boolean liquid = key.isFluid();
             var node = new Node(liquid ? Kind.PIPE : Kind.TOOL, null, key, key.displayName,
@@ -63,10 +68,11 @@ final class LineDiagram {
                 if (peer == null) continue;
                 collect(peer, seen, shared);
             }
+            int index = 0;
             for (var pos : shared) extra.add(new Node(Kind.SHARED, pos, null,
-                    zhEn("共用仓室", "Shared port"), pos.toString()));
+                    zhEn("共用仓室", "Shared port"), "#" + (++index)));
         }
-        var center = new Node(Kind.MACHINE, line.machinePos, null, title, line.name);
+        var center = new Node(Kind.MACHINE, line.machinePos, null, title, WorkAreaPage.lineTitle(line));
         return new Model(List.copyOf(in), center, List.copyOf(out), List.copyOf(extra));
     }
 
@@ -77,20 +83,30 @@ final class LineDiagram {
         for (var pos : ports) if (!seen.add(pos)) shared.add(pos);
     }
 
-    private static Node port(ProductionLine.PortBinding port, boolean input) {
+    private static Node port(ProductionLine.PortBinding port, boolean input, int ordinal) {
         String title = port.isAe2() ? zhEn("无线终端", "Wireless")
                 : port.tank ? input ? zhEn("进料罐", "Input tank") : zhEn("出料罐", "Output tank")
                 : input ? zhEn("进料箱", "Input chest") : zhEn("出料箱", "Output chest");
-        String detail = port.label;
+        // Unnamed bindings persist their coordinates as a fallback label. Keep those only for navigation.
+        String detail = port.label.equals(port.pos.toString()) ? "#" + ordinal : port.label;
         if (!port.filterKeys.isEmpty()) detail += zhEn(" · 已选物料 ", " · Filtered ") + port.filterKeys.size();
         return new Node(input ? Kind.INPUT : Kind.OUTPUT, port.pos, null, title, detail);
+    }
+
+    static WorldStation displayAt(BlockPos3 pos) {
+        if (pos == null) return null;
+        var station = StationRegistry.get().discoveredAt(pos);
+        return station != null ? station : ServerUtilitiesClaims.lastDeviceAt(pos);
     }
 
     static String status(ProductionLine line) {
         if (ProductionLineStore.get().pending(line.id)) return zhEn("等待生效", "Pending");
         if (!line.enabled) return zhEn("已暂停", "Paused");
         if (line.machinePos == null && line.outputPorts.isEmpty()) return zhEn("区域保护", "Protected");
-        if (!StorageAccessConfig.get().isLinePermitted(line)) return zhEn("设备不可用", "Unavailable");
+        if (!StorageAccessConfig.get().isLinePermitted(line)) {
+            String claims = ServerUtilitiesClaims.workspaceStatus();
+            return claims.isEmpty() ? zhEn("设备不可用", "Unavailable") : claims;
+        }
         var active = TaskManager.get().getActiveJob();
         if (active != null) {
             var target = active.getHighlightedTarget();
@@ -189,13 +205,14 @@ final class LineDiagram {
     }
 
     private static void node(CommanderWidgets k, CommanderBounds b, Node node, Consumer<Node> select) {
-        var st = node.pos == null ? null : StationRegistry.get().discoveredAt(node.pos);
-        var stack = node.material != null ? ItemKeyAdapter.toStack(node.material) : HomeDashboard.deviceIcon(st);
+        var st = displayAt(node.pos);
+        var stack = node.material != null ? ItemKeyAdapter.toStack(node.material) : MachineStatusPage.deviceIcon(st);
         boolean machine = node.kind == Kind.MACHINE;
         var p = k.colors;
         int art = Math.max(12, Math.min(49, Math.min(b.h() - 24, b.w() - 8)));
         var button = k.action(b.w(), b.h(), (w, h, over) -> {
             CommanderWidgets.tileBackground(p, 0, 0, w, h, over, machine);
+            if (over) k.ui.hoverItem(node.material, stack);
             if (stack == null && node.material == null && h >= 36)
                 RtsIcons.draw(machine ? Icon.LINES : Icon.STORAGE, w / 2d, (h - 18) / 2d, art * .78, p.muted);
             center(node.title, 3, Math.max(0, h - 23), w - 6, 21, 12, p.ink);

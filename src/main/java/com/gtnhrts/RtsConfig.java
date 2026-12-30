@@ -1,5 +1,6 @@
 package com.gtnhrts;
 
+import com.gtnhrts.ui.theme.SavedPalettes;
 import net.minecraftforge.common.config.ConfigCategory;
 import net.minecraftforge.common.config.Configuration;
 
@@ -16,11 +17,15 @@ public final class RtsConfig {
     public static int clickCooldownTicks = 1;
     public static int storageOpenTimeoutTicks = 40;
     public static int storageOpenRetries = 3;
+    public static boolean returnBorrowedTools = true;
+    public static String toolReturnList = "tools";
+    public static boolean storeByproducts = true;
     public static int machineWaitTimeoutTicks = 2400; // 120 秒
     public static int machineStallTimeoutTicks = 400; // 20 秒内产物无变化
     public static int pathPrimaryTimeoutMs = 1500;
     public static int pathFailureTimeoutMs = 4000;
     public static boolean autoTakeoff = false;
+    public static boolean autoSleepAtNight = false;
     /** 允许自动化任务转动玩家镜头。关闭时仍可按目标方向行走和交互。 */
     public static boolean automationCamera = false;
     public static boolean showAccessOverlay = true;
@@ -32,7 +37,6 @@ public final class RtsConfig {
     public static boolean allowPathPlaceBlocks = false;
     public static boolean allowSprint = true;
     public static boolean continueMiningWhenFull = false;
-    public static boolean autoSleep;
     public static boolean autoEat = true;
     public static boolean fullAccess = false;
     public static boolean autoClaimBestRewards = false;
@@ -44,9 +48,8 @@ public final class RtsConfig {
     public static boolean puzzleHints = true;
     public static boolean renderPath = true;
     public static int toolMinDurability = 5;
-    public static boolean autoSaveManualTreePatternOnStart = false;
-    public static boolean saveManualSubpatterns = true;
-    public static boolean requirePatterns = false;
+    public static boolean requirePatterns = true;
+    public static boolean deleteStockOnlyPatterns = false;
     public static boolean useAe2DirectPickBlock = true;
     public static boolean useStructureLibAutoBuild = true;
     public static boolean avoidAoEToolsForDemolition = true;
@@ -64,7 +67,8 @@ public final class RtsConfig {
     public static String aiLocalServerToken = "";
 
     // TRM-UI / 液态玻璃 UI 与无缝灵动岛配置
-    public static String uiThemeId = "trm-dark";
+    public static final String DEFAULT_UI_THEME_ID = "classic-dark";
+    public static String uiThemeId = DEFAULT_UI_THEME_ID;
     public static String terminalFilter = "ALL";
     public static String terminalSort = "COUNT";
     public static boolean terminalStockOnly;
@@ -90,8 +94,6 @@ public final class RtsConfig {
     public static boolean uiLayoutLocked = false;
     public static final int DEFAULT_UI_DENSITY = 0; // Roomy
     public static int uiDensity = DEFAULT_UI_DENSITY;
-    public static boolean uiShowTerminalTips = true;
-    public static boolean uiShowInventoryShortcuts = true;
     public static boolean uiUsePaletteOverrides = true;
     public static boolean uiCombinedTerminal = false;
     public static int uiTerminalSplit = 500;
@@ -102,8 +104,23 @@ public final class RtsConfig {
     private static File configFile;
 
     private static final String NAVIGATION = "navigation";
+    private static final String THEME_VERSION = "uiThemeVersion";
 
     private RtsConfig() {}
+
+    // The old default was written as an explicit false by Forge, even for untouched configurations.
+    static boolean readPatternPolicy(Configuration cfg) {
+        boolean migrated = cfg.hasKey("crafting", "patternPolicyVersion");
+        boolean required = cfg.getBoolean("requirePatterns", "crafting", true,
+                "Only use saved patterns or recipes explicitly selected for this order. Stock is still usable.");
+        if (!migrated) writePatternPolicy(cfg, true);
+        return !migrated || required;
+    }
+
+    static void writePatternPolicy(Configuration cfg, boolean required) {
+        cfg.get("crafting", "requirePatterns", true).set(required);
+        cfg.get("crafting", "patternPolicyVersion", 1, "Saved pattern policy format.");
+    }
 
     static void readLegacyFluidPermissions(Configuration cfg) {
         boolean recycle = !cfg.hasKey("fluids", "recycleFluidCells")
@@ -131,6 +148,30 @@ public final class RtsConfig {
         if (previous.isEmpty() && previous.getChildren().isEmpty()) cfg.removeCategory(previous);
     }
 
+    /** 旧版默认开启自定义开关，只有实际保存过深铁颜色时才保留原选择。 */
+    static String readUiTheme(Configuration cfg) {
+        String saved = cfg.getString("uiThemeId", "ui", DEFAULT_UI_THEME_ID,
+                "Active interface style. classic-dark = Classic Dark, trm-dark = STONEBORN, trm-light = CozyUI+, trm-clear = Clear Light.");
+        String id = knownTheme(saved);
+        boolean firstLoad = !cfg.hasKey("ui", THEME_VERSION);
+        if (firstLoad && "trm-dark".equals(id) && (!cfg.hasKey("ui", "uiCustomPaletteJson")
+                || !SavedPalettes.hasColors(cfg.get("ui", "uiCustomPaletteJson", "").getString(), id))) {
+            id = DEFAULT_UI_THEME_ID;
+        }
+        if (firstLoad || !id.equals(saved)) writeUiTheme(cfg, id);
+        return id;
+    }
+
+    static void writeUiTheme(Configuration cfg, String id) {
+        cfg.get("ui", "uiThemeId", DEFAULT_UI_THEME_ID).set(knownTheme(id));
+        // 新安装也记录版本，之后玩家主动选择深铁时不能再套用旧默认值迁移。
+        cfg.get("ui", THEME_VERSION, 1, "Saved theme selection format.");
+    }
+
+    private static String knownTheme(String id) {
+        return "trm-dark".equals(id) || "trm-light".equals(id) || "trm-clear".equals(id) ? id : DEFAULT_UI_THEME_ID;
+    }
+
     public static void load(File configDir) {
         configFile = new File(configDir, "gtnhrts.cfg");
         Configuration cfg = new Configuration(configFile);
@@ -154,6 +195,12 @@ public final class RtsConfig {
                     "First storage GUI wait. Each retry adds the same wait, capped at 200 ticks.");
             storageOpenRetries = cfg.getInt("storageOpenRetries", "execution", 3, 0, 5,
                     "Additional attempts for an unopened storage GUI. Does not repeat transfers.");
+            returnBorrowedTools = cfg.getBoolean("returnBorrowedTools", "execution", true,
+                    "Return tools actually fetched for an order to the same container on completion.");
+            toolReturnList = cfg.getString("toolReturnList", "execution", "tools",
+                    "Comma-separated return list: tools = reusable inputs, mod:item, mod:item@meta or ore:tag.");
+            storeByproducts = cfg.getBoolean("storeByproducts", "execution", true,
+                    "Store confirmed solid machine byproducts after crafting, using deposit priorities.");
             machineWaitTimeoutTicks = cfg.getInt("machineWaitTimeoutTicks", "execution", 2400, 200, 24000,
                     "Maximum ticks to wait for a single machine processing batch.");
             machineStallTimeoutTicks = cfg.getInt("machineStallTimeoutTicks", "execution", 400, 60, 6000,
@@ -175,11 +222,11 @@ public final class RtsConfig {
             automationCamera = cfg.getBoolean("automationCamera", "ui", false,
                     "Allow automation to turn the player camera. Disabled keeps manual mouse look.");
             autoTakeoff = cfg.getBoolean("autoTakeoff", NAVIGATION, false, "Take off automatically when navigating with usable flight equipment or flight permission.");
+            autoSleepAtNight = cfg.getBoolean("autoSleepAtNight", NAVIGATION, false, "Automatically find a nearby bed and sleep at night or during thunderstorms.");
             allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
             allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may place scaffold blocks.");
-            autoSleep = cfg.getBoolean("autoSleep", "survival", false, "Use a nearby bed at night when idle in the Overworld.");
             autoEat = cfg.getBoolean("autoEat", "survival", true, "Eat between automated field work steps when the player is idle.");
             fullAccess = cfg.getBoolean("fullAccess", "agent", false, "Automatically approve layouts, tool materials, quest submissions and checkboxes.");
             autoClaimBestRewards = cfg.getBoolean("autoClaimBestRewards", "agent", false,
@@ -200,12 +247,9 @@ public final class RtsConfig {
                     "Render the active navigation path and target station outline in world.");
             toolMinDurability = cfg.getInt("toolMinDurability", "crafting", 5, 0, 100,
                     "Minimum remaining durability required for GT crafting tools.");
-            autoSaveManualTreePatternOnStart = cfg.getBoolean("autoSaveManualTreePatternOnStart", "crafting", false,
-                    "Automatically save the root product as a pattern when starting a manually configured recipe tree.");
-            requirePatterns = cfg.getBoolean("requirePatterns", "crafting", false,
-                    "Only use saved patterns or recipes explicitly selected for this order. Stock is still usable.");
-            saveManualSubpatterns = cfg.getBoolean("saveManualSubpatterns", "crafting", true,
-                    "When saving a pattern, also save recipes explicitly selected for its inputs.");
+            deleteStockOnlyPatterns = cfg.getBoolean("deleteStockOnlyPatterns", "crafting", false,
+                    "Remember the last checkbox choice when reviewing patterns switched to stock only. Always show the list before deleting.");
+            requirePatterns = readPatternPolicy(cfg);
             aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
                     "Enable the built-in OpenAI-compatible AI agent client (driven via UI API / local HTTP API).");
             aiApiBaseUrl = cfg.getString("aiApiBaseUrl", "ai", "https://api.openai.com/v1",
@@ -236,8 +280,7 @@ public final class RtsConfig {
             inventorySearchMode = cfg.getString("inventorySearchMode", "ui", "NORMAL", "Inventory search preset");
             inventoryLastQuery = cfg.getString("inventoryLastQuery", "ui", "", "Remembered search text");
             pinnedTools = cfg.getString("pinnedTools", "ui", "WORLD,BLUEPRINTS,ORESIM", "Pinned tools in display order");
-            uiThemeId = cfg.getString("uiThemeId", "ui", "trm-dark",
-                    "Active TRM-UI / MuoniumPlayer theme ID.");
+            uiThemeId = readUiTheme(cfg);
             uiGlassBlurSigma = cfg.getFloat("uiGlassBlurSigma", "ui", 0.75f, 0.0f, 12.0f,
                     "MuoniumPlayer GlassLiquidSurface blur sigma.");
             uiGlassTintStrength = cfg.getFloat("uiGlassTintStrength", "ui", 0.12f, 0.0f, 1.0f,
@@ -270,8 +313,6 @@ public final class RtsConfig {
                     "Preferred width percentage (44..86) of LiquidCommanderScreen when docked between native NEI sidebars.");
             uiDensity = cfg.getInt("uiDensity", "ui", DEFAULT_UI_DENSITY, 0, 2,
                     "Spacing: 0 roomy, 1 standard, 2 compact.");
-            uiShowTerminalTips = cfg.getBoolean("uiShowTerminalTips", "ui", true, "Show the terminal introduction.");
-            uiShowInventoryShortcuts = cfg.getBoolean("uiShowInventoryShortcuts", "ui", true, "Show inventory shortcuts.");
             uiUsePaletteOverrides = cfg.getBoolean("uiUsePaletteOverrides", "ui", true, "Use saved custom theme colors.");
             uiLayoutLocked = cfg.getBoolean("uiLayoutLocked", "ui", false, "Lock the window and terminal dividers.");
             uiCombinedTerminal = cfg.getBoolean("uiCombinedTerminal", "ui", false, "Show inventory and patterns side by side.");
@@ -303,6 +344,9 @@ public final class RtsConfig {
             cfg.get("execution", "clickCooldownTicks", 1).set(Math.max(0, Math.min(10, clickCooldownTicks)));
             cfg.get("execution", "storageOpenTimeoutTicks", 40).set(Math.max(10, Math.min(200, storageOpenTimeoutTicks)));
             cfg.get("execution", "storageOpenRetries", 3).set(Math.max(0, Math.min(5, storageOpenRetries)));
+            cfg.get("execution", "returnBorrowedTools", true).set(returnBorrowedTools);
+            cfg.get("execution", "toolReturnList", "tools").set(toolReturnList);
+            cfg.get("execution", "storeByproducts", true).set(storeByproducts);
             cfg.get("execution", "machineWaitTimeoutTicks", 2400).set(Math.max(200, Math.min(24000, machineWaitTimeoutTicks)));
             cfg.get("execution", "machineStallTimeoutTicks", 400).set(Math.max(60, Math.min(6000, machineStallTimeoutTicks)));
             cfg.get("execution", "useAe2DirectPickBlock", true).set(useAe2DirectPickBlock);
@@ -313,10 +357,10 @@ public final class RtsConfig {
             cfg.get("ui", "showAccessOverlay", true).set(showAccessOverlay);
             cfg.get("ui", "automationCamera", false).set(automationCamera);
             cfg.get(NAVIGATION, "autoTakeoff", false).set(autoTakeoff);
+            cfg.get(NAVIGATION, "autoSleepAtNight", false).set(autoSleepAtNight);
             cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get(NAVIGATION, "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
             cfg.get(NAVIGATION, "allowSprint", true).set(allowSprint);
-            cfg.get("survival", "autoSleep", false).set(autoSleep);
             cfg.get("survival", "autoEat", true).set(autoEat);
             cfg.get("agent", "fullAccess", false).set(fullAccess);
             cfg.get("agent", "autoClaimBestRewards", false).set(autoClaimBestRewards);
@@ -329,9 +373,8 @@ public final class RtsConfig {
             cfg.get("ui", "puzzleHints", true).set(puzzleHints);
             cfg.get("ui", "renderPath", true).set(renderPath);
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
-            cfg.get("crafting", "autoSaveManualTreePatternOnStart", false).set(autoSaveManualTreePatternOnStart);
-            cfg.get("crafting", "saveManualSubpatterns", true).set(saveManualSubpatterns);
-            cfg.get("crafting", "requirePatterns", false).set(requirePatterns);
+            writePatternPolicy(cfg, requirePatterns);
+            cfg.get("crafting", "deleteStockOnlyPatterns", false).set(deleteStockOnlyPatterns);
             cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);
             cfg.get("ai", "aiApiBaseUrl", "https://api.openai.com/v1").set(
                     aiApiBaseUrl != null ? aiApiBaseUrl : "https://api.openai.com/v1");
@@ -342,7 +385,7 @@ public final class RtsConfig {
             cfg.get("ai", "aiLocalServerEnabled", true).set(aiLocalServerEnabled);
             cfg.get("ai", "aiLocalServerPort", 25575).set(Math.max(1024, Math.min(65535, aiLocalServerPort)));
             cfg.get("ai", "aiLocalServerToken", "").set(aiLocalServerToken != null ? aiLocalServerToken : "");
-            cfg.get("ui", "uiThemeId", "trm-dark").set(uiThemeId != null ? uiThemeId : "trm-dark");
+            writeUiTheme(cfg, uiThemeId);
             cfg.get("ui", "terminalFilter", "ALL").set(terminalFilter);
             cfg.get("ui", "terminalSort", "COUNT").set(terminalSort);
             cfg.get("ui", "terminalStockOnly", false).set(terminalStockOnly);
@@ -367,8 +410,6 @@ public final class RtsConfig {
             cfg.get("ui", "uiCommanderWidthPercent", 66).set(Math.max(44, Math.min(86, uiCommanderWidthPercent)));
             cfg.get("ui", "uiLayoutLocked", false).set(uiLayoutLocked);
             cfg.get("ui", "uiDensity", DEFAULT_UI_DENSITY).set(Math.max(0, Math.min(2, uiDensity)));
-            cfg.get("ui", "uiShowTerminalTips", true).set(uiShowTerminalTips);
-            cfg.get("ui", "uiShowInventoryShortcuts", true).set(uiShowInventoryShortcuts);
             cfg.get("ui", "uiUsePaletteOverrides", true).set(uiUsePaletteOverrides);
             cfg.get("ui", "uiCombinedTerminal", false).set(uiCombinedTerminal);
             cfg.get("ui", "uiTerminalSplit", 500).set(uiTerminalSplit);

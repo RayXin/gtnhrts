@@ -1,0 +1,263 @@
+package com.gtnhrts.ui.screen;
+
+import com.gtnhrts.api.ui.CraftingUiApi.StationSnapshot;
+import com.gtnhrts.api.ui.RtsUiApi;
+import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.ui.glass.RtsIcons;
+import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.EnderIoMachine;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.StorageAccessConfig;
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntityFurnace;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+import static com.gtnhrts.client.RtsI18n.zhEn;
+import static com.gtnhrts.ui.screen.CommanderWidgets.*;
+
+/** Workspace machine activity, including assignments that change between station scans. */
+final class MachineStatusPage {
+    private record MachineRow(StationSnapshot station, HomeStatus.Machine state, String order) {}
+
+    private final LiquidWidgets ui;
+    private final LiquidCommanderScreen host;
+    private final Consumer<String> toast;
+    private final List<MachineRow> machines = new ArrayList<>();
+    private int busy, idle, faults;
+    private record MachineKey(BlockPos3 pos, StationType type, String id, int meta, String name) {
+        MachineKey(StationSnapshot st) { this(st.pos, st.type, st.machineId, st.station.metaTileId, st.displayName); }
+        boolean matches(StationSnapshot st) {
+            return pos.equals(st.pos) && type == st.type && meta == st.station.metaTileId
+                    && java.util.Objects.equals(id, st.machineId) && java.util.Objects.equals(name, st.displayName);
+        }
+    }
+    private record LayoutKey(List<MachineKey> positions, boolean hasFaults, String claims) {}
+    private LayoutKey layoutKey;
+    private Object world;
+
+    MachineStatusPage(LiquidWidgets ui, LiquidCommanderScreen host, Consumer<String> toast) {
+        this.ui = ui;
+        this.host = host;
+        this.toast = toast;
+    }
+
+    boolean stale(Minecraft mc) {
+        return world != mc.theWorld;
+    }
+
+    void refresh(Minecraft mc, List<StationSnapshot> stations, BlockPos3 feet) {
+        world = mc.theWorld;
+        machines.clear();
+        busy = idle = faults = 0;
+        layoutKey = null;
+        if (mc.theWorld == null || mc.thePlayer == null) return;
+        var assigned = assignments();
+        for (var station : stations) {
+            if (station.type != StationType.GT_SINGLEBLOCK && station.type != StationType.GT_MULTIBLOCK
+                    && station.type != StationType.VANILLA_FURNACE && station.type != StationType.RAILCRAFT_COKE_OVEN
+                    && station.type != StationType.ENDER_IO) continue;
+            machines.add(machine(mc, station, feet, assigned.get(station.pos)));
+        }
+        sortAndCount();
+    }
+
+    /** A parallel member can start or stop between the slower station list refreshes. */
+    void refreshOrders(Minecraft mc, BlockPos3 feet) {
+        if (machines.isEmpty() || mc.theWorld == null || mc.thePlayer == null) return;
+        var assigned = assignments();
+        boolean changed = false;
+        for (int i = 0; i < machines.size(); i++) {
+            var row = machines.get(i);
+            var run = assigned.get(row.station.pos);
+            if (run == null && row.order.isEmpty()) continue;
+            var next = machine(mc, row.station, feet, run);
+            if (!next.equals(row)) machines.set(i, next);
+            changed |= next.state != row.state;
+        }
+        if (changed) sortAndCount();
+    }
+
+    private static Map<BlockPos3, ActiveMachineRun> assignments() {
+        var job = TaskManager.get().getActiveJob();
+        Map<BlockPos3, ActiveMachineRun> assigned = new HashMap<>();
+        if (job != null) for (var run : job.getRunningRunsSnapshot()) {
+            if (run.assignedStation != null) assigned.put(run.assignedStation.pos, run);
+            if (run.parallel != null) for (var member : run.parallel.members) assigned.put(member.pos, run);
+        }
+        return assigned;
+    }
+
+    private static MachineRow machine(Minecraft mc, StationSnapshot station, BlockPos3 feet, ActiveMachineRun run) {
+        var access = StorageAccessConfig.get().stationAccess(station.station, feet);
+        boolean allowed = access == StorageAccessConfig.Access.ALLOWED;
+        boolean fault = station.station.inspectionFailed() || access == StorageAccessConfig.Access.ATTACHMENT
+                || allowed && station.station.isUnderpowered();
+        var state = fault ? HomeStatus.Machine.FAULT : HomeStatus.machine(activity(mc, station.station), run != null,
+                run != null && run.hasRemainingInputsToLoad(),
+                run != null && (run.outputBlockedByInventory || run.waitingForCellsVisits > 0),
+                run != null && (run.sawActive || run.everSawActivity || run.collectedOutput > 0), allowed);
+        String product = run == null ? "" : run.stage.recipe.primaryOutput.displayName
+                + "  " + run.collectedOutput + "/" + run.stage.expectedOutputCount;
+        return new MachineRow(station, state, product);
+    }
+
+    private void sortAndCount() {
+        layoutKey = null;
+        busy = idle = faults = 0;
+        for (var row : machines) {
+            var state = row.state;
+            if (state.fault()) faults++;
+            if (state.busy()) busy++;
+            if (state == HomeStatus.Machine.IDLE) idle++;
+        }
+        machines.sort(Comparator.comparing(MachineRow::state).thenComparingDouble(row -> row.station.distanceBlocks));
+    }
+
+    /** null is a missing signal, distinct from a confirmed inactive machine. */
+    static Boolean activity(Minecraft mc, WorldStation station) {
+        BlockPos3 p = station.getTelemetryPos();
+        if (mc == null || mc.theWorld == null || !mc.theWorld.blockExists(p.x, p.y, p.z)) return null;
+        var tile = mc.theWorld.getTileEntity(p.x, p.y, p.z);
+        if (tile == null || tile.isInvalid()) return null;
+        if (station.type == StationType.ENDER_IO) {
+            var machine = EnderIoMachine.forTile(tile);
+            return machine != null && machine.id.equals(station.machineId)
+                    ? EnderIoMachine.active(tile) : null;
+        }
+        if (station.type == StationType.RAILCRAFT_COKE_OVEN) return MachineProcessAction.isRailcraftCokeOvenCooking(tile);
+        if (station.type == StationType.VANILLA_FURNACE)
+            return tile instanceof TileEntityFurnace oven ? oven.isBurning() : null;
+        return GtMachineInspector.observedActivity(tile, station.metaTileId);
+    }
+
+    Object layoutKey() {
+        String claims = ServerUtilitiesClaims.workspaceStatus();
+        if (layoutKey == null || !claims.equals(layoutKey.claims)) {
+            layoutKey = new LayoutKey(machines.stream().map(row -> new MachineKey(row.station)).toList(),
+                    faults > 0, claims);
+        }
+        return layoutKey;
+    }
+
+    private static void empty(CommanderWidgets k, CommanderBounds area, String label, Runnable action) {
+        int width = Math.min(280, area.w());
+        int y = area.cy() + (area.h() > 124 ? 12 : -16);
+        if (area.h() > 124) k.paint(area, (w, h, over) ->
+                RtsIcons.draw(Icon.MACHINE, w / 2d, h / 2d - 24, 43, k.colors.muted));
+        k.button(new CommanderBounds(area.cx() - width / 2, y, width, 32), label, Style.OUTLINE, action);
+    }
+
+    void build(CommanderWidgets k, CommanderBounds panel, Consumer<StationSnapshot> locate, Runnable browse, Runnable more) {
+        k.surface(panel);
+        var area = panel.inset(CommanderBounds.GAP);
+        var p = k.colors;
+        var header = area.top(28);
+        var title = header.before(118);
+        k.title(faults == 0 ? title : title.before(74), zhEn("机器状态", "Machines"), Icon.MACHINE);
+        k.paint(title.right(72), (w, h, over) -> {
+            if (faults == 0) return;
+            rect(0, 4, w, h - 8, 4, p.trmDangerSoft());
+            center(zhEn("! 故障 ", "! Faults ") + faults, 0, 0, w, h, 11, p.trmDanger());
+        });
+        k.button(header.right(116).left(82), zhEn("机器列表", "Machines"), Icon.WORKAREA, Style.TEXT, null, browse);
+        if (more != null) k.icon(header.right(30), Icon.MORE, zhEn("更多操作", "More actions"), more);
+        String claims = ServerUtilitiesClaims.workspaceStatus();
+        if (!claims.isEmpty() && (machines.isEmpty() || ServerUtilitiesClaims.waitingForSync())) {
+            String hint = ServerUtilitiesClaims.waitingForSync() && !ServerUtilitiesClaims.lastDevices().isEmpty()
+                    ? zhEn(" · 查看上次记录", " · Last seen") : "";
+            empty(k, area.below(36), claims + hint, browse);
+            return;
+        }
+        if (machines.isEmpty()) {
+            empty(k, area.below(36), zhEn("查找附近的机器", "Scan for machines"), host::rescanHome);
+            return;
+        }
+        var stats = area.below(28).top(30);
+        int link = faults == 0 ? 0 : 98;
+        k.paint(stats.before(link), (w, h, hover) -> {
+            int rest = Math.max(0, machines.size() - busy - idle - faults);
+            int cut = w >= 192 ? w / 3 : w / 2;
+            text(zhEn("使用中 ", "Busy ") + busy, 0,0,cut,h-5,11,p.ink);
+            text(zhEn("空闲 ", "Idle ") + idle, cut,0,cut,h-5,11,p.muted);
+            if (rest > 0 && w >= 192) right(zhEn("其他 ", "Other ") + rest, cut*2,0,cut-4,h-5,11,p.muted);
+            int n = Math.max(1, machines.size());
+            int red = w * faults / n, running = w * busy / n, free = w * idle / n;
+            rect(0,h-4,w,3,0,p.trmHairline());
+            if (red > 0) rect(0,h-4,red,3,0,p.trmDanger());
+            if (running > 0) rect(red,h-4,running,3,0,p.accent);
+            if (free > 0) rect(red+running,h-4,free,3,0,p.trmOk());
+            if (hover && rest > 0) k.tooltip(zhEn("其他包括不可用或暂时看不到状态的机器",
+                    "Other includes unavailable or excluded machines"));
+        });
+        if (link > 0) k.button(stats.right(link), zhEn("仅看异常 ›", "Issues only ›"), Style.TEXT, host::openFaults);
+        var list = area.below(60);
+        var refs = layoutKey.positions;
+        k.virtualList("workspace_status", list, refs.size(), UiDensity.current().line, 22, null,
+                i -> i < machines.size() && refs.get(i).matches(machines.get(i).station)
+                        ? deviceIcon(machines.get(i).station.station) : null, (i, w, h, over) -> {
+            if (i >= machines.size()) return;
+            var row = machines.get(i);
+            var ref = row.station;
+            if (!refs.get(i).matches(ref)) return;
+            var state = row.state;
+            if (over) rect(0, 0, w, h, 3, p.hover);
+            rect(0, h - 1, w, 1, 0, p.trmHairline());
+            if (state.fault()) RtsIcons.draw(Icon.WARNING, 34, h / 2d, 12, p.trmDanger());
+            int color = switch (state) {
+                case FAULT, BLOCKED -> p.trmDanger();
+                case PROCESSING -> p.accent;
+                case CHECK_OUTPUT, LOADING -> p.trmWarn();
+                default -> p.muted;
+            };
+            int used = Math.min(140, w * 2 / 5);
+            int start = state.fault() ? 44 : 33;
+            String message = ref.station.inspectionFailed() ? ref.station.blast.description()
+                    : state == HomeStatus.Machine.FAULT && ref.station.isUnderpowered() ? zhEn("供电不足", "Low power")
+                    : state == HomeStatus.Machine.FAULT ? zhEn("附件异常", "Attachment fault") : machineState(state);
+            text(ref.displayName, start, 0, w - used - start - 4, h, 13, over ? p.accent : p.ink);
+            right(message, w - used, 0, used - 4, h, 11, color);
+            if (over) {
+                k.tooltip(ref.displayName + " · " + message + (row.order.isEmpty() ? "" : " · " + row.order));
+            }
+        }, (i, mouse) -> {
+            if (i >= machines.size()) return;
+            var ref = machines.get(i).station;
+            if (!refs.get(i).matches(ref)) return;
+            if (mouse == 0) locate.accept(ref);
+            else if (mouse == 1) ui.runStandalone(host.pointerX(), host.pointerY(), zhEn("前往机器", "Walk to machine"),
+                    () -> toast.accept(RtsUiApi.crafting().walkToStation(ref.pos).message));
+        });
+    }
+
+    static ItemStack deviceIcon(WorldStation station) {
+        return DeviceIcons.icon(station);
+    }
+
+    static String machineState(HomeStatus.Machine state) {
+        return switch (state) {
+            case FAULT -> zhEn("设备故障", "Fault");
+            case BLOCKED -> zhEn("无法收取", "Blocked");
+            case LOADING -> zhEn("等待补料", "Needs inputs");
+            case CHECK_OUTPUT -> zhEn("请检查产物", "Check outputs");
+            case PROCESSING -> zhEn("加工中", "Processing");
+            case RESERVED -> zhEn("已占用", "Reserved");
+            case IDLE -> zhEn("空闲", "Idle");
+            case UNKNOWN -> zhEn("状态未知", "Unknown");
+            case EXCLUDED -> zhEn("不可用", "Unavailable");
+        };
+    }
+}

@@ -551,6 +551,7 @@ final class GtRecipeReader {
 
             ItemKey matchedOutKey;
             int primaryOutCount;
+            GtOutputBatch itemBatch = null;
             if (entry.outputIdx >= 10000) {
                 // 流体单元形式的流体产出（例如电解机产出氧气单元 -> 可直接满足 fluid:oxygen 需求）
                 int itemIdx = entry.outputIdx - 10000;
@@ -561,7 +562,10 @@ final class GtRecipeReader {
             } else if (entry.outputIdx >= 0) {
                 ItemStack outStack = r.mOutputs[entry.outputIdx];
                 matchedOutKey = ItemKeyAdapter.fromStack(outStack);
-                primaryOutCount = GtOutputStacks.yieldAt(r.mOutputs, r.mOutputChances, entry.outputIdx);
+                itemBatch = GtOutputBatch.of(r.mOutputs, r.mOutputChances, entry.outputIdx);
+                // Keep a single candidate for the physical recipe. Both stacks still occupy output slots.
+                if (entry.outputIdx != itemBatch.first()) continue;
+                primaryOutCount = itemBatch.amount();
             } else {
                 int flIdx = -1 - entry.outputIdx;
                 FluidStack fs = r.mFluidOutputs[flIdx];
@@ -712,7 +716,7 @@ final class GtRecipeReader {
             int skipItemIdx = entry.outputIdx >= 10000 ? (entry.outputIdx - 10000) : entry.outputIdx;
             if (r.mOutputs != null) {
                 for (int i = 0; i < r.mOutputs.length; i++) {
-                    if (skipItemIdx >= 0 && i == skipItemIdx) continue;
+                    if (i == skipItemIdx || itemBatch != null && itemBatch.includes(r.mOutputs, r.mOutputChances, i)) continue;
                     ItemStack extra = r.mOutputs[i];
                     if (extra != null && extra.stackSize > 0) {
                         int chance = (r.mOutputChances != null && i < r.mOutputChances.length) ? r.mOutputChances[i] : 10000;
@@ -773,7 +777,7 @@ final class GtRecipeReader {
             // outputIdx >= 10000 表示由机器产出的满流体单元反向映射出的流体生产步骤，使用 gt_cellfl: 前缀防止被储罐直灌二次套娃包装
             String rid = (entry.outputIdx >= 10000 ? "gt_cellfl:" : "gt:")
                     + entry.recipeMapName + ":" + added + ":" + matchedOutKey.canonicalKey();
-            var splitYield = GtOutputStacks.splitYield(r.mOutputs, r.mOutputChances, entry.outputIdx, primaryOutCount);
+            var splitYield = itemBatch == null ? null : itemBatch.yieldBySlot(r.mOutputs, r.mOutputChances);
             out.add(new RecipeStep(
                     rid,
                     stepKind,
@@ -793,7 +797,7 @@ final class GtRecipeReader {
                     matchedOutKey,
                     primaryOutCount,
                     extras
-            ).withBaseEUt(r.mEUt).withControllerItems(controllerItems).withSplitYield(splitYield));
+            ).withBaseEUt(r.mEUt).withSplitYield(splitYield).withControllerItems(controllerItems).withPrimarySlots(itemBatch == null ? 1 : itemBatch.slots()));
             if (!extraAltFluidInputVariants.isEmpty()) {
                 int vIdx = 0;
                 for (List<IngredientSpec> altInputs : extraAltFluidInputVariants) {
@@ -816,7 +820,7 @@ final class GtRecipeReader {
                             matchedOutKey,
                             primaryOutCount,
                             extras
-                    ).withBaseEUt(r.mEUt).withControllerItems(controllerItems).withSplitYield(splitYield));
+                    ).withBaseEUt(r.mEUt).withSplitYield(splitYield).withControllerItems(controllerItems).withPrimarySlots(itemBatch == null ? 1 : itemBatch.slots()));
                 }
             }
             perMapCount.put(entry.recipeMapName, mapSoFar + 1);

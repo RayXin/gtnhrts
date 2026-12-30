@@ -43,7 +43,7 @@ class AiApiIntegrationTest {
     @Test
     void toolSchemasAndFuzzySearchScoreChineseGtnhItems() {
         JsonArray tools = AiToolSchema.buildOpenAiToolsJson();
-        assertEquals(46, tools.size());
+        assertEquals(57, tools.size());
         var names = new java.util.HashSet<String>();
 
         boolean hasStartCraft = false;
@@ -130,7 +130,10 @@ class AiApiIntegrationTest {
         mockLlm.createContext("/v1/chat/completions", ex -> {
             String reqBody = readUtf8(ex.getRequestBody());
             JsonObject reqJson = new JsonParser().parse(reqBody).getAsJsonObject();
-            assertTrue(reqJson.has("tools") && reqJson.getAsJsonArray("tools").size() == AiToolSchema.getExposedToolCount());
+            var tools = reqJson.getAsJsonArray("tools");
+            assertEquals(AiToolSchema.getExposedToolCount() - 2, tools.size());
+            assertFalse(tools.toString().contains("take_screenshot"));
+            assertFalse(tools.toString().contains("get_failure_log"));
 
             int round = callCount.incrementAndGet();
             String resp;

@@ -48,6 +48,7 @@ class WorkAreaPermissionsTest {
 
     @Test void prefersAnEligibleStorageForFetchingAndDepositEvenWhenAnotherIsCloser() {
         access.setPreferred(c, true);
+        access.setDepositPriority(c, 1);
         var near = new StationRegistry.StorageSelector.FetchCandidate(a, 1, 0, true, 2);
         var high = new StationRegistry.StorageSelector.FetchCandidate(c, 1, 0, true, 2);
         assertEquals(c, StationRegistry.StorageSelector.selectBestFetch(List.of(near, high), a));
@@ -79,6 +80,26 @@ class WorkAreaPermissionsTest {
         access.setAllowAe2WirelessInWhitelistMode(true);
         registry.markStorageReadOnlyForDeposit(wct);
         assertFalse(registry.acceptsTerminalDeposit(wct, a, true));
+    }
+
+    @Test
+    void rejectedDoubleChestCannotBeRetriedAtTheOtherHalfUntilSeparated() {
+        access.rememberChestPartner(a, b);
+        assertTrue(registry.acceptsTerminalDeposit(b, a, true));
+        registry.markStorageReadOnlyForDeposit(a);
+        for (var part : List.of(a, b)) {
+            assertFalse(registry.acceptsTerminalDeposit(part, a, true));
+            assertEquals(0, registry.getKnownFreeSlots(part));
+            assertTrue(access.isStorageReadable(part, a));
+        }
+        assertTrue(registry.acceptsTerminalDeposit(c, a, true));
+        access.rememberChestPartner(b, null);
+        assertFalse(registry.acceptsTerminalDeposit(a, a, true));
+        assertTrue(registry.acceptsTerminalDeposit(b, a, true));
+        assertEquals(-1, registry.getKnownFreeSlots(b));
+        access.rememberChestPartner(b, c);
+        assertTrue(registry.acceptsTerminalDeposit(c, a, true));
+        assertTrue(registry.acceptsTerminalDeposit(b, a, true));
     }
 
     @Test
@@ -445,6 +466,8 @@ class WorkAreaPermissionsTest {
         assertFalse(planned.contains(mixer));
         assertFalse(planned.contains(chest));
         access.setMachineRule(c, MachineRule.DEFAULT);
+        assertTrue(registry.getPlanningStations(null, a).contains(mixer));
+        access.setMachineMode(MachineMode.WHITELIST);
         assertFalse(registry.getPlanningStations(null, a).contains(mixer));
         access.setMachineRule(c, MachineRule.WHITELIST);
         assertTrue(registry.getPlanningStations(null, a).contains(mixer));

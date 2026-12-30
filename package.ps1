@@ -28,7 +28,8 @@ try {
         }
 
         $gradle = if ($env:OS -eq 'Windows_NT') { '.\gradlew.bat' } else { './gradlew' }
-        & $gradle "-PrtsPackageVersion=$next" reobfJar --console=plain
+        # 只重建主程序及资源，避免旧字体和已经移除的类混入交付包。保留以前的构建产物。
+        & $gradle "-PrtsPackageVersion=$next" cleanCompileJava cleanProcessResources reobfJar --console=plain
         if ($LASTEXITCODE -ne 0) { throw "Gradle failed to package $next (exit $LASTEXITCODE)" }
         $jar = Get-Item -LiteralPath "build/libs/gtnhrts-$next.jar"
         Add-Type -AssemblyName System.IO.Compression.FileSystem

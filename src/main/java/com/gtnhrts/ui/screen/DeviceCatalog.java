@@ -1,7 +1,6 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.building.topdown.util.RtsPinyinSearch;
-import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationType;
@@ -9,10 +8,10 @@ import com.gtnhrts.world.StorageAccessConfig.Access;
 import com.gtnhrts.world.WorldStation;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -25,8 +24,8 @@ final class DeviceCatalog {
         SINGLE("单方块", "Single block"), MULTI("多方块", "Multiblock"), STEAM("蒸汽机器", "Steam"),
         BENCH("工作台", "Workbench"), FURNACE("熔炉", "Furnace"), TINKERS("匠魂", "Tinkers"),
         ENDER_IO("Ender IO", "Ender IO"), WATER("蓄水设备", "Water supply"), OTHER("其他", "Other"),
-        CHEST("箱子", "Chest"), DRAWER("抽屉", "Drawer"), TANK("储罐", "Tank"),
-        BARREL("木桶", "Barrel"), ME("ME 网络", "ME network"), STORAGE("其他仓储", "Other storage");
+        CHEST("箱子", "Chest"), BARREL("木桶", "Barrel"), DRAWER("抽屉", "Drawer"),
+        TANK("储罐", "Tank"), ME("ME 网络", "ME network"), STORAGE("其他仓储", "Other storage");
 
         private final String zh, en;
         Category(String zh, String en) { this.zh = zh; this.en = en; }
@@ -50,7 +49,19 @@ final class DeviceCatalog {
     enum State { READY, RUNNING, FAULT, RESTRICTED, UNKNOWN, REMOVED }
 
     record Device(WorldStation station, Category category, Access reason, boolean fetch, boolean deposit,
-                  BlockPos3 partner, BlockPos3 network, State state, String alias) {
+                  BlockPos3 partner, BlockPos3 network, State state, String alias, StorageContents.FluidPreview fluid,
+                  String model, boolean transfersPaused) {
+        Device(WorldStation station, Category category, Access reason, boolean fetch, boolean deposit,
+               BlockPos3 partner, BlockPos3 network, State state, String alias, StorageContents.FluidPreview fluid) {
+            this(station, category, reason, fetch, deposit, partner, network, state, alias, fluid,
+                    station.type == StationType.STORAGE ? station.displayName : station.machineId, false);
+        }
+
+        Device(WorldStation station, Category category, Access reason, boolean fetch, boolean deposit,
+               BlockPos3 partner, BlockPos3 network, State state, String alias) {
+            this(station, category, reason, fetch, deposit, partner, network, state, alias, null);
+        }
+
         boolean storage() { return station.type == StationType.STORAGE; }
         boolean removed() { return state == State.REMOVED; }
         int priority() { return state == State.FAULT ? 0 : state == State.RESTRICTED ? 1 : 2; }
@@ -107,6 +118,7 @@ final class DeviceCatalog {
                     || !full && d.name().contains(query);
         }
         return d -> matches(d.name(), query) || matches(d.category.label(), query)
+                || d.fluid != null && matches(d.fluid.name(), query)
                 || d.station.machineId.toLowerCase(Locale.ROOT).contains(query)
                 || matches(d.tier(), query);
     }
@@ -121,6 +133,11 @@ final class DeviceCatalog {
         Device first() { return members.get(0); }
         int count() { return members.size(); }
         boolean single() { return count() == 1; }
+        int pausedCount() {
+            int paused = 0;
+            for (var d : members) if (d.transfersPaused) paused++;
+            return paused;
+        }
         boolean machineGroup() { return count() > 1 && !first().storage() && !first().removed(); }
 
         /** 只统计当前机型、等级和筛选结果。共用一个实体仓室的多台主机只计一次。 */
@@ -219,6 +236,14 @@ final class DeviceCatalog {
         return result;
     }
 
+    // 只排工作区的格子。保持每个容器的独立地址、机组内部的故障优先顺序和同型号的扫描顺序。
+    private static final Comparator<Device> DISPLAY = Comparator
+            .comparingInt((Device d) -> (d.category == Category.STEAM ? Category.SINGLE : d.category).ordinal())
+            .thenComparing(Device::model, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
+            .thenComparingInt(d -> d.station.tier)
+            .thenComparingInt(d -> d.station.metaTileId);
+    private static final Comparator<Group> TILE_ORDER = Comparator.comparing(Group::first, DISPLAY);
+
     static Result group(List<Device> devices, boolean storage, boolean removed, Filter filter, String opened) {
         var byKey = new LinkedHashMap<String, List<Device>>();
         var match = search(filter.query);
@@ -248,22 +273,8 @@ final class DeviceCatalog {
             if (!storage && members.size() > 1) members.sort(java.util.Comparator.comparingInt(Device::priority));
             tiles.add(new Group(key, members));
         });
+        tiles.sort(TILE_ORDER);
         return new Result(tiles, null, count, removedCount);
-    }
-
-    /** The planner already filters each source and projects one quantity per network. Never sum mirrors. */
-    static Map<ItemKey, Integer> stock(Device d, Map<BlockPos3, Map<ItemKey, Integer>> snapshot,
-                                       Map<BlockPos3, BlockPos3> networks, Predicate<ItemKey> readable) {
-        if (!d.storage() || !d.fetch || d.removed()) return Map.of();
-        var contents = new LinkedHashMap<ItemKey, Integer>();
-        var current = networks.get(d.station.pos);
-        snapshot.forEach((pos, items) -> {
-            if (!d.at(pos) && (current == null || !current.equals(d.network) || !current.equals(networks.get(pos)))) return;
-            items.forEach((key, count) -> {
-                if (readable.test(key)) contents.putIfAbsent(key, count);
-            });
-        });
-        return contents;
     }
 
     private DeviceCatalog() {}

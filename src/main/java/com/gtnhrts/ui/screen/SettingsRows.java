@@ -62,12 +62,16 @@ final class SettingsRows {
     static String title(SettingsId id) { return RtsI18n.tr(id.labelKey, id.name()); }
     static String hint(SettingsId id) { return RtsI18n.tr(id.hintKey, ""); }
 
+    static boolean matchesQuery(SettingsId id, String group, String heading, String label, String hint, String query) {
+        String haystack = group + " " + heading + " " + id.name().replace('_', ' ') + " " + label + " " + hint;
+        return haystack.toLowerCase(Locale.ROOT).contains(query)
+                || com.gtnhrts.building.topdown.util.RtsPinyinSearch.matchesPinyin(label, query);
+    }
+
     boolean accept(SettingsId id, String label, String hint) {
         String name = heading.isEmpty() || !query.isEmpty() ? group : heading;
         if (!query.isEmpty()) {
-            String haystack = group + " " + heading + " " + id.name().replace('_', ' ') + " " + label + " " + hint;
-            if (!haystack.toLowerCase(Locale.ROOT).contains(query)
-                    && !com.gtnhrts.building.topdown.util.RtsPinyinSearch.matchesPinyin(label, query)) return false;
+            if (!matchesQuery(id, group, heading, label, hint, query)) return false;
             if (!heading.isEmpty()) name += "  /  " + heading;
         }
         if (!name.equals(previous)) {
@@ -124,11 +128,15 @@ final class SettingsRows {
     void toggle(SettingsId id, String note, boolean def, BooleanSupplier get, Consumer<Boolean> set) {
         var l = label(id, note);
         if (!accept(id, l.title, l.note)) return;
-        boolean changed = get.getAsBoolean() != def;
+        boolean resettable = id.supportsDefaultReset();
+        boolean changed = resettable && get.getAsBoolean() != def;
         int h = l.height(), w = width - 26;
         var row = Flow.row().size(width, h);
         var widget = new ToggleButton().size(w, h).invisible().value(new BoolValue.Dynamic(get, v -> {
-            if (l.enabled() && get.getAsBoolean() != v) { owner.changed(); set.accept(v); }
+            if (l.enabled() && get.getAsBoolean() != v) {
+                if (resettable) owner.changed();
+                set.accept(v);
+            }
         }));
         widget.background((ctx,x,y,ww,hh,t) -> {
             boolean over = widget.isBelowMouse() && !k.ui.isPopupOpen();
@@ -137,7 +145,58 @@ final class SettingsRows {
             CommanderSkin.toggle(p, ww - 40, hh / 2d, get.getAsBoolean() ? 1 : 0, l.enabled());
         });
         row.child(widget);
-        reset(row, h, changed, () -> set.accept(def), l.enabled());
+        if (resettable) reset(row, h, changed, () -> set.accept(def), l.enabled());
+        else rows.add(row);
+    }
+
+    /** Keep the presets together, even if the player has a separate row of custom palettes. */
+    void themeChoice(SettingsId id, String[] labels, int selected, IntConsumer set) {
+        var l = label(id, "");
+        if (!accept(id, l.title, String.join(" ", labels))) return;
+        boolean changed = selected != 0;
+        var header = Flow.row().size(width, 26);
+        header.child(k.action(width - 26, 26, (w, h, over) -> {
+            if (!RtsTheme.isStoneborn()) {
+                label(l, w, h, over, changed);
+                return;
+            }
+            String state = CommanderSkin.usesStoneborn()
+                    ? zhEn("原包生效", "Pack active") : zhEn("内置风格", "Built-in style");
+            label(new Label(l.title + " · " + state, "", l.reason, l.warn), w, h, over, changed);
+        }, null));
+        reset(header, 26, changed, () -> set.accept(0), l.enabled());
+        var font = RtsTrueTypeFont.regular(13);
+        int widest = 0;
+        for (var caption : labels) widest = Math.max(widest, (int) Math.ceil(font.width(caption)));
+        int columns = Math.max(1, Math.min(RtsTheme.all().size(), width / (widest + 20)));
+        for (int start = 0; start < labels.length; start += columns) {
+            int count = Math.min(columns, labels.length - start);
+            var row = Flow.row().size(width, 32);
+            for (int slot = 0; slot < count; slot++) {
+                int index = start + slot;
+                int cell = (slot + 1) * width / count - slot * width / count;
+                row.child(k.action(cell, 32, (w, h, over) -> {
+                    boolean current = selected == index;
+                    CommanderSkin.tab(p, 1, 2, w - 2, h - 4, over && l.enabled(), current);
+                    int ink = !l.enabled() ? p.muted : current ? p.trmAccentText() : p.ink;
+                    int size = font.width(labels[index]) <= w - 10 ? 13 : 11;
+                    center(labels[index], 4, 0, w - 8, h, size, ink);
+                    if (over) {
+                        String tip = labels[index];
+                        if (current && RtsTheme.isStoneborn()) {
+                            tip += "\n" + (CommanderSkin.usesStoneborn()
+                                    ? zhEn("已使用启用中的资源包。", "Using the enabled resource pack.")
+                                    : zhEn("使用内置风格。切换主题不会下载资源包。",
+                                            "Built-in style. Switching themes does not download a pack."));
+                        }
+                        k.tooltip(l.enabled() ? tip : l.reason);
+                    }
+                }, mouse -> {
+                    if (mouse == 0 && l.enabled() && selected != index) { set.accept(index); owner.changed(); }
+                }));
+            }
+            rows.add(row);
+        }
     }
 
     void choice(SettingsId id, String[] labels, int selected, int def, IntConsumer set) {
@@ -160,9 +219,8 @@ final class SettingsRows {
             int index = i;
             row.child(k.action(cw, stacked ? 32 : h, (w,hh,over) -> {
                 boolean current = selected == index;
-                if (current) CommanderSkin.selected(p, 1, hh / 2 - 13, w - 2, 26, over && l.enabled(), true);
-                else if (over && l.enabled()) rect(1, hh / 2 - 13, w - 2, 26, 5, CommanderSkin.hover(p));
-                center(labels[index], 2, 0, w - 4, hh, w < 75 ? 11 : 13, !l.enabled() ? p.muted : current ? p.accent : p.ink);
+                CommanderSkin.tab(p, 1, hh / 2 - 13, w - 2, 26, over && l.enabled(), current);
+                center(labels[index], 2, 0, w - 4, hh, w < 75 ? 11 : 13, !l.enabled() ? p.muted : current ? p.trmAccentText() : p.ink);
                 if (over) k.tooltip(l.enabled() ? labels[index] : l.reason);
             }, mouse -> {
                 if (mouse == 0 && l.enabled() && selected != index) { set.accept(index); owner.changed(); }
@@ -182,12 +240,11 @@ final class SettingsRows {
             var slider = new SliderWidget().bounds(min, max).value(new DoubleValue.Dynamic(get::getAsInt, value -> {
                 int next = Math.max(min, Math.min(max, (int)Math.round(value)));
                 if (get.getAsInt() != next) { set.accept(next); owner.touchedSlider(); }
-            })).size(cw - 48, h).sliderSize(14, 14).invisible();
-            slider.background((ctx,x,y,w,hh,t) -> {
-                rect(0, hh / 2 - 2, w, 4, 2, p.border);
-                rect(0, hh / 2 - 2, slider.valueToPos(get.getAsInt()) + 7, 4, 2, p.accent);
-            });
-            slider.sliderTexture((ctx,x,y,w,hh,t) -> rect(x,y,w,hh,7,p.accent));
+            })).size(cw - 48, h).sliderSize(8, 16).invisible();
+            slider.background((ctx, x, y, w, hh, t) -> CommanderSkin.slider(p, 0, 0, w, hh,
+                    (get.getAsInt() - min) / (double) Math.max(1, max - min), slider.isHovering()));
+            // The skin draws the thumb and track together. Keep MUI's drag handling and bounds.
+            slider.sliderTexture((ctx, x, y, w, hh, t) -> {});
             row.child(slider);
         }
         row.child(k.action(l.enabled() ? 48 : cw, h, (w,hh,over) -> {

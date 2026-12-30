@@ -41,7 +41,7 @@ public final class StationDiagnostics {
                     : zhEn("尚未允许使用主机", "Controller not allowed yet");
             case OUTSIDE_AREA -> zhEn("主机在基地范围外", "Controller outside base boundary");
             case OUT_OF_RANGE -> zhEn("主机超出工作半径", "Controller out of range");
-            case MACHINE_DENIED -> zhEn("机器已移除或被停用", "Machine removed or denied");
+            case MACHINE_DENIED -> zhEn("机器已被拉黑或停用", "Machine blacklisted or disabled");
             case STORAGE_DENIED -> zhEn("机器受仓储设置限制", "Blocked by linked storage rules");
             case ATTACHMENT -> {
                 var port = access.restrictedPort(st);
@@ -52,7 +52,7 @@ public final class StationDiagnostics {
                     case LINE -> zhEn("仓室由其他产线占用", "Port reserved by another line");
                     case ATTACHMENT -> zhEn("仓室已指定给其他控制器", "Port assigned to another controller");
                     case STORAGE_DENIED -> zhEn("仓室受仓储设置限制", "Port blocked by linked storage rules");
-                    default -> zhEn("仓室已移除或被停用", "Port removed or denied");
+                    default -> zhEn("仓室已被拉黑或停用", "Port blacklisted or disabled");
                 };
                 yield message + " " + port;
             }
@@ -83,7 +83,7 @@ public final class StationDiagnostics {
                 if (st.tier > bestTier || st.tier == bestTier && st.heatCapacity > bestHeat) {
                     bestTier = st.tier;
                     bestHeat = st.heatCapacity;
-                    String needs = zhEn("配方需 ", "Recipe needs ") + tier(recipe.minTier)
+                    String needs = zhEn("该做法需 ", "Method requires ") + tier(recipe.minTier)
                             + (recipe.requiredHeat > 0 ? " · " + heat(recipe.requiredHeat) : "");
                     capacity = needs + "\n" + st.pos + zhEn(" 供电 ", " Power ") + tier(st.tier) + " · " + furnace(st);
                 }
@@ -118,7 +118,7 @@ public final class StationDiagnostics {
         }
         if (incompatible != null) return incompatible;
         if (capacity != null) return blocked == null ? capacity : capacity + "\n" + blocked;
-        if (bestTier >= 0) return zhEn("配方需 ", "Recipe needs ") + tier(recipe.minTier)
+        if (bestTier >= 0) return zhEn("该做法需 ", "Method requires ") + tier(recipe.minTier)
                 + zhEn("，可用同类机器最高 ", ", highest accessible tier ") + tier(bestTier);
         if (blocked != null) return blocked;
         return "gt.recipe.blastfurnace".equals(recipe.machineId)

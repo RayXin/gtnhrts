@@ -10,6 +10,10 @@ version = rtsVersion
 
 tasks.processResources { inputs.property("rtsPackageVersion", rtsVersion) }
 
+tasks.withType<org.gradle.language.jvm.tasks.ProcessResources>().configureEach {
+    filteringCharset = "UTF-8"
+}
+
 sourceSets {
     // 物品栈和 NBT 兼容性测试单独存放，仍由同一个 test 任务编译并运行。
     named("test") {
@@ -41,10 +45,13 @@ if (rtsVersion.endsWith("-harness-dev")) {
 }
 
 tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
     options.compilerArgs.addAll(listOf("-Xmaxerrs", "500"))
 }
 
 tasks.named<org.gradle.jvm.tasks.Jar>("jar") {
+    // 旧版图标只留在源码中。打包时也排除增量构建残留的旧资源。
+    exclude("assets/gtnhrts/textures/cozy/icons/**", "assets/gtnhrts/textures/gui/commander/**")
     manifest {
         attributes["MixinConfigs"] = "mixins.gtnhrts.json,mixins.rtsbuilding_gtnh_early.json"
     }

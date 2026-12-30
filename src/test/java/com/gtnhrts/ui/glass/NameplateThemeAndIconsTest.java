@@ -27,33 +27,37 @@ class NameplateThemeAndIconsTest {
             0xFFB8432F, 0xFF7A4FC2
     ));
 
-    @Test void themeJsonTokensLoadForBothDarkAndLight() {
+    @Test void themeJsonTokensLoadForBothStonebornAndCozy() {
         RtsTheme.NameplateTokens.invalidateCache();
         RtsTheme.NameplateTokens dark = RtsTheme.NameplateTokens.forTheme(true);
         RtsTheme.NameplateTokens light = RtsTheme.NameplateTokens.forTheme(false);
 
         assertTrue(dark.chamfer);
-        assertEquals(0xFF0C0F14, dark.frameOuter);
-        assertEquals(0x12FFFFFF, dark.bevelLight);
-        assertEquals(0x59000000, dark.bevelDark);
-        assertEquals(0xFF1E232C, dark.plate);
-        assertEquals(0xFF262D38, dark.plateRaised);
-        assertEquals(0xFF12161C, dark.well);
-        assertEquals(0xFF3A4454, dark.rivet);
-        assertEquals(0xFFFFB240, dark.hazardA);
-        assertEquals(0xFF171B22, dark.hazardB);
-        assertEquals(0x08FFFFFF, dark.gridDot);
+        assertEquals(0xFF130D08, dark.frameOuter);
+        assertEquals(0xFFB7822A, dark.bevelLight);
+        assertEquals(0xA0130D08, dark.bevelDark);
+        assertEquals(0xFF30231D, dark.plate);
+        assertEquals(0xFF392B20, dark.plateRaised);
+        assertEquals(0xFF190F0A, dark.well);
+        assertEquals(0xFF865324, dark.rivet);
+        assertEquals(0x20F0BD65, dark.accentSoft);
+        assertEquals(0x4DF0BD65, dark.accentGlow);
+        assertEquals(0xFFFFCA75, dark.hazardA);
+        assertEquals(0xFF211C19, dark.hazardB);
+        assertEquals(0x0FF8E4BE, dark.gridDot);
 
         assertTrue(light.chamfer);
-        assertEquals(0xFFB7C0CA, light.frameOuter);
+        assertEquals(0xFF7F8083, light.frameOuter);
         assertEquals(0xFFFFFFFF, light.bevelLight);
-        assertEquals(0x1A000000, light.bevelDark);
-        assertEquals(0xFFEEF1F4, light.plate);
-        assertEquals(0xFFFFFFFF, light.plateRaised);
-        assertEquals(0xFFE3E8ED, light.well);
-        assertEquals(0xFFAEB8C3, light.rivet);
-        assertEquals(0xFF9A6200, light.hazardA);
-        assertEquals(0xFFF4F6F8, light.hazardB);
+        assertEquals(0x42000000, light.bevelDark);
+        assertEquals(0xFFD4D4D7, light.plate);
+        assertEquals(0xFFE5E4EE, light.plateRaised);
+        assertEquals(0xFFB9BABE, light.well);
+        assertEquals(0xFF777679, light.rivet);
+        assertEquals(0x1940357A, light.accentSoft);
+        assertEquals(0x3840357A, light.accentGlow);
+        assertEquals(0xFF5D3900, light.hazardA);
+        assertEquals(0xFFBBBCBF, light.hazardB);
         assertEquals(0x00000000, light.gridDot);
     }
 
@@ -68,20 +72,6 @@ class NameplateThemeAndIconsTest {
         assertNotEquals(0, mv);
         assertNotEquals(0, hv);
         assertNotEquals(lv, mv);
-    }
-
-    @Test void allLinearIconsAndDualLayersRasterizeCleanly() {
-        for (RtsIcons.Icon icon : RtsIcons.Icon.values()) {
-            BufferedImage merged = RtsIcons.rasterizeProcedural(icon);
-            assertEquals(64, merged.getWidth(), icon.name());
-            assertEquals(64, merged.getHeight(), icon.name());
-            assertTrue(hasOpaquePixel(merged), "Blank icon: " + icon.name());
-            assertTrue(hasTransparentPixel(merged), "No transparency: " + icon.name());
-            if (RtsIcons.hasAccentLayer(icon)) {
-                assertTrue(hasOpaquePixel(RtsIcons.rasterizeLayer(icon, true, false)), "Blank base: " + icon.name());
-                assertTrue(hasOpaquePixel(RtsIcons.rasterizeLayer(icon, false, true)), "Blank accent: " + icon.name());
-            }
-        }
     }
 
     @Test void allPixelBadgesObeyDimensionsAndStrict16ColorPalette() throws Exception {
@@ -140,21 +130,4 @@ class NameplateThemeAndIconsTest {
         assertTrue(fills.get() > 20);
     }
 
-    private static boolean hasOpaquePixel(BufferedImage img) {
-        for (int y = 0; y < img.getHeight(); y++) {
-            for (int x = 0; x < img.getWidth(); x++) {
-                if (((img.getRGB(x, y) >>> 24) & 0xFF) > 128) return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasTransparentPixel(BufferedImage img) {
-        for (int y = 0; y < img.getHeight(); y++) {
-            for (int x = 0; x < img.getWidth(); x++) {
-                if (((img.getRGB(x, y) >>> 24) & 0xFF) == 0) return true;
-            }
-        }
-        return false;
-    }
 }

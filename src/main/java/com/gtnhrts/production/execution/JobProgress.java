@@ -52,7 +52,7 @@ public record JobProgress(int done, int focus, String operation, List<Stage> sta
                     .filter(d -> d >= 0 && d < stages.size() && timeline.step(d).state() != DONE)
                     .sorted().map(d -> "#" + (d + 1)).collect(Collectors.joining(", "));
             var stage = new Stage(i + 1, name, output.displayName, planned.expectedOutputCount,
-                    output.isFluid() || output.isSmelteryFluid(), time, deps, timeline.startAfterTicks(i));
+                    output.isFluid() || output.isSmelteryFluid(), time, deps, timeline.startInTicks(i));
             stages.add(stage);
             if (time.state() == DONE) {
                 done++;

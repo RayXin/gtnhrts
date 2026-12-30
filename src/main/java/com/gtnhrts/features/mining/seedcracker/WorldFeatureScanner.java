@@ -54,6 +54,7 @@ import java.util.Set;
 public final class WorldFeatureScanner {
     private static final int MAX_CHUNKS_PER_TICK = 2;
     static final int MAX_BIOME_SAMPLES = 32;
+    private static final int MAX_RADAR_CHUNKS = 8192;
 
     /** 懒加载缓存的客户端模组结构网格参数（VillageNames / Witchery），避免重复反射。 */
     private static volatile int[] cachedVnVillageGrid;
@@ -121,6 +122,14 @@ public final class WorldFeatureScanner {
     private GtnhVeinObs lastChange;
     private final Set<BiomeObs> biomes = new LinkedHashSet<>();
     private final TerrainSurvey terrain = new TerrainSurvey();
+    private NaturalSurvey natural = new NaturalSurvey();
+    private final ArrayDeque<OreRecheck> oreRechecks = new ArrayDeque<>();
+    private record OreRecheck(int cx, int cz, int due) {}
+
+    synchronized NaturalSurvey.Prepared naturalSamples() { return natural.prepare(); }
+    public synchronized int originOres() { return natural.prepare().ores().originCount(); }
+    public synchronized int rockSamples() { return natural.rockCount(); }
+    public synchronized boolean supportsSmallOres() { return lastDimId == 0 && natural.supportsOres(); }
     private final Set<DungeonObs> dungeons = new LinkedHashSet<>();
 
     private int lastDimId = Integer.MIN_VALUE;
@@ -187,7 +196,12 @@ public final class WorldFeatureScanner {
         data.mapPeaks = List.copyOf(mapPeaks.values());
         data.biomes = getBiomes();
         data.dungeons = getDungeons();
+        data.radar = new ArrayList<>(exploredBiomes.size());
+        exploredBiomes.forEach((key, center) ->
+                data.radar.add(new SeedScanStore.RadarChunk(center, surfaceHeights.get(key))));
+        data.tables = enchantingTables();
         terrain.copyTo(data);
+        natural.copyTo(data);
         return data;
     }
 
@@ -206,7 +220,25 @@ public final class WorldFeatureScanner {
             if (peak != null && peak.valid()) mapPeaks.put(Cell.at(peak.point.x, peak.point.z), peak);
         biomes.addAll(data.biomes);
         dungeons.addAll(data.dungeons);
+        if (data.radar != null) {
+            for (int i = Math.max(0, data.radar.size() - MAX_RADAR_CHUNKS); i < data.radar.size(); i++) {
+                var sample = data.radar.get(i);
+                if (sample == null || sample.center == null) continue;
+                long key = GtnhOreSimMath.packChunkPos(sample.center.blockX >> 4, sample.center.blockZ >> 4);
+                exploredBiomes.put(key, sample.center);
+                byte[] heights = sample.columns();
+                if (heights != null) surfaceHeights.put(key, heights);
+            }
+        }
+        if (data.tables != null) {
+            for (BlockPos3 table : data.tables) {
+                if (table == null || table.y < 0 || table.y > 255) continue;
+                long key = GtnhOreSimMath.packChunkPos(table.x >> 4, table.z >> 4);
+                enchantRooms.computeIfAbsent(key, ignored -> new ArrayList<>()).add(table);
+            }
+        }
         terrain.restore(data);
+        natural.restore(data);
         surveyRevision++;
         lastChange = null;
         veinRevision++;
@@ -234,6 +266,8 @@ public final class WorldFeatureScanner {
         veinRevision++;
         biomes.clear();
         terrain.clear();
+        natural = new NaturalSurvey();
+        oreRechecks.clear();
         dungeons.clear();
         scanCursor = 0;
         lastDimId = Integer.MIN_VALUE;
@@ -363,6 +397,7 @@ public final class WorldFeatureScanner {
             }
             lastDimId = dim;
             rules = DimensionStructures.load(dim, GtnhOreSimulator.getDimensionName(world));
+            if (dim == 0) natural.identify(world);
             scanCursor = 0;
         }
         terrain.identify(world);
@@ -415,6 +450,17 @@ public final class WorldFeatureScanner {
         int total = side * side;
 
         int scannedThisTick = 0;
+        // 部分服务器的小矿数据晚于方块到达。原点附近只补读一次，仍计入每帧扫描预算。
+        if (dimId == 0 && !oreRechecks.isEmpty() && oreRechecks.peekFirst().due <= scanTick) {
+            var retry = oreRechecks.removeFirst();
+            if (world.getChunkProvider().chunkExists(retry.cx, retry.cz)) {
+                Chunk loaded = world.getChunkFromChunkCoords(retry.cx, retry.cz);
+                if (loaded != null && loaded.isChunkLoaded && !loaded.isEmpty()) {
+                    surveyGround(world, loaded, retry.cx, retry.cz);
+                    scannedThisTick++;
+                } else scannedChunks.remove(GtnhOreSimMath.packChunkPos(retry.cx, retry.cz));
+            } else scannedChunks.remove(GtnhOreSimMath.packChunkPos(retry.cx, retry.cz));
+        }
         for (int tries = 0; tries < total && scannedThisTick < MAX_CHUNKS_PER_TICK; tries++) {
             int idx = scanCursor;
             scanCursor = (scanCursor + 1) % total;
@@ -431,8 +477,11 @@ public final class WorldFeatureScanner {
             Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
             if (chunk == null || !chunk.isChunkLoaded || chunk.isEmpty()) continue;
             scannedThisTick++;
-            if (scanSingleChunk(world, dimId, chunk, cx, cz) && scansSurface()
-                    && VillageSurvey.start(cx, cz, resolveGtnhVillageGrid(), false).isValidRegionOffset()) {
+            if (!scanSingleChunk(world, dimId, chunk, cx, cz)) continue;
+            if (dimId == 0 && natural.supportsOres() && NaturalSurvey.nearOrigin(cx, cz)) {
+                oreRechecks.addLast(new OreRecheck(cx, cz, scanTick + 40));
+            }
+            if (scansSurface() && VillageSurvey.start(cx, cz, resolveGtnhVillageGrid(), false).isValidRegionOffset()) {
                 villageRechecks.addLast(new VillageRecheck(cx, cz, scanTick + 40));
             }
         }
@@ -455,6 +504,10 @@ public final class WorldFeatureScanner {
         return count;
     }
 
+    private synchronized void surveyGround(World world, Chunk chunk, int cx, int cz) {
+        if (natural.observe(world, chunk, cx, cz)) surveyRevision++;
+    }
+
     private boolean scanSingleChunk(World world, int dimId, Chunk chunk, int cx, int cz) {
         BiomeGenBase center = null;
         synchronized (this) {
@@ -471,7 +524,7 @@ public final class WorldFeatureScanner {
                 BiomeObs previous = exploredBiomes.get(key);
                 if (previous == null || previous.biomeId != center.biomeID) {
                     exploredBiomes.put(key, new BiomeObs(cx * 16 + 8, cz * 16 + 8, center.biomeID));
-                    if (exploredBiomes.size() > 8192) {
+                    if (exploredBiomes.size() > MAX_RADAR_CHUNKS) {
                         long oldest = exploredBiomes.keySet().iterator().next();
                         exploredBiomes.remove(oldest);
                         surfaceHeights.remove(oldest);
@@ -497,6 +550,7 @@ public final class WorldFeatureScanner {
             if (surveyHistory.add(chunkKey)) surveyRevision++;
         }
 
+        if (dimId == 0) surveyGround(world, chunk, cx, cz);
         // 激活器是普通方块，只遍历 TileEntity 会漏掉已抽取玩法的地牢。
         inspectLootGame(world, chunk, cx, cz);
         if (scansSurface()) inspectEnchantRooms(chunk, cx, cz);

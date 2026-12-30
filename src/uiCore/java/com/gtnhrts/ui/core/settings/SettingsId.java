@@ -30,10 +30,7 @@ public enum SettingsId {
     SHOW_STORAGE_READY_POPUP(SettingsSectionId.HUD, SettingsRowKind.SIMPLE_TOGGLE),
     SHOW_WORKFLOW_PANEL(SettingsSectionId.HUD, SettingsRowKind.HINT_TOGGLE, true),
     HUD_PREVIEW(SettingsSectionId.HUD, SettingsRowKind.ACTION),
-    WORK_AREA(SettingsSectionId.CRAFT, SettingsRowKind.ACTION, true),
-    REQUIRE_PATTERNS(SettingsSectionId.CRAFT, SettingsRowKind.HINT_TOGGLE, true),
-    SAVE_CHILDREN(SettingsSectionId.CRAFT, SettingsRowKind.HINT_TOGGLE, true),
-    SAVE_OUTPUT(SettingsSectionId.CRAFT, SettingsRowKind.HINT_TOGGLE, true),
+    PATTERN_POLICY(SettingsSectionId.CRAFT, SettingsRowKind.CHOICE, true),
     DURABILITY(SettingsSectionId.CRAFT, SettingsRowKind.STEP_VALUE, true),
     MATERIALS(SettingsSectionId.CRAFT, SettingsRowKind.ACTION, true),
     SPRINT(SettingsSectionId.MOVEMENT, SettingsRowKind.SIMPLE_TOGGLE),
@@ -42,6 +39,7 @@ public enum SettingsId {
     PATH_BREAK(SettingsSectionId.MOVEMENT, SettingsRowKind.HINT_TOGGLE, true),
     PATH_PLACE(SettingsSectionId.MOVEMENT, SettingsRowKind.SIMPLE_TOGGLE),
     KEEP_MINING(SettingsSectionId.MOVEMENT, SettingsRowKind.HINT_TOGGLE, true),
+    AUTO_SLEEP(SettingsSectionId.MOVEMENT, SettingsRowKind.HINT_TOGGLE, true),
     FREE_LOOK(SettingsSectionId.MOVEMENT, SettingsRowKind.HINT_TOGGLE, true),
     PAN_DRAG_SENSITIVITY(SettingsSectionId.CONTROLS, SettingsRowKind.SENSITIVITY),
     ROTATE_VIEW_SENSITIVITY(SettingsSectionId.CONTROLS, SettingsRowKind.SENSITIVITY),
@@ -54,7 +52,11 @@ public enum SettingsId {
     KEYBOARD_BATCH_CONFIRM(SettingsSectionId.CONTROLS, SettingsRowKind.HINT_TOGGLE, true),
     DAMAGE_AUTO_RETURN(SettingsSectionId.CONTROLS, SettingsRowKind.SIMPLE_TOGGLE),
     TOOL_PROTECTION(SettingsSectionId.CONTROLS, SettingsRowKind.SIMPLE_TOGGLE),
+    ONLY_LISTED_STORAGE(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
     CONTAINER_OVERLAY(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
+    RETURN_BORROWED_TOOLS(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
+    TOOL_RETURN_LIST(SettingsSectionId.HELPERS, SettingsRowKind.ACTION, true),
+    STORE_BYPRODUCTS(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
     AUTO_STORE(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
     SHIFT_IMPORT(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
     STORAGE_AUTO_REFRESH(SettingsSectionId.HELPERS, SettingsRowKind.HINT_TOGGLE, true),
@@ -72,7 +74,6 @@ public enum SettingsId {
     AI_ENABLED(SettingsSectionId.AI, SettingsRowKind.SIMPLE_TOGGLE),
     FULL_ACCESS(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
     AUTO_CLAIM_BEST_REWARDS(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
-    AUTO_SLEEP(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
     AUTO_EAT(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
     AI_PRESET(SettingsSectionId.AI, SettingsRowKind.ACTION, true),
     AI_URL(SettingsSectionId.AI, SettingsRowKind.ACTION),
@@ -81,6 +82,7 @@ public enum SettingsId {
     AI_ROUNDS(SettingsSectionId.AI, SettingsRowKind.STEP_VALUE),
     AI_PROMPT(SettingsSectionId.AI, SettingsRowKind.ACTION),
     LOCAL_SERVER(SettingsSectionId.AI, SettingsRowKind.HINT_TOGGLE, true),
+    LOCAL_MCP(SettingsSectionId.AI, SettingsRowKind.ACTION),
     LOCAL_PORT(SettingsSectionId.AI, SettingsRowKind.ACTION),
     LOCAL_TOKEN(SettingsSectionId.AI, SettingsRowKind.ACTION),
     TEST_CONNECTION(SettingsSectionId.AI, SettingsRowKind.ACTION),
@@ -128,6 +130,11 @@ public enum SettingsId {
     public final SettingsRowKind kind;
     public final String labelKey;
     public final String hintKey;
+
+    /** 放宽世界仓储访问范围只能由玩家单独确认。 */
+    public boolean supportsDefaultReset() {
+        return this != ONLY_LISTED_STORAGE;
+    }
 
     SettingsId(SettingsSectionId section, SettingsRowKind kind) {
         this(section, kind, false);

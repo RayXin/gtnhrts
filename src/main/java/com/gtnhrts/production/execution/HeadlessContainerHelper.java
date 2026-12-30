@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.production.execution.actions.CompartmentProxyHelper.BinnieSyncPolicy;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.production.execution.gui.ClickReceipts;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
@@ -169,7 +171,7 @@ public final class HeadlessContainerHelper {
     private static long manualOpenUntilMs;
     private static long lastAutoOpenRequestMs;
     private static long autoOpenCorrelationMs = AUTO_OPEN_CORRELATION_MS;
-    private static NativeGuiOpenAttempt<Container> exactAutoOpen;
+    private static volatile NativeGuiOpenAttempt<Container> exactAutoOpen;
     private static long suppressLateAutoContainerUntilMs;
     /** 非开窗类自动化右键（如放置方块、贴覆盖板）期间开启的意外容器弹窗抑制截止时间戳。 */
     private static long suppressUnintendedAutoGuiUntilMs;
@@ -191,6 +193,10 @@ public final class HeadlessContainerHelper {
     }
 
     private static boolean awaitingAutoOpen(long now) {
+        // The client's tick budget can outlast the wall-clock estimate, especially during a lag spike.
+        // The exact request is retired by the owning action on completion, cancellation or manual use.
+        var request = exactAutoOpen;
+        if (request != null && request.awaitingBlockWindow() && TaskManager.get().isAutoControlActive()) return true;
         return LatePopupPolicy.isPending(lastAutoOpenRequestMs, now, autoOpenCorrelationMs);
     }
 
@@ -222,21 +228,44 @@ public final class HeadlessContainerHelper {
 
     private static boolean inspectingPlayerUse;
 
-    public static void beginPlayerUse(Minecraft mc) {
+    /** Do not start a competing use or its manual window timer during a metered pour.
+     * Existing player windows and explicit emergency stops always keep priority. */
+    public static boolean beginPlayerUse(Minecraft mc) {
+        var tasks = TaskManager.get();
+        var job = tasks.getActiveJob();
+        if (job != null && !job.isPausedOrSuspended() && job.meteringCell()
+                && isServerContainerOpen(mc) && !isPlayerOwnedWindow(mc)) {
+            inspectingPlayerUse = false;
+            tasks.setNotice(com.gtnhrts.client.RtsI18n.zhEn("固化器正在按量加工，收回模具后可继续交互",
+                    "Wait for the solidifier mold to return before interacting"));
+            return false;
+        }
         markManualContainerOpenRequested();
         inspectingPlayerUse = !isServerContainerOpen(mc);
         ManualDelivery.live().requested(null);
-        if (inspectingPlayerUse) TaskManager.get().inspectionClick(mc, null);
+        if (inspectingPlayerUse) tasks.inspectionClick(mc, null);
+        return true;
     }
 
     public static void endPlayerUse() { inspectingPlayerUse = false; }
 
-    /** 只关联原版使用键调用期间实际发出的方块包，不采信准星指向。 */
-    public static void observePlayerUse(Object connection, C08PacketPlayerBlockPlacement use) {
-        if (!inspectingPlayerUse || use.func_149568_f() == 255) return;
+    public static void blockChanged(Object connection, int x, int y, int z) {
+        var request = exactAutoOpen;
+        if (request != null) request.blockChanged(connection, x, y, z);
+    }
+
+    /** 只关联右键期间实际发出的方块包，不采信准星指向。 */
+    public static void observeBlockUse(Object connection, C08PacketPlayerBlockPlacement use) {
+        var request = exactAutoOpen;
+        if (request != null) request.sentBlockUse(connection, use.func_149576_c(), use.func_149571_d(),
+                use.func_149570_e(), use.func_149568_f());
+        if (use.func_149568_f() == 255) return;
+        var pos = new BlockPos3(use.func_149576_c(), use.func_149571_d(), use.func_149570_e());
+        if (connection instanceof com.gtnhrts.compat.FunctionalDrawer.ServerTime time)
+            time.gtnhrts$drawerActivations().sent(pos);
+        if (ClickReceipts.dispatching() || !inspectingPlayerUse) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && connection == mc.getNetHandler()) {
-            var pos = new BlockPos3(use.func_149576_c(), use.func_149571_d(), use.func_149570_e());
             TaskManager.get().inspectionClick(mc, pos);
             ManualDelivery.live().requested(pos);
         }
@@ -516,13 +545,14 @@ public final class HeadlessContainerHelper {
             return clamped;
         }
 
-        public static int chooseProductionSlot(int preferred, boolean[] occupied, int reservedSlots, boolean canBorrow) {
+        public static int chooseProductionSlot(int preferred, boolean[] occupied, int reservedSlots) {
             int candidate = chooseTargetHotbarSlot(preferred, occupied);
             if (!occupied[candidate] || (reservedSlots & (1 << candidate)) == 0) return candidate;
             for (int i = 8; i >= 0; i--) {
                 if ((reservedSlots & (1 << i)) == 0) return i;
             }
-            return canBorrow ? 8 : -1;
+            // 九格都已占用。使用主背包与快捷栏的原子交换，ProductionHotbar 负责保管和还原。
+            return candidate;
         }
 
         public static int resolveLandedHotbarSlot(int chosenHotbar, boolean[] exactStackAndTagMatches) {
@@ -575,7 +605,10 @@ public final class HeadlessContainerHelper {
         // 原版 Container.slotClick(mode=2) 会原子化交换/移动 srcSlot <-> hotbar[chosenHotbar]，
         // 无论 hotbar[chosenHotbar] 为空还是已有物品均不经过鼠标光标，彻底杜绝
         // 同 tick 多包被服务端拒绝而导致物品卡在服务端光标上的风险！
+        net.minecraft.item.ItemStack displaced = net.minecraft.item.ItemStack.copyItemStack(
+                mc.thePlayer.inventory.mainInventory[chosenHotbar]);
         playerInventoryWindowClick(mc, srcSlot, chosenHotbar, 2);
+        ProductionHotbar.recordSwap(mainInvIdx, chosenHotbar, displaced);
 
         // 选中当前持有目标物品且 NBT 完全匹配的快捷栏槽位（优先检查 chosenHotbar！）
         int landedHotbar = chosenHotbar;
@@ -926,22 +959,42 @@ public final class HeadlessContainerHelper {
      */
     public static final class AsyncSlotSyncPolicy {
         public static final int MAX_BINNIE_SLOT_REG_WAIT_TICKS = 20;
+        public static final int MAX_BINNIE_FULL_SYNC_WAIT_TICKS = BinnieSyncPolicy.MAX_BINNIE_FULL_SYNC_WAIT_TICKS;
 
         private AsyncSlotSyncPolicy() {}
 
         public static boolean shouldWaitForDynamicSlotRegistration(String containerClassName,
                                                                    int currentSlotCount,
                                                                    int waitedTicks) {
-            if (containerClassName != null && containerClassName.startsWith("binnie.core.craftgui.")) {
+            if (BinnieSyncPolicy.isBinnieContainerClass(containerClassName)) {
                 return currentSlotCount <= 36 && waitedTicks < MAX_BINNIE_SLOT_REG_WAIT_TICKS;
             }
             return false;
+        }
+
+        /**
+         * Binnie {@code ContainerCraftGUI} 客户端会立即本地创建全部 436 格，但服务端要等两批
+         * {@code MessageCraftGUI(slot-reg)} 处理完毕后才会下发长度匹配 436 的完整 {@code S30PacketWindowItems}。
+         * 在收到完整 {@code S30} 之前必须继续等待，禁止提前结束开窗或发点击包。
+         */
+        public static boolean shouldWaitForDynamicSlotRegistration(String containerClassName,
+                                                                   int currentSlotCount,
+                                                                   boolean fullWindowSynced,
+                                                                   int waitedTicks) {
+            if (currentSlotCount <= 36) {
+                return shouldWaitForDynamicSlotRegistration(containerClassName, currentSlotCount, waitedTicks);
+            }
+            return BinnieSyncPolicy.isBinnieContainerClass(containerClassName)
+                    && !fullWindowSynced && waitedTicks < MAX_BINNIE_FULL_SYNC_WAIT_TICKS;
         }
     }
 
     public static boolean isAsyncSlotSyncPending(Container open, int waitedTicks) {
         if (open == null || open.inventorySlots == null) return false;
         return AsyncSlotSyncPolicy.shouldWaitForDynamicSlotRegistration(
-                open.getClass().getName(), open.inventorySlots.size(), waitedTicks);
+                open.getClass().getName(),
+                open.inventorySlots.size(),
+                com.gtnhrts.production.execution.gui.ChestWindowSync.received(open),
+                waitedTicks);
     }
 }

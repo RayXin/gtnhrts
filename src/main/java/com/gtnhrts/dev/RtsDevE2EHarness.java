@@ -34,6 +34,10 @@ import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ReachabilityMap;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.cleanroommc.modularui.api.widget.IWidget;
+import com.cleanroommc.modularui.screen.ModularScreen;
+import com.cleanroommc.modularui.widgets.ButtonWidget;
+import com.gtnhrts.ui.glass.UiScaleFrame;
 import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.screen.LiquidWidgets;
@@ -124,15 +128,38 @@ public final class RtsDevE2EHarness {
     private boolean commanderUi;
     private LiquidCommanderScreen probe;
     private int toolPickerCancellations;
+    private int beforeTree;
+    private ProductionQueue.QueueEntry editedOrder;
+    private ProductionQueue.QueueEntry woodOrder;
+    private ProductionQueue.QueueEntry selectionBeforeSwitch;
+    private int commanderStep;
+    private int nextCommanderCheck = 20;
+    private RecipeStep chestRecipe;
+    private ProductionQueue.QueueEntry beforeTreeSelection;
     private boolean checkWorkbench;
     private boolean checkPatternPolicy;
+    private CommanderThemesE2E themes;
     private boolean retriedWithChoice;
+    private int activePreviewTicks;
     private AssemblerRemainderCheck assemblerCheck;
+    private WorkstationOrderCheck workstationOrder;
+    private SteelRodCheck steelRod;
+    private TinRotorCheck tinRotor;
     private boolean initialCombined;
     private EnderIoE2E enderIo;
     private Ae2WorkbenchE2E ae2Workbench;
     private InfinityWorkbenchE2E infinityWorkbench;
     private SteamMachineE2E steamMachines;
+    private SteamRecoveryE2E steamRecovery;
+    private ParallelMachineE2E parallelMachines;
+    private HammerDemolitionCheck hammerDemolition;
+    private OrderStorageE2E orderStorage;
+    private InventoryOverflowCheck overflow;
+    private StorageControlsE2E storageControls;
+    private StorageScopeCheck storageScope;
+    private FurnaceBatchE2E furnaceBatch;
+    private StorageAndSleepProbe storageSleep;
+    private StorageDetailsCheck storageDetails;
     private InventoryReturnE2E inventoryReturn;
     private MachineRefillE2E machineRefill;
     private DevWorldReloadE2E checkDifficulty;
@@ -161,9 +188,14 @@ public final class RtsDevE2EHarness {
     private BlockPos3 smelteryControllerPos;
     private ItemKey smelteryIronPickKey;
     private ItemKey smelteryEnderPearlKey;
+    private volatile int smelteryIronLeft = -1;
+    private volatile int smelteryCopperLeft = -1;
+    private SmelteryCopperCheck copperCheck;
+    private volatile int smelteryEnderSupplied = -1;
     private GtnhOreSimMath.VeinRoll oresimTargetVein;
     private BlockPos3 oresimChamberPos;
     private int oresimSubStep;
+    private int workshopIdleTicks;
     private volatile boolean oresimVerifyDone;
     private volatile boolean oresimChamberReady;
     private volatile boolean oresimTinkersWorkshopReady;
@@ -244,15 +276,32 @@ public final class RtsDevE2EHarness {
         boolean rtsBuildMode = false;
         boolean oresimMode = false;
         boolean smelteryMode = false;
+        boolean copperMode = false;
         boolean i18nArcMode = false;
         boolean commanderUi = false;
         boolean checkWorkbench = false;
         boolean checkPatternPolicy = false;
+        boolean checkThemes = false;
         AssemblerRemainderCheck checkAssembler = null;
+        WorkstationOrderCheck checkWorkstation = null;
+        boolean checkSteelRod = false;
+        TinRotorCheck checkTinRotor = null;
         boolean checkEnderIo = false;
         boolean checkAe2Workbench = false;
+        boolean checkAe2Search = false;
         boolean checkInfinityWorkbench = false;
         boolean checkSteamMachines = false;
+        boolean checkSteamRecovery = false;
+        boolean refillSteam = false;
+        boolean checkParallelMachines = false;
+        boolean checkHammerDemolition = false;
+        boolean checkOrderStorage = false;
+        boolean checkOverflow = false;
+        boolean checkStorageControls = false;
+        boolean checkStorageScope = false;
+        String furnaceScenario = null;
+        boolean checkStorageSleep = false;
+        boolean checkStorageDetails = false;
         boolean checkInventoryReturn = false;
         boolean checkCursorSuite = false;
         boolean checkMachineRefill = false;
@@ -278,10 +327,12 @@ public final class RtsDevE2EHarness {
                 } else if ("oresim_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     oresimMode = true;
-                } else if ("smeltery_e2e".equalsIgnoreCase(content)) {
+                } else if ("smeltery_e2e".equalsIgnoreCase(content) || "smeltery_copper_e2e".equalsIgnoreCase(content)) {
+                    copperMode = "smeltery_copper_e2e".equalsIgnoreCase(content);
                     enableCkpts = false;
                     smelteryMode = true;
-                } else if ("ae2_workbench_e2e".equalsIgnoreCase(content)) {
+                } else if ("ae2_workbench_e2e".equalsIgnoreCase(content) || "ae2_search_e2e".equalsIgnoreCase(content)) {
+                    checkAe2Search = "ae2_search_e2e".equalsIgnoreCase(content);
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkAe2Workbench = true;
                 } else if ("inventory_return_e2e".equalsIgnoreCase(content) || "cursor_suite_e2e".equalsIgnoreCase(content)) {
@@ -292,7 +343,40 @@ public final class RtsDevE2EHarness {
                     refillAssembler = "assembler_refill_e2e".equalsIgnoreCase(content);
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkMachineRefill = true;
-                } else if ("steam_machines_e2e".equalsIgnoreCase(content)) {
+                } else if ("hammer_demolition_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkHammerDemolition = true;
+                } else if ("storage_scope_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkStorageScope = true;
+                } else if ("storage_controls_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkStorageControls = true;
+                } else if ("inventory_overflow_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkOverflow = true;
+                } else if ("order_storage_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkOrderStorage = true;
+                } else if ("furnace_batch_e2e".equalsIgnoreCase(content) || "furnace_receipt_e2e".equalsIgnoreCase(content)
+                        || "furnace_small_e2e".equalsIgnoreCase(content) || "window_delay_e2e".equalsIgnoreCase(content)) {
+                    furnaceScenario = content;
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = true;
+                } else if ("storage_sleep_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkStorageSleep = true;
+                } else if ("storage_details_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkStorageDetails = true;
+                } else if ("parallel_machines_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkParallelMachines = true;
+                } else if ("steam_recovery_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkSteamRecovery = true;
+                } else if ("steam_machines_e2e".equalsIgnoreCase(content) || "steam_refill_e2e".equalsIgnoreCase(content)) {
+                    refillSteam = "steam_refill_e2e".equalsIgnoreCase(content);
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkSteamMachines = true;
                 } else if ("infinity_workbench_e2e".equalsIgnoreCase(content)) {
@@ -304,17 +388,40 @@ public final class RtsDevE2EHarness {
                 } else if ("ender_io_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkEnderIo = true;
+                } else if ("ui_themes_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkThemes = true;
                 } else if ("ui_e2e".equalsIgnoreCase(content) || "ui_craft_e2e".equalsIgnoreCase(content)
                         || "ui_patterns_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = true;
                     checkPatternPolicy = "ui_patterns_e2e".equalsIgnoreCase(content);
                     checkWorkbench = checkPatternPolicy || "ui_craft_e2e".equalsIgnoreCase(content);
+                } else if ("tin_rotor_e2e".equalsIgnoreCase(content) || "tin_pump_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = true;
+                    checkTinRotor = new TinRotorCheck("tin_pump_e2e".equalsIgnoreCase(content));
+                } else if ("steel_rod_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = true;
+                    checkSteelRod = true;
                 } else if ("ui_assembler_e2e".equalsIgnoreCase(content) || "ui_assembler_chest_e2e".equalsIgnoreCase(content)
+                        || "ui_assembler_below_e2e".equalsIgnoreCase(content)
+                        || "ui_assembler_blocked_e2e".equalsIgnoreCase(content)
+                        || "ui_assembler_disabled_e2e".equalsIgnoreCase(content)
+                        || "ui_assembler_disabled_blocked_e2e".equalsIgnoreCase(content)
+                        || "ui_assembler_residual_e2e".equalsIgnoreCase(content)
+                        || "ui_assembler_polyethylene_e2e".equalsIgnoreCase(content)
                         || "ui_work_range_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = true;
                     checkAssembler = new AssemblerRemainderCheck(content);
+                } else if ("workstation_order_e2e".equalsIgnoreCase(content)
+                        || "workstation_stock_e2e".equalsIgnoreCase(content)
+                    || "workstation_bulk_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = true;
+                    checkWorkstation = new WorkstationOrderCheck(content);
                 } else if ("i18n_arc_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     i18nArcMode = true;
@@ -340,11 +447,26 @@ public final class RtsDevE2EHarness {
         harness.commanderUi = commanderUi;
         harness.checkWorkbench = checkWorkbench;
         harness.checkPatternPolicy = checkPatternPolicy;
+        if (checkThemes) harness.themes = new CommanderThemesE2E();
         harness.assemblerCheck = checkAssembler;
+        if (checkSteelRod) harness.steelRod = new SteelRodCheck();
+        harness.tinRotor = checkTinRotor;
+        harness.workstationOrder = checkWorkstation;
+        if (copperMode) harness.copperCheck = new SmelteryCopperCheck();
         if (checkEnderIo) harness.enderIo = new EnderIoE2E();
-        if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E();
+        if (checkAe2Workbench) harness.ae2Workbench = new Ae2WorkbenchE2E(checkAe2Search);
         if (checkInfinityWorkbench) harness.infinityWorkbench = new InfinityWorkbenchE2E();
-        if (checkSteamMachines) harness.steamMachines = new SteamMachineE2E();
+        if (checkSteamMachines) harness.steamMachines = new SteamMachineE2E(refillSteam);
+        if (checkSteamRecovery) harness.steamRecovery = new SteamRecoveryE2E();
+        if (checkParallelMachines) harness.parallelMachines = new ParallelMachineE2E();
+        if (checkHammerDemolition) harness.hammerDemolition = new HammerDemolitionCheck();
+        if (checkOverflow) harness.overflow = new InventoryOverflowCheck();
+        if (checkOrderStorage) harness.orderStorage = new OrderStorageE2E();
+        if (checkStorageControls) harness.storageControls = new StorageControlsE2E();
+        if (checkStorageScope) harness.storageScope = new StorageScopeCheck();
+        if (furnaceScenario != null) harness.furnaceBatch = new FurnaceBatchE2E(furnaceScenario);
+        if (checkStorageSleep) harness.storageSleep = new StorageAndSleepProbe();
+        if (checkStorageDetails) harness.storageDetails = new StorageDetailsCheck();
         if (checkInventoryReturn) harness.inventoryReturn = new InventoryReturnE2E(checkCursorSuite
                 ? InventoryReturnE2E.Interrupt.OCCUPIED : InventoryReturnE2E.Interrupt.PAUSE);
         if (checkMachineRefill || checkCursorSuite)
@@ -377,9 +499,10 @@ public final class RtsDevE2EHarness {
         // One world now runs three inventory trials and two GT assembler trials. Each
         // trial still has its own timeout using stageTicks.
         int globalLimit = machineRefill != null && machineRefill.inCursorSuite() ? 12000
-                : enderIo != null ? 7200 : commanderUi ? 3600 : 48000;
+                : enderIo != null ? 7200 : steamMachines != null || steelRod != null ? 4800 : commanderUi ? 3600 : 48000;
         if (tickCounter > globalLimit && stage != Stage.DONE) {
-            fail("Global E2E timeout reached in stage " + stage);
+            fail("Global E2E timeout reached in stage " + stage + ", screen="
+                    + (mc.currentScreen == null ? "none" : mc.currentScreen.getClass().getSimpleName()));
             writeReportAndShutdown(mc);
             return;
         }
@@ -447,9 +570,17 @@ public final class RtsDevE2EHarness {
             }
 
             case WAIT_WORLD_READY: {
+                if (mc.currentScreen instanceof net.minecraft.client.gui.GuiDisconnected) {
+                    fail("Development client disconnected before the test world became ready");
+                    takeShot(mc, "world-disconnected.png");
+                    writeReportAndShutdown(mc);
+                    break;
+                }
                 if (mc.theWorld != null && mc.thePlayer != null && mc.getIntegratedServer() != null && stageTicks > 40) {
                     if (commanderUi) {
-                        stage = checkWorkbench || assemblerCheck != null ? Stage.COMMANDER_CRAFT : Stage.COMMANDER_UI;
+                        stage = checkWorkbench || assemblerCheck != null || steelRod != null || tinRotor != null
+                                || workstationOrder != null
+                                ? Stage.COMMANDER_CRAFT : Stage.COMMANDER_UI;
                         stageTicks = 0;
                     } else if (oresimTestMode) {
                         stage = Stage.ORESIM_VERIFY_SIMULATION;
@@ -967,6 +1098,7 @@ public final class RtsDevE2EHarness {
                     pass("WorldFeatureScanner scanned " + scanned + " chunks -> " + detectedVeins
                             + " GTNH veins, " + detectedBiomes + " biomes");
                     assertCheck(detectedBiomes >= 4, "SeedCracker collected >= 4 biome samples (" + detectedBiomes + ")");
+                    OreSurveyStorageCheck.verify(mc, this::assertCheck);
 
                     // 将实时服务端世界矿石方块与 OreSim 矿脉预测及 UndergroundOil 地下水/油预测进行逐位精确比对！
                     final long activeSeed = mgr.getActiveSeed();
@@ -1050,7 +1182,8 @@ public final class RtsDevE2EHarness {
                         stage = Stage.ORESIM_TEST_TINKERS_CRAFTING;
                         stageTicks = 0;
                         oresimSubStep = 0;
-                    } else if (stageTicks > 420) {
+                    } else if (stageTicks > 1600) {
+                        // The survival approach may excavate several levels of stone before reaching the first ore.
                         fail("OreMiningController timed out before mining an ore block (mined=" + miner.getMinedCount()
                                 + ", state=" + miner.getState() + ", status=" + miner.getStatusText() + ")");
                         takeShot(mc, "e2e_oresim_05_mining_timeout.png");
@@ -1089,10 +1222,35 @@ public final class RtsDevE2EHarness {
                     assertCheck(stencils >= 1 && partBuilders >= 1 && toolStations >= 1,
                             "StationRegistry discovered Stencil Table, Part Builder, and Tool Station");
 
-                    // 等待几个 tick，让免开箱服务端存储扫描结果抵达客户端后再启动生产任务
+                    // 发现普通箱后仍需玩家主动盘点。单人测试也走相同的开箱和同步流程。
+                    var check = TaskManager.get().checkStorage(false);
+                    if (check == TaskManager.StockCheck.UNAVAILABLE) {
+                        fail("Cannot inspect workshop chest: " + workshopStatus());
+                        writeReportAndShutdown(mc);
+                        break;
+                    }
                     oresimSubStep = 3;
-                    stageTicks = 0;
-                } else if (oresimSubStep == 3 && stageTicks == 15) {
+                    stageTicks = workshopIdleTicks = 0;
+                } else if (oresimSubStep == 3) {
+                    if (stageTicks > 600) {
+                        fail("Workshop inspection timed out: " + workshopStatus());
+                        writeReportAndShutdown(mc);
+                        break;
+                    }
+                    if (!workshopSettled()) break;
+                    var chest = oresimChamberPos.offset(-1, 0, -2);
+                    var registry = StationRegistry.get();
+                    int flint = registry.getStoredCountIn(chest, ItemKeyAdapter.fromStack(new ItemStack(Items.flint)));
+                    int wood = registry.getStoredCountIn(chest, ItemKeyAdapter.fromStack(new ItemStack(Blocks.planks)));
+                    int sticks = registry.getStoredCountIn(chest, ItemKeyAdapter.fromStack(new ItemStack(Items.stick)));
+                    int paper = registry.getStoredCountIn(chest, ItemKeyAdapter.fromStack(new ItemStack(Items.paper)));
+                    boolean stocked = flint == 16 && wood == 32 && sticks == 32 && paper == 32;
+                    assertCheck(stocked, "Inspected workshop chest before planning: flint=" + flint + ", planks=" + wood
+                            + ", sticks=" + sticks + ", paper=" + paper);
+                    if (!stocked) {
+                        writeReportAndShutdown(mc);
+                        break;
+                    }
                     // 构造燧石/木质镐的目标物品键（镐头=3 燧石，手柄=0 木头，绑定结=0 木头）
                     List<TinkersRecipeBridge.ToolSpec> tools =
                             TinkersRecipeBridge.getAvailableTools();
@@ -1115,16 +1273,15 @@ public final class RtsDevE2EHarness {
                         }
                     }
                     oresimSubStep = 4;
-                    stageTicks = 0;
+                    stageTicks = workshopIdleTicks = 0;
                 } else if (oresimSubStep == 4) {
-                    ProductionJob job = TaskManager.get().getActiveJob();
-                    if (job == null) {
+                    if (workshopSettled()) {
                         int crafted = countMatchingInInventory(mc, oresimTinkersTargetKey);
-                        assertCheck(crafted >= 1, "Crafted 1x usable Tinkers' Construct Flint/Wood Pickaxe into inventory (found=" + crafted + ")");
+                        assertCheck(crafted >= 1, "Crafted 1x usable Tinkers' Construct Flint/Wood Pickaxe into inventory (found=" + crafted + ") · " + workshopStatus());
                         takeShot(mc, "e2e_oresim_07_tinkers_crafted.png");
                         writeReportAndShutdown(mc);
                     } else if (stageTicks > 1200) {
-                        fail("Tinkers auto-crafting timed out at step: " + job.getCurrentStepText());
+                        fail("Tinkers auto-crafting timed out at step: " + workshopStatus());
                         TaskManager.get().stopAll(false);
                         writeReportAndShutdown(mc);
                     }
@@ -1160,12 +1317,30 @@ public final class RtsDevE2EHarness {
                                     && stencils >= 1 && parts >= 1 && toolStns >= 1,
                             "StationRegistry discovered Smeltery, Casting Table, Casting Basin, Stencil, Part Builder, and Tool Station");
                     takeShot(mc, "e2e_smeltery_01_workshop.png");
+                    if (TaskManager.get().checkStorage(false) == TaskManager.StockCheck.UNAVAILABLE) {
+                        fail("Cannot inspect smeltery supplies: " + workshopStatus());
+                        writeReportAndShutdown(mc);
+                        break;
+                    }
                     smelterySubStep = 3;
-                    stageTicks = 0;
-                } else if (smelterySubStep == 3 && stageTicks == 20) {
+                    stageTicks = workshopIdleTicks = 0;
+                } else if (smelterySubStep == 3) {
+                    if (stageTicks > 600) {
+                        fail("Smeltery inspection timed out: " + workshopStatus());
+                        writeReportAndShutdown(mc);
+                        break;
+                    }
+                    if (!workshopSettled()) break;
+                    var supplyChest = smelteryControllerPos.offset(5, 0, 0);
+                    int iron = StationRegistry.get().getStoredCountIn(supplyChest,
+                            ItemKeyAdapter.fromStack(new ItemStack(Items.iron_ingot)));
+                    assertCheck(iron == 16, "Inspected smeltery chest before planning: iron=" + iron);
+                    if (iron != 16) {
+                        writeReportAndShutdown(mc);
+                        break;
+                    }
                     // 第 1 部分：在零预制金属铸模的条件下，全自动合成 1 把铁首木柄匠魂镐（TConstruct:pickaxe#tic=2,0,0）！
-                    // 完整验证：空白模具 -> 雕刻石镐头木模 -> 加工石镐头 -> 冶炼炉熔融铝+铜合金化铝黄铜浇筑金模 -> 浇筑铁镐头组装
-                    // -> Cast Pickaxe Head Cast (模板合成) -> Smeltery Melt Iron -> Cast Iron Pickaxe Head -> Tool Station -> Iron Pickaxe!
+                    // 从原料制作模具和金属铸模，再熔铁、浇筑镐头并在工具站组装。
                     List<TinkersRecipeBridge.ToolSpec> tools =
                             TinkersRecipeBridge.getAvailableTools();
                     TinkersRecipeBridge.ToolSpec pickSpec = null;
@@ -1182,18 +1357,13 @@ public final class RtsDevE2EHarness {
                     }
                     smelteryIronPickKey = TinkersRecipeBridge.createCustomToolKey(pickSpec, 2, 0, 0, 2);
                     ItemKey diagCastKey = ItemKey.of("TConstruct:metalPattern", 2, "Pickaxe Head Cast");
-                    GtnhRtsMod.LOG.info("[E2E SMELTERY] Recipes for Pickaxe Head Cast: {}",
-                            TinkersRecipeBridge.findRecipesProducing(diagCastKey));
-                    GtnhRtsMod.LOG.info("[E2E SMELTERY] Recipes for molten.brass: {}",
-                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(ItemKey.smelteryFluid("molten.brass")));
-                    GtnhRtsMod.LOG.info("[E2E SMELTERY] Recipes for molten.zinc: {}",
-                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(ItemKey.smelteryFluid("molten.zinc")));
+                    logCastingInputs(diagCastKey);
                     ItemStack pickIcon = TinkersRecipeBridge.buildToolStackFromKey(smelteryIronPickKey);
                     ProductionQueue.get().clear();
                     ProductionQueue.get().addOrIncrement(smelteryIronPickKey, pickIcon, 1);
                     TaskManager.get().scanAndReplanQueue();
                     LiquidCommanderScreen treeScr = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
-                    treeScr.openCraftingSubTab("tree");
+                    treeScr.openSelectedOrderTree();
                     mc.displayGuiScreen(treeScr);
                     smelterySubStep = 4;
                     stageTicks = 0;
@@ -1218,40 +1388,43 @@ public final class RtsDevE2EHarness {
                         writeReportAndShutdown(mc);
                         break;
                     }
-                    ProductionJob job = TaskManager.get().getActiveJob();
-                    if (job != null) {
-                        pass("Iron Pickaxe plan has " + job.getPlan().stages.size() + " stages:");
-                        for (ProductionPlan.PlannedStage ps : job.getPlan().stages) {
-                            GtnhRtsMod.LOG.info("[E2E SMELTERY STAGE {}] {}", ps.stageIndex, ps);
-                        }
-                    }
                     smelterySubStep = 5;
-                    stageTicks = 0;
+                    stageTicks = workshopIdleTicks = 0;
                 } else if (smelterySubStep == 5) {
-                    ProductionJob job = TaskManager.get().getActiveJob();
-                    if (job == null) {
+                    if (copperCheck != null) copperCheck.tick(mc, serverTasks);
+                    if (workshopSettled()) {
                         int pickCount = countMatchingInInventory(mc, smelteryIronPickKey);
                         ItemKey headCastKey = ItemKey.of("TConstruct:metalPattern", 2, "Pickaxe Head Cast");
                         int castCount = countMatchingInInventory(mc, headCastKey);
-                        assertCheck(pickCount >= 1, "Crafted 1x Iron/Wood Tinkers' Pickaxe via Smeltery + Casting Table (found=" + pickCount + ")");
-                        assertCheck(castCount >= 1, "Reusable Pickaxe Head Cast crafted & retained in inventory (found=" + castCount + ")");
+                        assertCheck(pickCount == 1, "Crafted 1x Iron/Wood Tinkers' Pickaxe via Smeltery + Casting Table (found=" + pickCount + ") · " + workshopStatus());
+                        assertCheck(castCount == 1, "Reusable Pickaxe Head Cast crafted & retained in inventory (found=" + castCount + ")");
                         takeShot(mc, "e2e_smeltery_04_iron_pick_done.png");
-                        // 准备第 2 部分：若无末影粉/矿石可熔炼，则确保冶炼炉内备有熔融末影，随后浇筑合成 1 颗末影珍珠！
+                        checkNoSpareIngots(mc, "iron pickaxe");
+                        // 在第二单前只补熔融末影。盘铸模仍由工坊自己制作。
                         smelterySubStep = 6;
                         stageTicks = 0;
                         serverTasks.add(this::ensureMoltenEnderReadyForTest);
                     } else if (stageTicks > 7000) {
-                        fail("Iron Pickaxe Smeltery E2E timed out at: " + job.getCurrentStepText());
+                        fail("Iron Pickaxe Smeltery E2E timed out at: " + workshopStatus());
                         takeShot(mc, "e2e_smeltery_timeout_pick.png");
                         TaskManager.get().stopAll(false);
                         writeReportAndShutdown(mc);
                     }
-                } else if (smelterySubStep == 6 && stageTicks == 25) {
-                    // Part 2: Auto-craft 1x Ender Pearl (minecraft:ender_pearl) via Casting Table (模板浇筑末影珍珠!)
+                } else if (smelterySubStep == 6) {
+                    int observed = observedEnder(mc);
+                    if (smelteryEnderSupplied != 500 || observed != 500) {
+                        if (stageTicks < 200) break;
+                        fail("Ender fluid not synchronized: server=" + smelteryEnderSupplied + ", client=" + observed);
+                        writeReportAndShutdown(mc);
+                        break;
+                    }
+                    assertCheck(smelteryIronLeft == 15, "Used one iron ingot on server, remaining=" + smelteryIronLeft + "/16");
+                    if (copperCheck != null) copperCheck.verify(smelteryCopperLeft, this::assertCheck);
+                    pass("Smeltery synced 500 mB molten ender before casting");
                     smelteryEnderPearlKey = ItemKeyAdapter.fromStack(new ItemStack(Items.ender_pearl, 1));
-                    List<RecipeStep> epRecs =
-                            TinkersRecipeBridge.findRecipesProducing(smelteryEnderPearlKey);
-                    pass("TinkersRecipeBridge found " + epRecs.size() + " casting recipe(s) for Ender Pearl: " + epRecs);
+                    var epRecs = TinkersRecipeBridge.findRecipesProducing(smelteryEnderPearlKey);
+                    assertCheck(!epRecs.isEmpty(), "TinkersRecipeBridge found " + epRecs.size() + " casting recipes for Ender Pearl");
+                    logCastingInputs(smelteryEnderPearlKey);
                     StationRegistry.get().scanAroundPlayer();
                     smelterySubStep = 7;
                     stageTicks = 0;
@@ -1260,7 +1433,7 @@ public final class RtsDevE2EHarness {
                     ProductionQueue.get().addOrIncrement(smelteryEnderPearlKey, new ItemStack(Items.ender_pearl, 1), 1);
                     TaskManager.get().scanAndReplanQueue();
                     LiquidCommanderScreen epTree = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
-                    epTree.openCraftingSubTab("tree");
+                    epTree.openSelectedOrderTree();
                     mc.displayGuiScreen(epTree);
                     smelterySubStep = 8;
                     stageTicks = 0;
@@ -1278,24 +1451,19 @@ public final class RtsDevE2EHarness {
                         writeReportAndShutdown(mc);
                         break;
                     }
-                    ProductionJob job = TaskManager.get().getActiveJob();
-                    if (job != null) {
-                        pass("Ender Pearl plan has " + job.getPlan().stages.size() + " stages:");
-                        for (ProductionPlan.PlannedStage ps : job.getPlan().stages) {
-                            GtnhRtsMod.LOG.info("[E2E ENDER STAGE {}] {}", ps.stageIndex, ps);
-                        }
-                    }
                     smelterySubStep = 9;
-                    stageTicks = 0;
+                    stageTicks = workshopIdleTicks = 0;
                 } else if (smelterySubStep == 9) {
-                    ProductionJob job = TaskManager.get().getActiveJob();
-                    if (job == null) {
+                    if (workshopSettled()) {
                         int epCount = countMatchingInInventory(mc, smelteryEnderPearlKey);
-                        assertCheck(epCount >= 1, "Casted 1x Ender Pearl via Tinkers' Casting Table into inventory (found=" + epCount + ")");
+                        assertCheck(epCount == 1, "Cast 1x Ender Pearl via Tinkers' Casting Table into inventory (found=" + epCount + ") · " + workshopStatus());
+                        int remaining = observedEnder(mc);
+                        assertCheck(remaining == 250, "Casting used 250 mB molten ender, remaining=" + remaining + "/500");
+                        checkNoSpareIngots(mc, "ender pearl");
                         takeShot(mc, "e2e_smeltery_06_ender_pearl_done.png");
                         writeReportAndShutdown(mc);
                     } else if (stageTicks > 5000) {
-                        fail("Ender Pearl Casting E2E timed out at: " + job.getCurrentStepText());
+                        fail("Ender Pearl Casting E2E timed out at: " + workshopStatus());
                         takeShot(mc, "e2e_smeltery_timeout_ender.png");
                         TaskManager.get().stopAll(false);
                         writeReportAndShutdown(mc);
@@ -1305,11 +1473,30 @@ public final class RtsDevE2EHarness {
             }
 
             case COMMANDER_UI: {
-                if (stageTicks % 20 == 0) checkCommander(mc, stageTicks / 20 - 1);
+                if (themes != null) {
+                    if (themes.tick(mc, stageTicks, serverTasks, this::pass)) writeReportAndShutdown(mc);
+                } else if (stageTicks >= nextCommanderCheck) {
+                    // A slow first frame can consume several game ticks before the opening animation draws a panel.
+                    if (probe != null && mc.currentScreen == probe
+                            && com.gtnhrts.ui.screen.CommanderIslandTransition.isRunning()) {
+                        if (stageTicks - nextCommanderCheck < 120) break;
+                        fail("Commander transition did not finish before UI step " + commanderStep);
+                        writeReportAndShutdown(mc);
+                        break;
+                    }
+                    nextCommanderCheck = stageTicks + 20;
+                    checkCommander(mc, commanderStep++);
+                }
                 break;
             }
             case COMMANDER_CRAFT: {
-                if (assemblerCheck != null) {
+                if (tinRotor != null) {
+                    if (tinRotor.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (steelRod != null) {
+                    if (steelRod.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (workstationOrder != null) {
+                    if (workstationOrder.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (assemblerCheck != null) {
                     if (assemblerCheck.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (checkDifficulty != null) {
                     if (checkDifficulty.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
@@ -1333,6 +1520,37 @@ public final class RtsDevE2EHarness {
                             stageTicks = 0;
                         }
                     }
+                } else if (hammerDemolition != null) {
+                    if (hammerDemolition.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (storageScope != null) {
+                    if (storageScope.tick(mc, stageTicks, serverTasks, this::assertCheck, name -> takeShot(mc, name)))
+                        writeReportAndShutdown(mc);
+                } else if (storageControls != null) {
+                    if (storageControls.tick(mc, stageTicks, serverTasks, this::assertCheck, name -> takeShot(mc, name)))
+                        writeReportAndShutdown(mc);
+                } else if (overflow != null) {
+                    if (overflow.tick(mc, stageTicks, serverTasks::add, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (orderStorage != null) {
+                    if (orderStorage.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (furnaceBatch != null) {
+                    if (furnaceBatch.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (storageSleep != null) {
+                    if (storageSleep.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (storageDetails != null) {
+                    if (storageDetails.tick(mc, stageTicks, serverTasks, this::assertCheck, name -> takeShot(mc, name)))
+                        writeReportAndShutdown(mc);
+                } else if (parallelMachines != null) {
+                    var job = TaskManager.get().getActiveJob();
+                    if (job != null && job.timeline().activeCount() == 2
+                            && mc.currentScreen instanceof LiquidCommanderScreen screen) {
+                        if (++activePreviewTicks == 45) {
+                            takeShot(mc, "commander-parallel-overview.png");
+                            screen.openCraftingSubTab("tree");
+                        } else if (activePreviewTicks == 108) takeShot(mc, "commander-parallel-tree.png");
+                    }
+                    if (parallelMachines.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
+                } else if (steamRecovery != null) {
+                    if (steamRecovery.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (steamMachines != null) {
                     if (steamMachines.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (infinityWorkbench != null) {
@@ -1510,6 +1728,20 @@ public final class RtsDevE2EHarness {
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[E2E] dumpKeyReachability error: {}", t.toString());
         }
+    }
+
+    // Queue planning and automatic inventory checks can span several ticks without an active job.
+    // Allow the final server inventory update to arrive before checking actual tool, cast or pearl counts.
+    private boolean workshopSettled() {
+        if (TaskManager.get().hasWorkspaceOperations()) workshopIdleTicks = 0;
+        else workshopIdleTicks++;
+        return workshopIdleTicks >= 8;
+    }
+
+    private static String workshopStatus() {
+        var manager = TaskManager.get();
+        var active = manager.getActiveJob();
+        return active == null ? manager.getLastNotice() : active.getCurrentStepText();
     }
 
     private void dumpDiagnosticTree(RecipeTreeNode node, int depth) {
@@ -1883,7 +2115,7 @@ public final class RtsDevE2EHarness {
                     znIngot.stackSize = 16;
                     chest.setInventorySlotContents(5, znIngot);
                 }
-                ItemStack cuIngot = firstOreStack("ingotCopper");
+                ItemStack cuIngot = copperCheck != null ? copperCheck.input() : firstOreStack("ingotCopper");
                 if (cuIngot != null) {
                     cuIngot.stackSize = 16;
                     chest.setInventorySlotContents(6, cuIngot);
@@ -1894,6 +2126,13 @@ public final class RtsDevE2EHarness {
                     chest.setInventorySlotContents(7, enderDust);
                 }
                 chest.setInventorySlotContents(8, new ItemStack(Items.flint, 16));
+                // 匠魂独立开发环境可用金或铝黄铜，完整整合包还可使用黄铜。只提供原料，不预制金属铸模。
+                if (copperCheck == null) chest.setInventorySlotContents(9, new ItemStack(Items.gold_ingot, 8));
+                var aluminium = firstOreStack("ingotAluminium", "ingotAluminum");
+                if (aluminium != null) {
+                    aluminium.stackSize = 12;
+                    chest.setInventorySlotContents(10, aluminium);
+                }
                 chest.markDirty();
             }
 
@@ -1941,25 +2180,53 @@ public final class RtsDevE2EHarness {
         }
     }
 
-    private void ensureMoltenEnderReadyForTest() {
-        try {
-            WorldServer ws = DimensionManager.getWorld(0);
-            if (ws == null || smelteryControllerPos == null) return;
-            TileEntity te = ws.getTileEntity(smelteryControllerPos.x, smelteryControllerPos.y, smelteryControllerPos.z);
-            net.minecraftforge.fluids.Fluid enderFluid = net.minecraftforge.fluids.FluidRegistry.getFluid("ender");
-            if (te instanceof net.minecraftforge.fluids.IFluidTank && enderFluid != null) {
-                int cur = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluidAmount(te, "ender");
-                if (cur < 500) {
-                    ((net.minecraftforge.fluids.IFluidTank) te).fill(
-                            new net.minecraftforge.fluids.FluidStack(enderFluid, 500), true);
-                    ws.markBlockForUpdate(smelteryControllerPos.x, smelteryControllerPos.y, smelteryControllerPos.z);
-                    GtnhRtsMod.LOG.info("[E2E SMELTERY] Topped up 500mB Molten Ender in Smeltery@{} for Casting Table Ender Pearl E2E",
-                            smelteryControllerPos);
-                }
-            }
-        } catch (Throwable t) {
-            GtnhRtsMod.LOG.warn("[E2E SMELTERY] ensureMoltenEnderReadyForTest warning: {}", t.toString());
+    private static void logCastingInputs(ItemKey key) {
+        for (var recipe : TinkersRecipeBridge.findRecipesProducing(key)) {
+            var inputs = recipe.inputs.stream().map(i -> i.count + "x " + i.alternatives.stream()
+                    .limit(6).map(ItemKey::canonicalKey).toList()).toList();
+            GtnhRtsMod.LOG.info("[E2E SMELTERY] {} from {}", key, inputs);
         }
+    }
+
+    private void checkNoSpareIngots(Minecraft mc, String order) {
+        var extras = new ArrayList<String>();
+        for (var stack : mc.thePlayer.inventory.mainInventory) {
+            if (stack == null || stack.stackSize <= 0) continue;
+            var key = ItemKeyAdapter.fromStack(stack);
+            if (key != null && key.oreTags.stream().anyMatch(t -> t.startsWith("ingot"))) {
+                extras.add(stack.stackSize + "x " + key.canonicalKey());
+            }
+        }
+        assertCheck(extras.isEmpty(), "No duplicate ingots after " + order + ", extras=" + extras);
+    }
+
+    private int observedEnder(Minecraft mc) {
+        var pos = smelteryControllerPos;
+        return TinkersRecipeBridge.getSmelteryFluidAmount(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z), "ender");
+    }
+
+    private void ensureMoltenEnderReadyForTest() {
+        var world = DimensionManager.getWorld(0);
+        var pos = smelteryControllerPos;
+        if (world == null || pos == null) return;
+        if (world.getTileEntity(pos.x + 5, pos.y, pos.z) instanceof TileEntityChest chest) {
+            smelteryIronLeft = 0;
+            smelteryCopperLeft = 0;
+            for (int i = 0; i < chest.getSizeInventory(); i++) {
+                var stack = chest.getStackInSlot(i);
+                if (stack != null && stack.getItem() == Items.iron_ingot) smelteryIronLeft += stack.stackSize;
+                if (stack != null && copperCheck != null && copperCheck.input().isItemEqual(stack))
+                    smelteryCopperLeft += stack.stackSize;
+            }
+        }
+        var te = world.getTileEntity(pos.x, pos.y, pos.z);
+        var fluid = net.minecraftforge.fluids.FluidRegistry.getFluid("ender");
+        if (!(te instanceof net.minecraftforge.fluids.IFluidTank tank) || fluid == null) return;
+        int before = TinkersRecipeBridge.getSmelteryFluidAmount(te, "ender");
+        int added = before < 500 ? tank.fill(new net.minecraftforge.fluids.FluidStack(fluid, 500 - before), true) : 0;
+        world.markBlockForUpdate(pos.x, pos.y, pos.z);
+        smelteryEnderSupplied = TinkersRecipeBridge.getSmelteryFluidAmount(te, "ender");
+        GtnhRtsMod.LOG.info("[E2E SMELTERY] Supplied {} mB molten ender, now {} mB", added, smelteryEnderSupplied);
     }
 
     private static ItemStack firstOreStack(String... oreNames) {
@@ -1986,7 +2253,7 @@ public final class RtsDevE2EHarness {
     /**
      * GTNH 2.9.0 简体中文（zh_CN）界面视觉与电弧炉配方实机验证：
      * 验证非回收类电弧炉合成配方（铁 + 氧气 -> 锻铁）正常可用而废料回收配方被准确过滤，
-     * 并在 zh_CN 语言环境下抓拍全部模组界面的实机截图（指挥官队列/配方树/工作站/匠魂页、
+     * 并在 zh_CN 语言环境下抓拍全部模组界面的实机截图（指挥官队列/合成树/工作站/匠魂页、
      * OreSim 找矿/透视/种子反推页，以及原版上游 Hcrab/RTSbuilding 面板）。
      */
     private void advanceI18nArcE2E(Minecraft mc) {
@@ -2061,7 +2328,7 @@ public final class RtsDevE2EHarness {
                                 "Stage 1 uses gt.recipe.arcfurnace (" + arcPlan.stages.get(0).station.displayName + ")");
                     }
 
-                    // 在 RTS 指挥官界面中将锻铁锭加入队列，使队列与配方树截图展示鲜活的中文节点！
+                    // 在 RTS 指挥官界面中将锻铁锭加入队列，检查队列与合成树的中文节点。
                     ProductionQueue.get().clear();
                     ProductionQueue.get().addOrIncrement(wiKey, wroughtIron, 4);
                 }
@@ -2151,18 +2418,63 @@ public final class RtsDevE2EHarness {
             primaryTargetKey = ItemKeyAdapter.fromStack(furnace);
             ProductionQueue.get().setRequirePatterns(checkPatternPolicy);
             ProductionQueue.get().addOrIncrement(primaryTargetKey, furnace, 2);
+            initialCombined = com.gtnhrts.RtsConfig.uiCombinedTerminal;
+            com.gtnhrts.RtsConfig.uiCombinedTerminal = true;
             probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             mc.displayGuiScreen(probe);
-        } else if (stageTicks == 45) {
+        } else if (stageTicks == 65) {
+            var recipe = InGameRecipeSource.get().enabledProductionRecipes(primaryTargetKey).stream()
+                    .filter(step -> step.isCraftingRecipe() && step.primaryOutputCount == 1
+                            && step.inputs.stream().allMatch(input -> input.accepts(stone)))
+                    .findFirst().orElseThrow();
+            probe.openPatternTree(new ProductionQueue.QueueEntry(primaryTargetKey, new ItemStack(Blocks.furnace),
+                    2, PinnedRecipeSpec.encodeIndexedChoice(recipe)));
+        } else if (stageTicks == 95) {
+            takeShot(mc, "commander-ready-tree.png");
+            if (!checkPatternPolicy) TreeMaterialE2E.check(this::assertCheck);
+            var methods = com.gtnhrts.api.ui.CraftingUiApi.get().treeRecipeChoices(primaryTargetKey);
+            assertCheck(methods.matchingCount() > 0 && methods.recipes().get(0).isCraftingRecipe(),
+                    "A workbench comes before recipes without a matching machine");
+            clickTreeProduct();
+        } else if (stageTicks == 115) {
+            takeShot(mc, "commander-ready-choices.png");
+            var ui = commanderWidgets();
+            var machine = commanderHits(ui, "popupHits").stream()
+                    .filter(hit -> hit.w >= 30 && hit.h >= hit.w).findFirst().orElse(null);
+            if (machine != null) ui.handleMouseClicked(machine.x + machine.w / 2, machine.y + machine.h / 2, 0);
+            assertCheck(machine != null && !ui.isPopupOpen() && ProductionQueue.get().size() == 1
+                            && ProductionQueue.get().patternFor(primaryTargetKey) == null && !tasks.terminalBusy(),
+                    "Choosing a workbench tile only changes the draft");
+        } else if (stageTicks == 135) {
+            probe.openCraftingSubTab("patterns");
+            var recipe = com.gtnhrts.api.ui.CraftingUiApi.get().treeRecipeChoices(primaryTargetKey).recipes().get(0);
+            probe.openQuantityPicker(primaryTargetKey, new ItemStack(Blocks.furnace), PinnedRecipeSpec.encodeIndexedChoice(recipe));
+        } else if (stageTicks == 165) {
+            takeShot(mc, "commander-ready-preview.png");
+            probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+            assertCheck(!probe.isModalOpen() && ProductionQueue.get().size() == 1 && !tasks.terminalBusy(),
+                    "Closing a ready preview leaves the queue and stock untouched");
+            probe.openCraftingSubTab("queue");
+        } else if (stageTicks == 185) {
+            takeShot(mc, "commander-ready-queue.png");
             assertCheck(tasks.startQueueEntry(0), "Requested the two-furnace order");
-        } else if (stageTicks > 45 && checkPatternPolicy && !retriedWithChoice) {
+            if (!checkPatternPolicy) probe.openSelectedOrderTree();
+        } else if (stageTicks > 185 && checkPatternPolicy && !retriedWithChoice) {
             var queue = ProductionQueue.get();
             var entry = queue.getSelectedEntry();
-            if ((tasks.terminalBusy() || queue.getLastDiagnosticEntry() == null) && stageTicks < 345) return;
+            if ((tasks.terminalBusy() || queue.getLastDiagnosticEntry() == null) && stageTicks < 485) return;
             boolean refused = entry != null && queue.getLastDiagnosticEntry() == entry && !tasks.terminalBusy()
                     && entry.getLastPlan() != null && !entry.getLastPlan().success
                     && countMatchingInInventory(mc, stone) == 16 && countMatchingInInventory(mc, primaryTargetKey) == 0;
             assertCheck(refused, "Missing pattern leaves the order editable without consuming stock or crafting");
+            var remembered = com.gtnhrts.api.ui.RecipeTreeSelection.current().draft(queue);
+            assertCheck(entry != null && remembered != null && remembered.target.equals(primaryTargetKey) && remembered.getCount() == 2
+                            && remembered.hasRoutePin(primaryTargetKey) && !remembered.entryId.equals(entry.entryId),
+                    "An automatic shortage report preserves the last hand-picked tree as a separate draft");
+            assertCheck(queue.history().rows().stream().anyMatch(row ->
+                            row.result() == com.gtnhrts.production.recipe.ProductionHistory.Result.FAILED
+                            && queue.findByEntryId(row.entryId()) == entry && row.count() == 2),
+                    "An unsuccessful order keeps a single resumable history entry");
             var recipe = InGameRecipeSource.get().enabledProductionRecipes(primaryTargetKey).stream()
                     .filter(step -> step.isCraftingRecipe() && step.primaryOutputCount == 1
                             && step.inputs.stream().allMatch(input -> input.accepts(stone)))
@@ -2176,17 +2488,34 @@ public final class RtsDevE2EHarness {
             entry.setRoutePin(primaryTargetKey, PinnedRecipeSpec.encodeIndexedChoice(recipe));
             retriedWithChoice = true;
             assertCheck(tasks.startQueueEntry(0), "Retried the same order using a one-time choice");
-        } else if (stageTicks > 45) {
+            probe.openSelectedOrderTree();
+        } else if (stageTicks > 185) {
+            if (tasks.getActiveJob() != null && tasks.getActiveJob().timeline().activeCount() > 0
+                    && ++activePreviewTicks == 10) {
+                var live = commanderField(commanderField(probe, "recipes"), "current");
+                assertCheck(live != null && !commanderFlag(live, "draft")
+                                && commanderField(live, "order") == ProductionQueue.get().getSelectedEntry()
+                                && commanderField(live, "plan") == tasks.getActiveJob().getPlan(),
+                        "Opening the running order follows its live plan rather than the previous draft");
+                takeShot(mc, checkPatternPolicy ? "commander-running-tree.png" : "commander-running-steps.png");
+            }
             sawHiddenWorkbench |= mc.currentScreen == probe && HeadlessContainerHelper.getActiveHeadlessGui()
                     instanceof net.minecraft.client.gui.inventory.GuiCrafting;
-            if (tasks.terminalBusy() && stageTicks < 645) return;
+            if (tasks.terminalBusy() && stageTicks < 785) return;
             assertCheck(sawHiddenWorkbench && mc.currentScreen == probe, "Workbench remained behind the commander");
             assertCheck(!tasks.terminalBusy() && countMatchingInInventory(mc, primaryTargetKey) == 2
                             && countMatchingInInventory(mc, stone) == 0 && mc.thePlayer.inventory.getItemStack() == null,
                     "Received two furnaces, consumed 16 cobblestone and left the cursor empty. " + tasks.getLastNotice());
+            var history = ProductionQueue.get().history().rows().stream()
+                    .filter(row -> primaryTargetKey.equals(row.target())).toList();
+            assertCheck(history.size() == 1 && history.get(0).count() == 2
+                            && history.get(0).result() == com.gtnhrts.production.recipe.ProductionHistory.Result.COMPLETED
+                            && ProductionQueue.get().findByEntryId(history.get(0).entryId()) == null,
+                    "Completion updates the same history record and removes only the live order");
             if (checkPatternPolicy) assertCheck(ProductionQueue.get().patternFor(primaryTargetKey) == null,
                     "One-time choice did not silently become a pattern");
             ProductionQueue.get().setRequirePatterns(com.gtnhrts.RtsConfig.requirePatterns);
+            com.gtnhrts.RtsConfig.uiCombinedTerminal = initialCombined;
             mc.displayGuiScreen(null);
             writeReportAndShutdown(mc);
         }
@@ -2200,11 +2529,36 @@ public final class RtsDevE2EHarness {
                     && panel[0] + panel[2] <= probe.width && panel[1] + panel[3] <= probe.height,
                     "Commander view " + (step - 1) + " stayed open within the game window");
             String shot = switch (step) {
+                case 1 -> "home";
                 case 2 -> "terminal";
+                case 3 -> "preview";
                 case 4 -> "patterns";
                 case 5 -> "tree";
+                case 7 -> "machine-status";
+                case 8 -> "storage";
+                case 9 -> "lines";
                 case 29 -> "combined";
                 case 30 -> "queue";
+                case 36 -> "pattern-draft";
+                case 37 -> "recipe-choices";
+                case 38 -> "recipe-materials";
+                case 44 -> "order-menu";
+                case 45 -> "edit-quantity";
+                case 55 -> "queue-tree";
+                case 57 -> "input-choices";
+                case 58 -> "stock-choices";
+                case 62 -> "stock-search";
+                case 63 -> "wood-selected";
+                case 64 -> "wood-tree";
+                case 66 -> "tree-back-from-inventory";
+                case 69 -> "tree-back-from-storage";
+                case 70 -> "tree-reopened";
+                case 71 -> "tree-last-click";
+                case 73 -> "craft-history";
+                case 74 -> "history-preview";
+                case 75 -> "history-return";
+                case 77 -> "shortcuts";
+                case 78 -> "shortcut-order";
                 default -> null;
             };
             if (shot != null) takeShot(mc, "commander-" + shot + ".png");
@@ -2233,13 +2587,16 @@ public final class RtsDevE2EHarness {
                 probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             }
             case 4 -> { probe.openCraftingSubTab("tree"); return; }
-            case 5 -> { probe.openCraftingSubTab("pinned"); return; }
+            case 5 -> { probe.openCraftingSubTab("patterns"); return; }
             case 6 -> {
                 if (com.gtnhrts.compat.nei.NeiPlanExport.available()) {
                     int[] panel = probe.getPanelBoundsMc();
                     var queue = ProductionQueue.get();
                     var original = queue.getSelectedEntry();
                     int count = original.getCount();
+                    // Click the same New pattern button the player uses, including after a tree visit.
+                    clickToolbarIcon(28, 28, true);
+                    assertCheck(probe.isPatternEditor(), "The New pattern button enters target selection");
                     boolean handled = probe.isPatternEditor() && new com.gtnhrts.compat.nei.RtsNeiGuiHandler()
                             .handleDragNDrop(probe, panel[0] + panel[2] / 2, panel[1] + panel[3] / 2, stack.copy(), 0);
                     assertCheck(handled && mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe<?>
@@ -2247,6 +2604,7 @@ public final class RtsDevE2EHarness {
                             "Dragging onto Patterns opens NEI without placing or increasing an order");
                 }
                 probe = new LiquidCommanderScreen(LiquidCommanderScreen.Route.STORAGE);
+                probe.openStorageSubTab("status");
             }
             case 7 -> { probe.openStorageSubTab("storage"); return; }
             case 8 -> { probe.openStorageSubTab("lines"); return; }
@@ -2273,12 +2631,23 @@ public final class RtsDevE2EHarness {
                 probe.handleModalKeyTyped('1', org.lwjgl.input.Keyboard.KEY_1);
                 probe.handleModalKeyTyped('3', org.lwjgl.input.Keyboard.KEY_3);
                 probe.handleModalKeyTyped('0', org.lwjgl.input.Keyboard.KEY_0);
+                var queue = ProductionQueue.get();
+                var selected = queue.getSelectedEntry();
                 var rect = probe.getOverlayAvoidRectMc();
-                if (rect != null) probe.handleModalMouseClicked(rect[0] + rect[2] / 4, rect[1] + rect[3] - rect[3] / 20, 0);
-                var queued = ProductionQueue.get().getSelectedEntry();
-                assertCheck(!probe.isModalOpen() && queued != null && queued.getCount() == 130
-                                && ProductionQueue.get().size() == 2 && !TaskManager.get().terminalBusy(),
-                        "Quantity input and Add to queue append exactly 130 items without starting a task");
+                if (rect != null) probe.handleModalMouseClicked(rect[0] + rect[2] * 37 / 100, rect[1] + rect[3] - rect[3] / 20, 0);
+                assertCheck(!probe.isModalOpen() && queue.getSelectedEntry() == selected && queue.size() == 1,
+                        "Crafting tree button inspects 130 sticks without submitting a new order");
+                var sticks = new ItemStack(Items.stick);
+                var picker = StandaloneQuantityPickerOverlay.get();
+                picker.open(ItemKeyAdapter.fromStack(sticks), sticks, null);
+                picker.handleKeyTyped('1', org.lwjgl.input.Keyboard.KEY_1, false, false);
+                picker.handleKeyTyped('3', org.lwjgl.input.Keyboard.KEY_3, false, false);
+                picker.handleKeyTyped('0', org.lwjgl.input.Keyboard.KEY_0, false, false);
+                picker.handleKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN, false, true);
+                var queued = queue.getSelectedEntry();
+                assertCheck(!StandaloneQuantityPickerOverlay.isOpen() && queued != null && queued.getCount() == 130
+                                && queue.size() == 2 && queue.getEntries().get(0) == selected && !TaskManager.get().terminalBusy(),
+                        "Ctrl+Enter appends exactly 130 items without starting or replacing a task");
                 probe.navigate(LiquidCommanderScreen.Route.CRAFTING);
                 return;
             }
@@ -2290,8 +2659,9 @@ public final class RtsDevE2EHarness {
             case 20 -> { probe.navigate(LiquidCommanderScreen.Route.AI); return; }
             case 21 -> {
                 var api = com.cleanroommc.modularui.api.IThemeApi.get();
-                assertCheck(api.hasTheme("gtnhrts.dark") && api.hasTheme("gtnhrts.light"),
-                        "Both commander theme resources loaded through ModularUI2");
+                for (var theme : com.gtnhrts.ui.theme.RtsTheme.all()) {
+                    assertCheck(api.hasTheme(theme.modularId()), "ModularUI2 loaded " + theme.modularId());
+                }
                 var stock = com.gtnhrts.api.ui.CraftingUiApi.get().searchItems("@minecraft furnace", 100);
                 assertCheck(stock.stream().anyMatch(match -> item.equals(match.key)),
                         "Inventory search applies the mod filter before limiting the matches");
@@ -2304,7 +2674,7 @@ public final class RtsDevE2EHarness {
             case 23 -> {
                 probe.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
                 assertCheck(!probe.isModalOpen() && ProductionQueue.get().size() == 2,
-                        "Opening the materials review does not submit the request");
+                        "Enter opens the detached crafting tree without submitting the request");
                 return;
             }
             case 24 -> { probe.openCraftingSubTab("queue"); return; }
@@ -2347,10 +2717,10 @@ public final class RtsDevE2EHarness {
                     var ref = codechicken.nei.recipe.RecipeHandlerRef.of(handler, 0);
                     new RtsRecipeButton(ref, 20, 20, true).mouseReleased(22, 22);
                     assertCheck(!StandaloneQuantityPickerOverlay.isOpen() && before == queue.size(),
-                            "An expired NEI S button cannot start a new order on " + machine);
+                            "An expired NEI selection cannot start a new order on " + machine);
                     if (StandaloneQuantityPickerOverlay.isOpen()) StandaloneQuantityPickerOverlay.get().close();
                     new RtsRecipeButton(ref, 20, 20, false).mouseReleased(22, 22);
-                    assertCheck(StandaloneQuantityPickerOverlay.isOpen(), "R opens the quantity picker for " + machine);
+                    assertCheck(StandaloneQuantityPickerOverlay.isOpen(), "NEI plus opens a preview for " + machine);
                     boolean assembler = "gt.recipe.assembler".equals(machine);
                     var picker = StandaloneQuantityPickerOverlay.get();
                     picker.handleKeyTyped('\0', org.lwjgl.input.Keyboard.KEY_UP, !assembler, assembler);
@@ -2372,11 +2742,11 @@ public final class RtsDevE2EHarness {
                         try {
                             new RtsRecipeButton(ref, 20, 20, false).mouseReleased(22, 22);
                             assertCheck(!StandaloneQuantityPickerOverlay.isOpen() && queue.recipeForRepeat(order) == null,
-                                    "Disabled recipes cannot be reused via R or a repeat order");
+                                    "Disabled recipes cannot be reused via the plus button or a repeat order");
                             queue.beginRecipeResolution(order, key, chest);
                             new RtsRecipeButton(ref, 20, 20, true).mouseReleased(22, 22);
                             assertCheck(queue.isResolvingRecipe() && pin.equals(order.getPinnedRecipeOverride()),
-                                    "A disabled NEI recipe cannot replace the original choice through S");
+                                    "A disabled NEI recipe cannot replace the original choice in the tree");
                         } finally {
                             queue.clearPendingResolution();
                             queue.restoreRecipe(PinnedRecipeSpec.recipeIdentityOf(pin));
@@ -2387,9 +2757,10 @@ public final class RtsDevE2EHarness {
                         assertCheck(!queue.isResolvingRecipe() && queue.size() == before + 1
                                         && order.getPinnedRecipeOverride() == null
                                         && PinnedRecipeSpec.matchesExactRecipe(selected, queue.recipeForRepeat(order)),
-                                "S applies the restored recipe to the existing order without starting a new one");
+                                "Confirming applies the restored recipe to the existing order without starting a new one");
                     }
                 }
+                if (probe.isModalOpen()) probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
                 return;
             }
             case 28 -> {
@@ -2434,6 +2805,322 @@ public final class RtsDevE2EHarness {
                         "Discarding a quantity never changes the selected order or adds a task");
                 return;
             }
+            case 35 -> {
+                var queue = ProductionQueue.get();
+                beforeTree = queue.size();
+                beforeTreeSelection = queue.getSelectedEntry();
+                var furnace = InGameRecipeSource.get().enabledProductionRecipes(item).stream()
+                        .filter(recipe -> recipe.isCraftingRecipe() && recipe.primaryOutputCount == 1).findFirst();
+                String pin = furnace.map(PinnedRecipeSpec::encodeIndexedChoice).orElse(null);
+                probe.openQuantityPicker(item, stack, pin);
+                probe.handleModalKeyTyped('2', org.lwjgl.input.Keyboard.KEY_2);
+                probe.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
+                assertCheck(!probe.isModalOpen() && queue.size() == beforeTree && queue.getSelectedEntry() == beforeTreeSelection,
+                        "Preview Enter opens a pinned tree without adding or selecting an order");
+                return;
+            }
+            case 36 -> {
+                clickTreeProduct();
+                return;
+            }
+            case 37 -> {
+                var ui = commanderWidgets();
+                var actions = commanderHits(ui, "popupHits").stream().filter(hit -> hit.h == 26).toList();
+                var materials = actions.stream().filter(hit -> hit.w > 26).findFirst().orElse(null);
+                assertCheck(actions.size() == (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems") ? 1 : 0)
+                                + (materials == null ? 0 : 1),
+                        "The product has at most one material action and a separate NEI icon");
+                if (materials != null) {
+                    ui.handleMouseClicked(materials.x + materials.w / 2, materials.y + 13, 0);
+                    assertCheck(probe.isModalOpen(), "The material action opens the pattern editor");
+                } else ui.closePopup();
+                return;
+            }
+            case 38 -> {
+                if (!probe.isModalOpen()) return;
+                int[] rect = probe.getOverlayAvoidRectMc();
+                assertCheck(rect != null && Math.abs(2 * rect[0] + rect[2] - probe.width) <= 3
+                                && Math.abs(2 * rect[1] + rect[3] - probe.height) <= 3,
+                        "The pattern editor is centered and reports its bounds to NEI");
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                if (probe.isModalOpen()) probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(!probe.isModalOpen(), "Escape exits only the open editor layers");
+                return;
+            }
+            case 39 -> {
+                if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) clickTreeProduct();
+                return;
+            }
+            case 40 -> {
+                if (cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
+                    var ui = commanderWidgets();
+                    var recipes = commanderHits(ui, "popupHits").stream()
+                            .filter(hit -> hit.w == 26 && hit.h == 26).findFirst().orElse(null);
+                    if (recipes != null) ui.handleMouseClicked(recipes.x + 13, recipes.y + 13, 0);
+                    var draft = ProductionQueue.get().pendingDraft();
+                    assertCheck(mc.currentScreen instanceof codechicken.nei.recipe.GuiCraftingRecipe
+                                    && draft != null && draft.target.equals(item) && draft.getCount() == 2,
+                            "NEI header opens recipes for the draft output, not its usages");
+                    ProductionQueue.get().clearPendingResolution();
+                    if (mc.currentScreen != probe) mc.displayGuiScreen(probe);
+                }
+                return;
+            }
+            case 41 -> {
+                probe.openCraftingSubTab("patterns");
+                return;
+            }
+            case 42 -> {
+                var queue = ProductionQueue.get();
+                assertCheck(queue.size() == beforeTree && queue.getSelectedEntry() == beforeTreeSelection
+                                && !TaskManager.get().terminalBusy(),
+                        "Viewing a different quantity and returning from the pattern tree leaves the queue unchanged");
+                probe.openCraftingSubTab("queue");
+                editedOrder = queue.getEntries().get(0);
+                return;
+            }
+            case 43, 48, 52 -> {
+                clickHomeRow("home_orders", 0, 45, 1);
+                assertCheck(commanderWidgets().isPopupOpen("home_order_menu"), "Right-click on an overview order opens its menu");
+                return;
+            }
+            case 44 -> { clickOrderCommand(0); return; } // Edit exact quantity
+            case 45 -> {
+                assertCheck(probe.isModalOpen(), "Quantity editor is open on the first order");
+                probe.handleModalKeyTyped('5', org.lwjgl.input.Keyboard.KEY_5);
+                probe.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
+                assertCheck(editedOrder.getCount() == 5 && !probe.isModalOpen() && ProductionQueue.get().size() == beforeTree,
+                        "Editing the quantity updates the original row in place");
+                return;
+            }
+            case 46 -> {
+                clickHomeRow("home_orders", 0, -12, 0);
+                assertCheck(ProductionQueue.get().getEntries().get(1) == editedOrder, "Down arrow moves one place");
+                return;
+            }
+            case 47 -> {
+                clickHomeRow("home_orders", 1, -35, 0);
+                assertCheck(ProductionQueue.get().getEntries().get(0) == editedOrder, "Up arrow restores the first row");
+                return;
+            }
+            case 49 -> {
+                clickOrderCommand(1);
+                assertCheck(ProductionQueue.get().getEntries().get(beforeTree - 1) == editedOrder, "Move to bottom preserves order identity");
+                return;
+            }
+            case 50 -> { clickHomeRow("home_orders", beforeTree - 1, 45, 1); return; }
+            case 51 -> {
+                clickOrderCommand(1);
+                assertCheck(ProductionQueue.get().getEntries().get(0) == editedOrder, "Move to top restores the first row");
+                return;
+            }
+            case 53 -> {
+                clickOrderCommand(-1);
+                var queue = ProductionQueue.get();
+                assertCheck(queue.size() == beforeTree - 1 && queue.findByEntryId(editedOrder.entryId) == null,
+                        "Remove deletes the chosen order only");
+                assertCheck(queue.history().rows().stream().anyMatch(row -> row.entryId().equals(editedOrder.entryId)
+                        && row.result() == com.gtnhrts.production.recipe.ProductionHistory.Result.CANCELLED
+                        && row.count() == 5), "Cancelling leaves the exact edited quantity in history");
+                return;
+            }
+            case 54 -> {
+                clickHomeRow("home_orders", 0, 45, 0);
+                var queue = ProductionQueue.get();
+                assertCheck(queue.getSelectedEntry() == queue.getEntries().get(0) && !commanderWidgets().isPopupOpen()
+                                && !probe.isModalOpen(), "Left-click opens the selected order directly");
+                return;
+            }
+            case 55 -> {
+                var view = commanderField(commanderField(probe, "recipes"), "current");
+                assertCheck(view != null && commanderField(view, "order") == ProductionQueue.get().getSelectedEntry()
+                                && !commanderFlag(view, "draft"),
+                        "Opening a queue row replaces the previously remembered tree");
+                var chest = new ItemStack(Blocks.chest);
+                var output = ItemKeyAdapter.fromStack(chest);
+                var recipe = InGameRecipeSource.get().enabledProductionRecipes(output).stream()
+                        .filter(r -> r.isCraftingRecipe() && r.inputs.stream().anyMatch(i ->
+                                i.alternatives.stream().anyMatch(k -> k.registryId.equals("minecraft:planks"))))
+                        .findFirst().orElseThrow();
+                chestRecipe = recipe;
+                woodOrder = new ProductionQueue.QueueEntry(output, chest, 2, PinnedRecipeSpec.encodeIndexedChoice(recipe));
+                probe.openPatternTree(woodOrder);
+                return;
+            }
+            case 56, 59 -> {
+                var ui = commanderWidgets();
+                // Edit the chest itself. Clicking a plank only edits how to make that plank.
+                var nodes = commanderHits(ui, "hits").stream()
+                        .filter(hit -> hit.onRightClick != null && hit.w >= 24 && Math.abs(hit.w - hit.h) <= 1).toList();
+                int productWidth = nodes.stream().mapToInt(hit -> hit.w).max().orElse(0);
+                var root = nodes.stream().filter(hit -> hit.w == productWidth)
+                        .min(java.util.Comparator.comparingInt(hit -> hit.y)).orElse(null);
+                if (root != null) ui.handleMouseClicked(root.x + root.w / 2, root.y + root.h / 2, 0);
+                assertCheck(ui.isPopupOpen("craft_diagnostic_choices"), "Chest opens its own material and recipe options");
+                return;
+            }
+            case 57, 60 -> {
+                var ui = commanderWidgets();
+                var material = commanderHits(ui, "popupHits").stream()
+                        .filter(hit -> hit.h == 26 && hit.w > 26).findFirst().orElse(null);
+                if (material != null) ui.handleMouseClicked(material.x + 10, material.y + 13, 0);
+                assertCheck(probe.isModalOpen(), "Edit inputs opens the only editable chest ingredient directly");
+                return;
+            }
+            case 58 -> {
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(probe.isModalOpen(), "Going back from the input picker returns to the chest recipe");
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                assertCheck(!probe.isModalOpen() && ProductionQueue.get().size() == beforeTree - 1,
+                        "Abandoning a material change leaves the queue untouched");
+                return;
+            }
+            case 61 -> {
+                String name = new ItemStack(Blocks.planks, 1, 2).getDisplayName();
+                for (char c : name.toCharArray()) probe.handleModalKeyTyped(c, 0);
+                assertCheck(probe.isModalOpen(), "Typing the local birch name keeps material search active");
+                return;
+            }
+            case 62 -> {
+                clickPatternEditor(0.36, 96);
+                assertCheck(probe.isModalOpen(), "Choosing a search result returns to the material editor");
+                return;
+            }
+            case 63 -> {
+                clickPatternEditor(0.75, -23);
+                var queue = ProductionQueue.get();
+                String pin = ProductionQueue.lookupPinnedValue(queue.getEffectivePinnedRecipes(woodOrder), woodOrder.target);
+                var stepWithWood = PinnedRecipeSpec.narrowStepToPinnedInputs(chestRecipe, pin);
+                ItemKey birch = ItemKeyAdapter.fromStack(new ItemStack(Blocks.planks, 1, 2));
+                assertCheck(!probe.isModalOpen() && stepWithWood.inputs.stream()
+                                .filter(input -> input.alternatives.equals(List.of(birch)))
+                                .mapToInt(input -> input.count).sum() == 8,
+                        "Applying the searched wood locks all eight chest planks to birch");
+                assertCheck(woodOrder.getCount() == 2 && queue.size() == beforeTree - 1,
+                        "Applying the ingredient keeps the requested quantity without submitting the order");
+                return;
+            }
+            case 64 -> {
+                assertCheck(!commanderFlag(probe, "recipesVisible") && !commanderFlag(probe, "inventoryVisible"),
+                        "Tree uses the whole workspace with no terminal or pattern library below");
+                selectionBeforeSwitch = ProductionQueue.get().getSelectedEntry();
+                probe.navigate(LiquidCommanderScreen.Route.INVENTORY);
+                return;
+            }
+            case 65 -> {
+                assertCheck(commanderField(commanderField(probe, "patternTree"), "work") == null,
+                        "Leaving the crafting tree releases its obsolete preview");
+                probe.navigate(LiquidCommanderScreen.Route.QUEUE);
+                return;
+            }
+            case 66 -> {
+                checkRememberedTree("return from inventory", 2);
+                probe.navigate(LiquidCommanderScreen.Route.STORAGE);
+                return;
+            }
+            case 67 -> {
+                mc.displayGuiScreen(null);
+                probe = new LiquidCommanderScreen();
+            }
+            case 68 -> {
+                assertCheck(commanderField(probe, "route") == LiquidCommanderScreen.Route.STORAGE,
+                        "A saved recipe does not steal focus when reopening the workspace");
+                probe.openCraftingSubTab("tree");
+                return;
+            }
+            case 69 -> {
+                checkRememberedTree("return from reopened workspace", 2);
+                mc.displayGuiScreen(null);
+                probe = new LiquidCommanderScreen();
+            }
+            case 70 -> {
+                checkRememberedTree("close and reopen on the tree", 2);
+                // Click the actual right-hand quantity control and close in the same tick, before the batch timer.
+                var screen = (com.cleanroommc.modularui.screen.ModularScreen)
+                        commanderField(commanderField(probe, "commander"), "screen");
+                var buttons = screen.getMainPanel().getChildren().stream()
+                        .filter(com.cleanroommc.modularui.widgets.ButtonWidget.class::isInstance)
+                        .map(w -> w.getArea()).filter(b -> b.width == 27 && (b.height == 29 || b.height == 33)).toList();
+                assertCheck(buttons.size() == 2, "Tree quantity buttons are available");
+                if (buttons.size() == 2) {
+                    var plus = buttons.get(0).x > buttons.get(1).x ? buttons.get(0) : buttons.get(1);
+                    clickCommanderAt(com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiX(plus.x + plus.width / 2d, probe.width),
+                            com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiY(plus.y + plus.height / 2d, probe.height), 0);
+                }
+                mc.displayGuiScreen(null);
+                probe = new LiquidCommanderScreen();
+            }
+            case 71 -> {
+                checkRememberedTree("immediate close after increment", 3);
+                probe.openCraftingSubTab("queue");
+                return;
+            }
+            case 72 -> {
+                assertCheck(!commanderFlag(probe, "recipesVisible") && !commanderFlag(probe, "inventoryVisible"),
+                        "Overview queue has no second pattern panel");
+                var tabs = commanderPanel().getChildren().stream().filter(w -> w.getArea().height == 30
+                        && w.getChildren().size() == 2 && w.getArea().width <= 288).findFirst().orElseThrow();
+                clickControl(tabs.getChildren().get(1), 0, 0);
+                return;
+            }
+            case 73 -> {
+                assertCheck(commanderFlag(commanderField(probe, "board"), "showHistory"),
+                        "Real click opens order history in place");
+                clickHomeRow("home_craft_history", 0, 45, 0);
+                return;
+            }
+            case 74 -> {
+                var draft = (ProductionQueue.QueueEntry) commanderField(commanderField(probe, "patternTree"), "entry");
+                assertCheck(draft != null && draft.target.equals(editedOrder.target) && draft.getCount() == 5
+                                && !draft.entryId.equals(editedOrder.entryId)
+                                && ProductionQueue.get().size() == beforeTree - 1 && !TaskManager.get().terminalBusy(),
+                        "Cancelled order opens a fresh draft with five items and does not submit a duplicate");
+                clickToolbarIcon(30, 33, false);
+                return;
+            }
+            case 75 -> {
+                assertCheck(commanderFlag(commanderField(probe, "board"), "showHistory")
+                                && ProductionQueue.get().size() == beforeTree - 1,
+                        "Returning from the draft preserves history and the original queue");
+                clickHomeRow("home_craft_history", 0, 45, 1);
+                assertCheck(commanderWidgets().isPopupOpen("order_history_actions"), "History has a separate remove command");
+                return;
+            }
+            case 76 -> {
+                clickOrderCommand(0);
+                assertCheck(ProductionQueue.get().size() == beforeTree - 1
+                                && ProductionQueue.get().history().rows().stream().noneMatch(row -> row.entryId().equals(editedOrder.entryId)),
+                        "Deleting a history entry cannot remove a queued order");
+                var q = ProductionQueue.get();
+                q.savePatterns(java.util.Map.of(item, PinnedRecipeSpec.encodeIndexedChoice(
+                        InGameRecipeSource.get().enabledProductionRecipes(item).stream()
+                                .filter(RecipeStep::isCraftingRecipe).findFirst().orElseThrow())));
+                q.finishEntry(q.getEntries().get(0).entryId, com.gtnhrts.production.recipe.ProductionHistory.Result.COMPLETED);
+                probe.openCraftingSubTab("queue");
+                return;
+            }
+            case 77 -> {
+                var grid = commanderPanel().getChildren().stream().filter(w -> w.getClass().getSimpleName()
+                        .equals("VirtualGrid")).findFirst().orElseThrow();
+                clickControl(grid.getChildren().get(0), 0, 0);
+                assertCheck(probe.isModalOpen() && commanderField(probe, "route") == LiquidCommanderScreen.Route.HOME,
+                        "Opening a saved pattern on the overview offers a quantity without leaving the queue");
+                return;
+            }
+            case 78 -> {
+                probe.handleModalKeyTyped((char) 0, org.lwjgl.input.Keyboard.KEY_ESCAPE);
+                return;
+            }
+            case 79 -> {
+                var q = ProductionQueue.get();
+                var recent = q.history().rows().get(0);
+                int count = q.size();
+                clickHomeRow("home_recent", 0, -17, 0);
+                assertCheck(q.size() == count + 1 && q.getEntries().stream().anyMatch(row -> row.displayTarget().equals(recent.target())
+                                && !row.entryId.equals(recent.entryId()) && row.getCount() == recent.count()),
+                        "Reorder submits exactly one fresh order at the original quantity from the overview");
+                return;
+            }
             default -> {
                 com.gtnhrts.RtsConfig.uiCombinedTerminal = initialCombined;
                 mc.displayGuiScreen(null);
@@ -2444,6 +3131,118 @@ public final class RtsDevE2EHarness {
             }
         }
         mc.displayGuiScreen(probe);
+    }
+
+    private void checkRememberedTree(String step, int count) {
+        var q = ProductionQueue.get();
+        var draft = (ProductionQueue.QueueEntry) commanderField(commanderField(probe, "patternTree"), "entry");
+        var view = commanderField(commanderField(probe, "recipes"), "current");
+        var plan = view == null ? null : (ProductionPlan) commanderField(view, "plan");
+        assertCheck(draft != null && draft != woodOrder && draft.target.equals(woodOrder.target)
+                        && draft.getCount() == count && plan != null && plan.rootTree != null
+                        && plan.target.equals(draft.target) && plan.targetCount == count
+                        && q.getEffectivePinnedRecipes(draft).equals(q.getEffectivePinnedRecipes(woodOrder)),
+                "Tree keeps " + count + " chests, all eight selected birch planks and a fresh plan after " + step);
+        assertCheck(q.getSelectedEntry() == selectionBeforeSwitch && q.size() == beforeTree - 1
+                        && !TaskManager.get().terminalBusy(),
+                "No new order, selection change or automatic start after " + step);
+    }
+
+    private IWidget commanderPanel() {
+        return ((ModularScreen) commanderField(commanderField(probe, "commander"), "screen")).getMainPanel();
+    }
+
+    private void clickHomeRow(String id, int index, int offset, int button) {
+        var list = commanderPanel().getChildren().stream().filter(w -> w.getClass().getSimpleName().equals("VirtualRows")
+                && id.equals(commanderField(w, "id"))).findFirst().orElseThrow();
+        clickControl(list.getChildren().get(index), offset, button);
+    }
+
+    private void clickToolbarIcon(int width, int height, boolean right) {
+        var control = commanderPanel().getChildren().stream().filter(ButtonWidget.class::isInstance)
+                .filter(w -> w.getArea().width == width && w.getArea().height == height)
+                .min(java.util.Comparator.comparingInt(w -> right ? -w.getArea().x : w.getArea().x)).orElseThrow();
+        clickControl(control, 0, 0);
+    }
+
+    private void clickPatternEditor(double column, int fromTop) {
+        int[] box = probe.getOverlayAvoidRectMc();
+        if (box == null) {
+            assertCheck(false, "Expected to click an open material editor");
+            return;
+        }
+        int x = box[0] + (int) (column * box[2]);
+        int y = box[1] + (fromTop < 0 ? box[3] : 0)
+                + com.gtnhrts.ui.glass.UiScaleFrame.toMcGuiY(fromTop, probe.height);
+        clickCommanderAt(x, y, 0);
+    }
+
+    private void clickControl(IWidget control, int offset, int button) {
+        var area = control.getArea();
+        int x = area.x + (offset == 0 ? area.width / 2 : offset > 0 ? offset : area.width + offset);
+        clickCommanderAt(UiScaleFrame.toMcGuiX(x, probe.width), UiScaleFrame.toMcGuiY(area.y + area.height / 2d, probe.height), button);
+    }
+
+    private void clickCommanderAt(int x, int y, int button) {
+        try {
+            for (String name : List.of("mouseClicked", "mouseMovedOrUp")) {
+                var event = LiquidCommanderScreen.class.getDeclaredMethod(name, int.class, int.class, int.class);
+                event.setAccessible(true);
+                event.invoke(probe, x, y, button);
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot exercise the commander mouse handler", e);
+        }
+    }
+
+    private void clickOrderCommand(int index) {
+        var ui = commanderWidgets();
+        var commands = commanderHits(ui, "popupHits");
+        int selected = index < 0 ? commands.size() - 1 : index;
+        if (selected >= 0 && selected < commands.size()) {
+            var row = commands.get(selected);
+            ui.handleMouseClicked(row.x + row.w / 2, row.y + row.h / 2, 0);
+        }
+        assertCheck(!commands.isEmpty() && !ui.isPopupOpen(), "The selected order action dismisses its menu");
+    }
+
+    private void clickTreeProduct() {
+        var ui = commanderWidgets();
+        var root = commanderHits(ui, "hits").stream()
+                .filter(hit -> hit.onRightClick != null && hit.w >= 20 && Math.abs(hit.w - hit.h) <= 1)
+                .min(java.util.Comparator.comparingInt(hit -> hit.y)).orElse(null);
+        if (root != null) ui.handleMouseClicked(root.x + root.w / 2, root.y + root.h / 2, 0);
+        assertCheck(ui.isPopupOpen("craft_diagnostic_choices"),
+                "The product tile in a detached pattern tree opens recipe choices");
+    }
+
+    private static Object commanderField(Object owner, String name) {
+        try {
+            var field = owner.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(owner);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot inspect " + name, e);
+        }
+    }
+
+    private static boolean commanderFlag(Object owner, String name) {
+        return (Boolean) commanderField(owner, name);
+    }
+
+    private LiquidWidgets commanderWidgets() {
+        return (LiquidWidgets) commanderField(probe, "ui");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<LiquidWidgets.HitZone> commanderHits(LiquidWidgets ui, String fieldName) {
+        try {
+            var field = LiquidWidgets.class.getDeclaredField(fieldName);
+            field.setAccessible(true);
+            return List.copyOf((List<LiquidWidgets.HitZone>) field.get(ui));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot inspect commander hit areas", e);
+        }
     }
 
     private void checkExplorationReopen(Minecraft mc) {
@@ -2764,7 +3563,7 @@ public final class RtsDevE2EHarness {
                 bs.getUnifiedDock().setActiveTab(UnifiedCommandDock.DockTab.STATIONS);
             } else if (stageTicks == 52) {
                 takeShot(mc, "e2e_proj_02b_unified_dock_stations.png");
-                // 使用真实的铁块生产方案预览配方树标签页（GTNH Planner 点阵黑曜石画布 + 物料清单 BoM！）
+                // 使用真实的铁块生产方案预览合成树和材料清单。
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 ItemStack ironBlockSt = new ItemStack(Blocks.iron_block, 1, 0);
                 ProductionQueue.get().clear();
@@ -3043,6 +3842,7 @@ public final class RtsDevE2EHarness {
 
     private void writeReportAndShutdown(Minecraft mc) {
         stage = Stage.DONE;
+        if (themes != null) themes.restore(mc);
         File report = new File(mc.mcDataDir, "e2e_report.txt");
         try (PrintWriter pw = new PrintWriter(new FileWriter(report))) {
             pw.println("STATUS=" + (failures == 0 ? "PASS" : "FAIL"));

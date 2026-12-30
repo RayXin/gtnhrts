@@ -8,12 +8,18 @@ import appeng.api.storage.IMEInventoryHandler;
 import appeng.api.storage.StorageChannel;
 import appeng.api.storage.data.IAEItemStack;
 import appeng.api.util.AEColor;
+import appeng.client.gui.implementations.GuiMEMonitorable;
+import appeng.client.gui.widgets.MEGuiTextField;
+import appeng.client.me.ItemRepo;
 import appeng.tile.storage.TileDrive;
+import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.world.BlockPos3;
@@ -23,6 +29,7 @@ import net.minecraft.client.gui.inventory.GuiCrafting;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.Vec3;
 import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.common.util.ForgeDirection;
 
@@ -34,12 +41,27 @@ final class Ae2WorkbenchE2E {
     private static final int[] REQUESTS = {17, 32, 63, 64, 117, 219};
     private final ItemKey stone = ItemKeyAdapter.fromStack(new ItemStack(Blocks.cobblestone));
     private final ItemKey furnace = ItemKeyAdapter.fromStack(new ItemStack(Blocks.furnace));
+    private final boolean search;
+    private int searchStep;
+    private int completed;
+    private final ItemKey glass = ItemKeyAdapter.fromStack(new ItemStack(Blocks.glass));
     private BlockPos3 terminal;
     private LiquidCommanderScreen screen;
     private volatile String failure;
     private volatile int network = -1;
     private int index, total, startedAt, nextTick, cursorPeak;
     private boolean inspecting, withdrawing, crafting, sawWorkbench, sawBatch, oneWave;
+
+    Ae2WorkbenchE2E(boolean search) { this.search = search; }
+
+    private int order(int total) {
+        var recipe = InGameRecipeSource.get().enabledProductionRecipes(furnace).stream()
+                .filter(r -> r.isCraftingRecipe() && r.primaryOutputCount == 1
+                        && r.inputs.stream().allMatch(input -> input.accepts(stone)))
+                .findFirst().orElseThrow();
+        return ProductionQueue.get().addNewEntryWithPinnedRecipe(furnace, new ItemStack(Blocks.furnace),
+                total, PinnedRecipeSpec.encodeIndexedChoice(recipe));
+    }
 
     boolean tick(Minecraft mc, int tick, Queue<Runnable> tasks, BiConsumer<Boolean, String> check) {
         if (failure != null) throw new IllegalStateException(failure);
@@ -58,6 +80,7 @@ final class Ae2WorkbenchE2E {
             check.accept(inspecting, "Started terminal inspection. " + manager.getLastNotice());
             return !inspecting;
         }
+        if (search) return filteredTerminal(mc, tick, tasks, check);
         if (crafting) {
             var job = manager.getActiveJob();
             if (job != null && job.getPlan().stages.size() == 1) {
@@ -106,13 +129,137 @@ final class Ae2WorkbenchE2E {
             return !withdrawing;
         }
         check.accept(sawBatch, "Partial requests receive multiple items on the same cursor");
-        int entry = ProductionQueue.get().addOrIncrement(furnace, new ItemStack(Blocks.furnace), 64);
+        int entry = order(64);
         screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
         mc.displayGuiScreen(screen);
         startedAt = tick;
         crafting = manager.startQueueEntry(entry);
         if (!crafting) check.accept(false, "Workbench order could not start. " + manager.getLastNotice());
         return !crafting;
+    }
+
+    // 先手动搜索到空列表并快速退出，然后从指挥官直接下单，核对真实 ME 元件而非界面行数。
+    private boolean filteredTerminal(Minecraft mc, int tick, Queue<Runnable> tasks, BiConsumer<Boolean, String> check) {
+        var registry = StationRegistry.get();
+        var manager = TaskManager.get();
+        switch (searchStep) {
+            case 0 -> {
+                if (manager.terminalBusy() || network < 0) return false;
+                check.accept(network == 512 && cached() == 512, "Initially observed all 512 cobblestone");
+                int x = terminal.x, y = terminal.y, z = terminal.z;
+                mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, mc.thePlayer.getCurrentEquippedItem(),
+                        x, y, z, 2, Vec3.createVectorHelper(x + .5, y + .5, z + .08));
+                startedAt = tick;
+            }
+            case 1 -> {
+                if (!(mc.currentScreen instanceof GuiMEMonitorable gui)
+                        || !UnifiedStorageBridge.readAe2Snapshot(mc, mc.thePlayer.openContainer).available()) {
+                    if (tick - startedAt < 80) return false;
+                    check.accept(false, "ME crafting terminal did not open or sync");
+                    return true;
+                }
+                String filter = "no_such_item_ae2";
+                terminalField(gui, "searchField", MEGuiTextField.class).setText(filter);
+                var repo = terminalField(gui, "repo", ItemRepo.class);
+                repo.setSearchString(filter);
+                repo.updateView();
+                nextTick = tick + 6;
+            }
+            case 2 -> {
+                var gui = (GuiMEMonitorable) mc.currentScreen;
+                var repo = terminalField(gui, "repo", ItemRepo.class);
+                var sample = UnifiedStorageBridge.readAe2Snapshot(mc, mc.thePlayer.openContainer);
+                check.accept(repo.size() == 0 && !repo.getSearchString().isBlank() && sample.available()
+                                && sample.entries().stream().anyMatch(e -> e.count == 512 && ItemKeyAdapter.stackMatches(e.template, stone)),
+                        "Search hides every row while the ME network still has 512");
+                mc.thePlayer.closeScreen();
+                nextTick = tick + 3;
+            }
+            case 3 -> {
+                check.accept(cached() == 512 && count(mc, stone) == 0
+                                && registry.collectAvailableStock(mc.thePlayer).getOrDefault(stone, 0) == 512,
+                        "Quick close kept 512 and the backpack has no cobblestone");
+                screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
+                mc.displayGuiScreen(screen);
+                startedAt = tick;
+                if (!manager.startQueueEntry(order(1))) {
+                    check.accept(false, "Order after search could not start. " + manager.getLastNotice());
+                    return true;
+                }
+            }
+            case 4 -> {
+                var job = manager.getActiveJob();
+                if (job != null) sawWorkbench |= job.getPlan().stages.stream()
+                        .anyMatch(stage -> stage.station != null && stage.station.isAeCraftingStation());
+                if (manager.terminalBusy()) return false;
+                completed++;
+                check.accept(sawWorkbench && count(mc, furnace) == completed && mc.thePlayer.inventory.getItemStack() == null,
+                        "Order " + completed + " crafted in the ME grid with an empty cursor in "
+                                + (tick - startedAt) + " ticks. " + manager.getLastNotice());
+                network = -1;
+                tasks.add(this::measure);
+            }
+            case 5 -> {
+                if (network < 0) return false;
+                int bag = count(mc, stone);
+                var stock = registry.collectAvailableStock(mc.thePlayer);
+                check.accept(network + bag == 512 - completed * 8 && cached() == network
+                                && stock.getOrDefault(stone, 0) == network + bag && stock.getOrDefault(glass, 0) == 17,
+                        "Order " + completed + " ME=" + network + ", bag=" + bag + ", cache=" + cached()
+                                + ", unrelated glass=" + stock.getOrDefault(glass, 0));
+                if (completed == 1) {
+                    sawWorkbench = false;
+                    startedAt = tick;
+                    if (!manager.startQueueEntry(order(1))) {
+                        check.accept(false, "Second order could not start. " + manager.getLastNotice());
+                        return true;
+                    }
+                    searchStep = 4;
+                    return false;
+                }
+                if (bag == 0) {
+                    mc.displayGuiScreen(null);
+                    return true;
+                }
+                startedAt = tick;
+                if (!manager.startPutItemIntoContainer(terminal, stone, bag)) {
+                    check.accept(false, "ME deposit could not start. " + manager.getLastNotice());
+                    return true;
+                }
+            }
+            case 6 -> {
+                if (manager.terminalBusy()) return false;
+                network = -1;
+                tasks.add(this::measure);
+            }
+            case 7 -> {
+                if (network < 0) return false;
+                check.accept(network == 496 && cached() == network && count(mc, stone) == 0
+                                && mc.thePlayer.inventory.getItemStack() == null
+                                && registry.collectAvailableStock(mc.thePlayer).getOrDefault(glass, 0) == 17,
+                        "Returned the remaining grid stock to ME in " + (tick - startedAt) + " ticks. ME=" + network
+                                + ", cached=" + cached() + ", bag=" + count(mc, stone) + ". " + manager.getLastNotice());
+                mc.displayGuiScreen(null);
+                return true;
+            }
+        }
+        searchStep++;
+        return false;
+    }
+
+    private int cached() {
+        var stock = StationRegistry.get().getStorageContentsSnapshot().get(terminal);
+        return stock == null ? 0 : stock.getOrDefault(stone, 0);
+    }
+
+    private static <T> T terminalField(GuiMEMonitorable gui, String field, Class<T> type) {
+        try {
+            var declared = GuiMEMonitorable.class.getDeclaredField(field);
+            declared.setAccessible(true);
+            return type.cast(declared.get(gui));
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException(error);
+        }
     }
 
     private static int count(Minecraft mc, ItemKey key) {
@@ -145,7 +292,7 @@ final class Ae2WorkbenchE2E {
             var world = DimensionManager.getWorld(0);
             var player = (EntityPlayerMP) world.playerEntities.get(0);
             int x = terminal.x, y = terminal.y, z = terminal.z;
-            world.setBlock(x + 2, y, z - 2, Blocks.crafting_table);
+            if (!search) world.setBlock(x + 2, y, z - 2, Blocks.crafting_table);
             world.setBlock(x, y, z + 2, definitions.blocks().energyCellCreative().maybeBlock().get());
             world.setBlock(x, y, z + 1, definitions.blocks().drive().maybeBlock().get());
             var disk = definitions.items().cell1k().maybeStack(1).get();
@@ -153,13 +300,16 @@ final class Ae2WorkbenchE2E {
             var stack = api.storage().createItemStack(new ItemStack(Blocks.cobblestone)).setStackSize(512);
             if (cell.injectItems(stack, Actionable.MODULATE, new BaseActionSource()) != null)
                 throw new IllegalStateException("Test disk rejected cobblestone");
+            if (search && cell.injectItems(api.storage().createItemStack(new ItemStack(Blocks.glass, 17)),
+                    Actionable.MODULATE, new BaseActionSource()) != null)
+                throw new IllegalStateException("Test disk rejected glass");
             drive().getInternalInventory().setInventorySlotContents(0, disk);
             drive().markDirty();
             world.setBlock(x, y - 1, z, Blocks.stone);
             var cable = definitions.parts().cableGlass().stack(AEColor.Transparent, 1);
             cable.getItem().onItemUse(cable, player, world, x, y - 1, z, 1, .5f, 1f, .5f);
             var bus = (IPartHost) world.getTileEntity(x, y, z);
-            var screen = definitions.parts().terminal().maybeStack(1).get();
+            var screen = (search ? definitions.parts().craftingTerminal() : definitions.parts().terminal()).maybeStack(1).get();
             if (bus.addPart(screen, ForgeDirection.NORTH, player) == null)
                 throw new IllegalStateException("ME terminal placement failed");
             world.markBlockForUpdate(x, y, z);

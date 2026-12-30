@@ -1,6 +1,5 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.ui.screen.DeviceCatalog.Category;
 import com.gtnhrts.ui.screen.DeviceCatalog.Device;
 import com.gtnhrts.ui.screen.DeviceCatalog.Filter;
@@ -21,14 +20,50 @@ import static org.junit.jupiter.api.Assertions.*;
 class DeviceCatalogTest {
     private static final BlockPos3 BASE = new BlockPos3(-12, 68, 86);
 
+    @Test void storageGroupsLikeModelsTogetherWithoutMergingOrLettingContentsAndAliasesMoveThem() {
+        String[] names = {"量子缸 I", "箱子", "木桶 [煤]", "流体抽屉", "木桶 [铁]", "箱子", "量子缸 I", "超级缸 II"};
+        var devices = new ArrayList<Device>();
+        for (int i = 0; i < names.length; i++) {
+            var station = WorldStation.storage(BASE.up(i), names[i]);
+            boolean paused = i == 5;
+            devices.add(new Device(station, DeviceIcons.category(station, null, null, null),
+                    paused ? Access.TRANSFER_DISABLED : Access.ALLOWED, !paused, !paused, null, null,
+                    paused ? State.RESTRICTED : State.READY, i == 6 ? "主油箱" : "", null, DeviceIcons.model(station, null), paused));
+        }
+        var view = DeviceCatalog.group(devices, true, false, Filter.ALL, null);
+        assertEquals(8, view.tiles().size());
+        assertEquals(List.of(Category.CHEST, Category.CHEST, Category.BARREL, Category.BARREL,
+                        Category.TANK, Category.TANK, Category.TANK, Category.TANK),
+                view.tiles().stream().map(g -> g.first().category()).toList());
+        assertEquals(1, view.containing(BASE.up(5)).pausedCount());
+        assertSame(devices.get(5), view.find(BASE.up(5)));
+        assertSame(devices.get(1), view.tiles().get(0).first());
+        assertEquals(1, Math.abs(view.tiles().indexOf(view.containing(BASE)) - view.tiles().indexOf(view.containing(BASE.up(6)))));
+        assertEquals(DeviceIcons.model(devices.get(2).station(), null), DeviceIcons.model(devices.get(4).station(), null));
+        assertEquals(BASE, devices.get(0).station().pos, "display order must not change scan order");
+    }
+
+    @Test void machineVariantsStayAdjacentInTierOrderAndKeepTheirOwnGroupMembers() {
+        var hv = machine(WorldStation.gtMachine(BASE, "gt.recipe.mixer", "搅拌机", 3, 135, -1), State.READY);
+        var other = machine(WorldStation.gtMachine(BASE.up(), "gt.recipe.lathe", "车床", 2, 88, -1), State.READY);
+        var mv = machine(WorldStation.gtMachine(BASE.up(2), "gt.recipe.mixer", "搅拌机", 2, 134, -1), State.READY);
+        var mv2 = machine(WorldStation.gtMachine(BASE.up(3), "gt.recipe.mixer", "搅拌机", 2, 134, -1), State.FAULT);
+        var view = DeviceCatalog.group(List.of(hv, other, mv, mv2), false, false, Filter.ALL, null);
+        assertEquals(3, view.tiles().size());
+        int i = view.tiles().indexOf(view.containing(mv.station().pos));
+        assertSame(hv, view.tiles().get(i + 1).first());
+        assertEquals(List.of(mv2, mv), view.tiles().get(i).members());
+        assertSame(mv2, view.initial(null));
+    }
+
     @Test void escapePassesThroughToCloseTheWindowEvenWhenADeviceDrawerIsOpen() {
-        var page = new WorkAreaPage(new LiquidWidgets(), message -> fail(message), () -> fail(), draft -> fail());
+        var page = new WorkAreaPage(new LiquidWidgets(), message -> fail(message), draft -> fail());
         page.registerInputs();
         page.locate(WorldStation.storage(BASE, "抽屉"));
         assertFalse(page.back());
         page.locate(WorldStation.gtMachine(BASE.up(), "gt.recipe.mixer", "搅拌机", 2, 998, -1));
         assertFalse(page.back());
-        page.openRangeSettings();
+        page.open("lists");
         assertTrue(page.back());
         assertFalse(page.back());
     }
@@ -98,6 +133,133 @@ class DeviceCatalogTest {
         }
     }
 
+    @Test void detailsFollowSelectionAndHidingKeepsTheCurrentMemberEvenAcrossRefresh() {
+        var a = machine(WorldStation.gtMachine(BASE, "gt.recipe.mixer", "搅拌机", 2, 100, -1), State.READY);
+        var b = machine(WorldStation.gtMachine(BASE.up(), "gt.recipe.mixer", "搅拌机", 2, 100, -1), State.READY);
+        var browser = new DeviceBrowser(false, false);
+        browser.prepare(List.of(a,b), "");
+        assertSame(a, browser.selection());
+        assertFalse(browser.drawer.open());
+        browser.drawer.expand(BASE);
+        browser.drawer.select(BASE.up());
+        assertTrue(browser.drawer.open());
+        assertSame(b, browser.selection());
+        browser.drawer.hide();
+        browser.prepare(List.of(b,a), "");
+        assertSame(b, browser.selection());
+        assertFalse(browser.drawer.open());
+        browser.drawer.select(BASE);
+        assertFalse(browser.drawer.open());
+        browser.drawer.expand(BASE);
+        browser.prepare(List.of(b), "");
+        assertNull(browser.selection(), "never silently target another device after a refresh");
+        assertFalse(browser.drawer.open());
+        browser.drawer.select(BASE.up());
+        assertTrue(browser.drawer.open(), "the user never hid the expanded details");
+    }
+
+    @Test void lineAndArchiveStartCollapsedAndKeepSeparateSelections() {
+        var active = new DeviceDrawer<String>();
+        var removed = new DeviceDrawer<String>();
+        assertFalse(active.open());
+        active.select("line-1");
+        assertFalse(active.open());
+        active.expand("line-1");
+        active.select("line-2");
+        assertTrue(active.open());
+        removed.select("line-3");
+        assertFalse(removed.open());
+        active.hide();
+        assertEquals("line-2", active.selected());
+        assertEquals("line-3", removed.selected());
+        assertFalse(active.open());
+    }
+
+    @Test void selectingAgainFollowsGroupIdentityAcrossRefreshButNeverReusesAnotherSelection() {
+        var a = machine(WorldStation.gtMachine(BASE, "gt.recipe.mixer", "搅拌机", 2, 100, -1), State.READY);
+        var b = machine(WorldStation.gtMachine(BASE.up(), "gt.recipe.mixer", "搅拌机", 2, 100, -1), State.READY);
+        var c = machine(WorldStation.gtMachine(BASE.up(2), "gt.recipe.mixer", "搅拌机", 3, 110, -1), State.READY);
+        var d = machine(WorldStation.gtMachine(BASE.up(3), "gt.recipe.mixer", "搅拌机", 3, 110, -1), State.READY);
+        var browser = new DeviceBrowser(false, false);
+        browser.prepare(List.of(a,b,c,d), "");
+        var mv = browser.result().tiles().get(0);
+        var hv = browser.result().tiles().get(1);
+        assertFalse(browser.selectAgain(mv, BASE), "an initial summary does not count as a click");
+        var earlier = machine(WorldStation.gtMachine(BASE.up(4), "gt.recipe.bender", "卷板机", 2, 120, -1), State.READY);
+        browser.prepare(List.of(d,c,b,a,earlier), "");
+        assertSame(earlier, browser.result().tiles().get(0).first());
+        assertTrue(browser.selectAgain(browser.result().tiles().get(1), BASE), "no time limit, no grid index identity");
+        assertFalse(browser.selectAgain(mv, BASE));
+        assertFalse(browser.selectAgain(hv, BASE));
+        assertFalse(browser.selectAgain(mv, BASE.up(2)));
+        browser.filter(Filter.ALL.search("mixer"));
+        assertFalse(browser.selectAgain(mv, BASE));
+        var single = new Group(a.key(), List.of(a));
+        assertFalse(browser.selectAgain(single, BASE));
+        assertFalse(browser.selectAgain(single, BASE));
+        assertFalse(browser.selectAgain(mv, BASE));
+        browser.clearGesture();
+        assertFalse(browser.selectAgain(mv, BASE), "right click or batch mode clears the drill-down gesture");
+    }
+
+    @Test void selectingAThreeUnitGroupPlusOneCountsFourAndRetainsOnlyCurrentTargets() {
+        var list = new ArrayList<Device>();
+        for (int i = 0; i < 4; i++) list.add(machine(WorldStation.gtMachine(BASE.up(i),
+                "gt.recipe.mixer", "搅拌机", 2, i == 0 ? 99 : 100, -1), State.REMOVED));
+        var result = DeviceCatalog.group(list, false, true, Filter.ALL, null);
+        var checked = new DeviceSelection();
+        var three = result.tiles().get(1);
+        checked.toggle(three);
+        assertTrue(checked.checked(three));
+        assertEquals(3, checked.size());
+        checked.toggle(result.tiles().get(0));
+        assertEquals(4, checked.size());
+        checked.toggle(three);
+        assertFalse(checked.checked(three));
+        assertEquals(1, checked.size());
+        checked.selectDevices(result.tiles());
+        assertEquals(4, checked.size());
+        var members = DeviceCatalog.group(list, false, true, Filter.ALL, three.key());
+        checked.retainDevices(members.tiles());
+        assertEquals(3, checked.size());
+        checked.toggle(members.tiles().get(0));
+        assertEquals(2, checked.size());
+        assertEquals(2, checked.selectedCount(three), "show partial group selection after going back");
+        assertFalse(checked.checked(three));
+        var replacement = machine(WorldStation.gtMachine(BASE.up(2), "gt.recipe.mixer", "搅拌机", 2, 212, -1), State.REMOVED);
+        list.set(2, replacement);
+        checked.retainDevices(DeviceCatalog.group(list, false, true, Filter.ALL, null).tiles());
+        assertEquals(List.of(list.get(3)), checked.devices(), "a replacement must be selected again");
+    }
+
+    @Test void batchLinesUseStableIdsAndNeverConfirmAnEditedConfiguration() {
+        var first = com.gtnhrts.production.lines.ProductionLine.singleMachineProxy(
+                "a", "搅拌机 " + BASE, BASE, List.of(), List.of(), null);
+        var second = com.gtnhrts.production.lines.ProductionLine.singleMachineProxy(
+                "b", "二号线", BASE.up(), List.of(), List.of(), null);
+        var replacement = com.gtnhrts.production.lines.ProductionLine.singleMachineProxy(
+                "a", "重配", BASE, List.of(), List.of(), null);
+        assertEquals("搅拌机", WorkAreaPage.lineTitle(first));
+        assertEquals("二号线", WorkAreaPage.lineTitle(second));
+        var selection = new DeviceSelection();
+        selection.selectLines(List.of(first, second, first));
+        assertEquals(2, selection.size());
+        assertTrue(selection.checked(first));
+        selection.retainLines(List.of(second));
+        assertFalse(selection.checked(first), "a hidden line cannot be confirmed");
+        selection.retainLines(List.of(first, second));
+        assertEquals(1, selection.size(), "clearing the filter does not restore hidden selections");
+        selection.toggle(first);
+        selection.retainLines(List.of(replacement, second));
+        assertEquals(List.of(second), selection.lines());
+        selection.toggle(second);
+        assertEquals(0, selection.size());
+        selection.toggle(replacement);
+        assertTrue(selection.checked(replacement));
+        selection.retainLines(List.of());
+        assertEquals(0, selection.size());
+    }
+
     @Test void modelOverviewCountsSharedPortsOnceBeforeDrillingDownToInvertedFurnaces() {
         var hub = new BlockPos3(14, 68, 73);
         var devices = new ArrayList<Device>();
@@ -116,9 +278,8 @@ class DeviceCatalogTest {
         assertEquals(2, group.ports(s -> s.outputBuses).size());
         assertEquals(2, group.ports(s -> s.inputHatches).size());
         assertEquals(List.of(hub.down(3)), group.ports(s -> s.outputHatches));
-        assertFalse(b.doubleClick(group, 100));
-        assertFalse(b.doubleClick(group, 650));
-        assertTrue(b.doubleClick(group, 740));
+        assertFalse(b.selectAgain(group, pos));
+        assertTrue(b.selectAgain(group, pos));
         b.open(group);
         b.prepare(devices, "");
         assertNull(b.result().overview(pos));
@@ -239,7 +400,7 @@ class DeviceCatalogTest {
         assertEquals("LV", machine(steam,State.READY).tier());
     }
 
-    @Test void doubleChestIsOneTargetSearchableByEitherHalfAndEmptyPlaceholderDoesNotHideStock() {
+    @Test void doubleChestIsOneTargetSearchableByEitherHalfAndChecksReadablePartner() {
         var other = BASE.offset(1,0,0);
         var a = storage(BASE, other, null, false);
         var b = storage(other, BASE, null, true);
@@ -248,10 +409,9 @@ class DeviceCatalogTest {
         var matches = DeviceCatalog.group(devices, true, false, Filter.ALL.search(BASE.toString()), null);
         assertSame(b, matches.find(BASE));
         assertSame(b, matches.find(other));
-        ItemKey item = ItemKey.of("test:part",1);
-        Map<BlockPos3, Map<ItemKey,Integer>> snapshot = Map.of(BASE, Map.of(item, 123456), other, Map.of());
-        assertEquals(Map.of(item, 123456), DeviceCatalog.stock(b,snapshot,Map.of(), key -> true));
-        assertTrue(DeviceCatalog.stock(a,snapshot,Map.of(), key -> true).isEmpty());
+        assertTrue(DeviceAccess.canInspect(b,b.station(),BASE,null));
+        assertFalse(DeviceAccess.canInspect(a,a.station(),other,null));
+        assertFalse(DeviceAccess.canInspect(b,b.station(),null,null), "half removed while the drawer was open");
     }
 
     @Test void onlyKnownNetworkMirrorsCollapseAndStockUsesSelectedEntrancePermissions() {
@@ -262,17 +422,14 @@ class DeviceCatalogTest {
         var unknown = storage(BASE.up(3),null,null,true);
         var distinct = storage(BASE.up(4),null,BASE.up(4),true);
         var groups = DeviceCatalog.group(List.of(a,b,denied,unknown,distinct),true,false,Filter.ALL,null);
-        assertEquals(List.of(3,1,1), groups.tiles().stream().map(Group::count).toList());
-        assertTrue(List.of("3口", "3 in").contains(groups.tiles().get(0).badge()));
-        var network = Map.of(BASE,BASE,second,BASE,BASE.up(2),BASE);
-        var liquid = ItemKey.fluid("water");
-        var hidden = ItemKey.of("test:reserved",0);
-        var snapshot = Map.of(BASE,Map.of(liquid,123456789,hidden,45), second,Map.of(liquid,123456789),
-                BASE.up(3),Map.of(hidden,90));
-        assertEquals(Map.of(liquid,123456789), DeviceCatalog.stock(b,snapshot,network,k -> !k.equals(hidden)));
-        assertTrue(DeviceCatalog.stock(b,Map.of(BASE,snapshot.get(BASE)),Map.of(BASE,BASE,second,second),
-                k -> true).isEmpty(), "an entrance moved to another network must not expose its former peers");
-        assertTrue(DeviceCatalog.stock(denied,snapshot,network,k -> true).isEmpty());
-        assertEquals(Map.of(hidden,90), DeviceCatalog.stock(unknown,snapshot,network,k -> true));
+        assertEquals(List.of(1,3,1), groups.tiles().stream().map(Group::count).toList());
+        assertSame(unknown, groups.tiles().get(0).first());
+        assertEquals(List.of(a, b, denied), groups.containing(BASE).members());
+        assertTrue(List.of("3口", "3 in").contains(groups.containing(BASE).badge()));
+        assertTrue(DeviceAccess.canInspect(b,b.station(),null,BASE));
+        assertFalse(DeviceAccess.canInspect(b,b.station(),null,second),
+                "a moved entrance must not expose its former peers");
+        assertFalse(DeviceAccess.canInspect(denied,denied.station(),null,BASE));
+        assertTrue(DeviceAccess.canInspect(unknown,unknown.station(),null,null));
     }
 }

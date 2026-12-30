@@ -49,11 +49,12 @@ class CommanderInteractionTest {
             assertEquals(right, split.orderPanel());
             assertTrue(InventoryLayout.fit(split.inventory()).bagPitch() >= 20);
             int columns = VirtualGrid.columns(right, OrderBoard.TILE_WIDTH);
-            assertTrue(columns >= 4);
+            // A queue tile has space for the item, its state and its estimated time on separate lines.
+            assertTrue(columns >= 3);
             assertEquals(0, CraftingLayout.orderHeight(right, 0));
-            assertEquals(82, CraftingLayout.orderHeight(right, 1));
-            assertEquals(82, CraftingLayout.orderHeight(right, columns));
-            assertEquals(124, CraftingLayout.orderHeight(right, columns + 1));
+            assertEquals(102, CraftingLayout.orderHeight(right, 1));
+            assertEquals(102, CraftingLayout.orderHeight(right, columns));
+            assertEquals(164, CraftingLayout.orderHeight(right, columns + 1));
             for (int count : new int[]{0, 1, 30, 100, 1000}) {
                 var library = right.below(CraftingLayout.orderHeight(right, count));
                 assertTrue(library.h() >= 320);
@@ -66,10 +67,9 @@ class CommanderInteractionTest {
         var tiny = new CommanderBounds(0, 0, 380, 315);
         assertNull(CraftingLayout.fit(tiny).inventory());
         var compact = CraftingLayout.fit(tiny);
-        assertEquals(tiny.below(CraftingLayout.SEPARATION), compact.recipes());
+        assertEquals(tiny, compact.recipes());
         var inventory = CraftingLayout.fit(tiny, 500, true);
         assertEquals(compact.recipes(), inventory.inventory());
-        assertEquals(compact.switcher(), inventory.switcher());
         assertNull(inventory.recipes());
         assertNull(CraftingLayout.fit(tiny).orderPanel());
     }
@@ -109,6 +109,13 @@ class CommanderInteractionTest {
         assertEquals(OrderBoard.State.SUPPLIES, missing);
         assertEquals(OrderBoard.State.PAUSED, paused);
         assertTrue(missing.issue() && paused.issue());
+        assertTrue(missing.fault());
+        assertTrue(OrderBoard.State.STATION.fault());
+        assertTrue(OrderBoard.State.BLOCKED.fault());
+        assertFalse(paused.fault());
+        assertFalse(OrderBoard.State.WAIT.fault());
+        assertFalse(OrderBoard.State.RUN.fault());
+        assertFalse(OrderBoard.State.QUEUED.fault());
         assertNotEquals(missing.icon, paused.icon);
         assertNotEquals(missing.label(), paused.label());
         assertFalse(OrderBoard.state(true, true, null, null, null).issue());
@@ -258,9 +265,41 @@ class CommanderInteractionTest {
         }
     }
 
+    @Test void verticalNavigationKeepsPagesVisibleAndFoldsExtraPinsIntoOneButton() {
+        assertEquals(6, ToolShelf.layout(900, 6).visible());
+        assertTrue(ToolShelf.layout(286, 6).overflow());
+        int pages = Route.PRIMARY.size();
+        for (int height = 120; height <= 1040; height++) {
+            for (int count = 0; count <= ToolShelf.TOOLS.size(); count++) {
+                var layout = ToolShelf.layout(height, count);
+                int pins = layout.slots() == 0 ? 0 : layout.slots() * layout.pitch() + 10;
+                assertTrue(pages * layout.pitch() + pins <= height);
+                assertTrue(layout.visible() >= 0 && layout.visible() <= count);
+                if (height >= (pages + 1) * 26 + 10 && count > 0) {
+                    assertTrue(layout.pitch() >= 26 && layout.pitch() <= 44);
+                    assertEquals(count > layout.visible(), layout.overflow());
+                }
+            }
+        }
+    }
+
+    @Test void frameKeepsSearchClearOfTheActionsAtBothEnds() {
+        for (int w = 260; w <= 1400; w += 4) {
+            var f = CommanderFrame.fit(new CommanderBounds(56, 44, w, 318), true);
+            assertTrue(f.search().w() > 0);
+            assertTrue(f.search().x() >= f.header().pad() + 3 * f.pitch());
+            assertTrue(f.search().right() <= w - f.header().pad() - 5 * f.pitch());
+            assertEquals(f.header().bottom(), f.rail().y());
+            assertEquals(f.rail().right(), f.body().x());
+            assertEquals(f.footer().y(), f.body().bottom());
+            assertEquals(w >= 540, f.expanded());
+        }
+    }
+
     @Test void pinsAreDistinctAndOldInvalidIdsDoNotMoveMainPagesIntoTools() {
-        assertEquals(List.of(Route.WORLD, Route.AI, Route.SPECIAL),
+        assertEquals(List.of(Route.WORLD, Route.AI, Route.SPECIAL, Route.TINKERS),
                 ToolShelf.decode("WORLD,WORLD,HOME,MISSING,AI,SPECIAL,TINKERS"));
+        assertEquals(ToolShelf.TOOLS, ToolShelf.decode("PLANNING,WORLD,BLUEPRINTS,ORESIM,SPECIAL,TINKERS,AI"));
         assertTrue(ToolShelf.decode("").isEmpty());
     }
 }

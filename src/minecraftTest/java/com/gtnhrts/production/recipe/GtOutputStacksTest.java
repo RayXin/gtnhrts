@@ -16,9 +16,10 @@ class GtOutputStacksTest {
         var outputs = new ItemStack[]{new ItemStack(dust, 64, 102), new ItemStack(dust, 27, 102)};
         var sand = ItemKey.of("minecraft:sand");
         var key = ItemKey.of("test:dust");
+        var batch = GtOutputBatch.of(outputs, null, 0);
         var recipe = new RecipeStep("gt:gt.recipe.mixer:4:test:dust@0", RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.mixer", 2, -1, 400, List.of(IngredientSpec.consumed(sand, 55)), List.of(),
-                false, key, 91, List.of()).withSplitYield(GtOutputStacks.splitYield(outputs, null, 0, 91));
+                false, key, batch.amount(), List.of()).withPrimarySlots(batch.slots()).withSplitYield(batch.yieldBySlot(outputs, null));
         var mv = new WorldStation(new BlockPos3(4, 70, 4), StationType.GT_SINGLEBLOCK,
                 recipe.machineId, "MV", 2, -1, -1).withExtraTag("gt:out_slots=1");
         var hv = new WorldStation(new BlockPos3(5, 70, 4), StationType.GT_SINGLEBLOCK,
@@ -46,10 +47,12 @@ class GtOutputStacksTest {
                 new ItemStack(dust, 10, 103), new ItemStack(dust, 2, 102), new ItemStack(dust, 1, 102)};
         outputs[4].setStackDisplayName("separate");
         int[] chances = {10000, 10000, 10000, 5000};
-        assertEquals(91, GtOutputStacks.yieldAt(outputs, chances, 0));
-        assertEquals(0, GtOutputStacks.yieldAt(outputs, chances, 1));
-        assertEquals(10, GtOutputStacks.yieldAt(outputs, chances, 2));
-        assertEquals(2, GtOutputStacks.yieldAt(outputs, chances, 3));
-        assertEquals(1, GtOutputStacks.yieldAt(outputs, chances, 4));
+        var batch = GtOutputBatch.of(outputs, chances, 0);
+        assertEquals(91, batch.amount());
+        assertEquals(0, GtOutputBatch.of(outputs, chances, 1).first());
+        assertEquals(10, GtOutputBatch.of(outputs, chances, 2).amount());
+        assertEquals(2, GtOutputBatch.of(outputs, chances, 3).amount());
+        assertEquals(1, GtOutputBatch.of(outputs, chances, 4).amount());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[]{64, 91, 91, 91, 91}, batch.yieldBySlot(outputs, chances));
     }
 }

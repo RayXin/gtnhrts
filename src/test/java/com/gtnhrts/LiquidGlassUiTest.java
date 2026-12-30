@@ -36,35 +36,40 @@ public class LiquidGlassUiTest {
 
     @Test
     public void officialThemeCatalogAndGlassLookMath() {
-        assertEquals(2, RtsTheme.all().size(), "Must expose only TRM-UI Dark and TRM-UI Light themes");
-        assertEquals("trm-dark", RtsTheme.byId("trm-dark").id);
-        assertEquals("trm-light", RtsTheme.byId("trm-light").id);
-        assertEquals("trm-dark", RtsTheme.byId("unknown-legacy-id").id, "Legacy theme IDs must fall back to TRM Dark");
-        assertEquals(RtsTheme.GlassEngineMode.TRM, RtsTheme.byId("trm-dark").engine);
-        assertEquals(RtsTheme.GlassEngineMode.TRM, RtsTheme.byId("trm-light").engine);
-        assertFalse(RtsTheme.byId("trm-dark").trueGlass);
-        assertFalse(RtsTheme.byId("trm-light").trueGlass);
+        assertEquals(List.of("classic-dark", "trm-dark", "trm-light", "trm-clear"),
+                RtsTheme.all().stream().map(theme -> theme.id).toList());
+        assertEquals("classic-dark", RtsConfig.DEFAULT_UI_THEME_ID);
+        assertEquals(RtsConfig.DEFAULT_UI_THEME_ID, RtsTheme.byId("unknown-legacy-id").id);
+        assertEquals(RtsConfig.DEFAULT_UI_THEME_ID, RtsTheme.byId(null).id);
+        for (var theme : RtsTheme.all()) {
+            assertSame(theme, RtsTheme.byId(theme.id));
+            assertEquals(RtsTheme.GlassEngineMode.TRM, theme.engine);
+            assertFalse(theme.trueGlass);
+        }
+        assertTrue(RtsTheme.byId("classic-dark").base.dark);
         assertTrue(RtsTheme.byId("trm-dark").base.dark);
         assertFalse(RtsTheme.byId("trm-light").base.dark);
-        assertEquals("trm-dark", RtsConfig.uiThemeId, "Default UI theme should be Vulkan-safe TRM-UI Dark");
 
-        // TRM-UI 语义化颜色令牌在亮色与暗色主题下均保持清晰区分度
+        // 保留旧 ID 与明暗方向，弹层也必须跟随对应材质风格。
         RtsTheme.Palette darkPal = RtsTheme.byId("trm-dark").base;
         RtsTheme.Palette lightPal = RtsTheme.byId("trm-light").base;
         assertNotEquals(darkPal.trmShellBg(), darkPal.trmWorkspaceBg());
         assertNotEquals(lightPal.trmShellBg(), lightPal.trmWorkspaceBg());
         assertEquals(0xFFFFFFFF, lightPal.trmSurface());
+        assertEquals(0xFF1F1008, darkPal.trmSurface());
         assertNotEquals(darkPal.trmOk(), lightPal.trmOk());
 
-        // 主题切换在 TRM 暗色与 TRM 亮色之间循环回绕
+        // 循环切换时两个深色主题也要分别重新绑定 ModularUI 资源。
         String prevTheme = RtsConfig.uiThemeId;
         try {
             RtsConfig.uiThemeId = "trm-dark";
-            RtsTheme.ThemeDef first = RtsTheme.active();
+            var loaded = new HashSet<String>();
             for (int i = 0; i < RtsTheme.all().size(); i++) {
+                loaded.add(com.gtnhrts.ui.glass.CommanderSkin.themeId());
                 RtsTheme.cycle(1);
             }
-            assertEquals(first.id, RtsTheme.active().id);
+            assertEquals(Set.of("gtnhrts.dark", "gtnhrts.light", "gtnhrts.classic", "gtnhrts.clear"), loaded);
+            assertEquals("trm-dark", RtsTheme.active().id);
         } finally {
             RtsConfig.uiThemeId = prevTheme;
         }
@@ -283,7 +288,7 @@ public class LiquidGlassUiTest {
         overlays.close();
         assertFalse(overlays.isOpen());
 
-        // 4. TRM 亮色与暗色语义化令牌均保持前景文字与背景面板的高对比度
+        // 4. CozyUI+ 使用浅色底板，实心紫色标记上的文字使用白色。
         RtsTheme.Palette light = RtsTheme.byId("trm-light").base;
         RtsTheme.Palette dark = RtsTheme.byId("trm-dark").base;
         assertNotEquals(light.trmSurface(), light.ink);

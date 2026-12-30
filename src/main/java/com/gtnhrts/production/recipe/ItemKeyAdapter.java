@@ -430,10 +430,7 @@ public final class ItemKeyAdapter {
         if (MatchLogic.hasMatchingBaseRegistry("IC2:itemFluidCell", reg)) {
             return true;
         }
-        if (MatchLogic.hasMatchingBaseRegistry("gregtech:gt.metaitem.01", reg)
-                && key.meta >= 32405 && key.meta <= 32420) {
-            return true;
-        }
+        if (isGtLargeFluidCellKey(key)) return true;
         return reg.startsWith("gregtech:gt.Volumetric_Flask");
     }
 
@@ -471,7 +468,7 @@ public final class ItemKeyAdapter {
         }
         int hash = registryId.indexOf('#');
         String base = hash > 0 ? registryId.substring(0, hash) : registryId;
-        if ("gregtech:gt.metaitem.01".equalsIgnoreCase(base) && meta >= 32405 && meta <= 32420) {
+        if (isGtLargeFluidCell(base, meta)) {
             return true;
         }
         String lower = base.toLowerCase(Locale.ROOT);
@@ -481,13 +478,28 @@ public final class ItemKeyAdapter {
         return capacityMb > 1000;
     }
 
+    static boolean isGtLargeFluidCellKey(ItemKey key) {
+        return key.meta >= 32405 && key.meta <= 32420
+                && MatchLogic.hasMatchingBaseRegistry("gregtech:gt.metaitem.01", key.registryId);
+    }
+
+    public static boolean isGtLargeFluidCell(ItemStack stack) {
+        return stack != null && stack.getItem() instanceof IFluidContainerItem
+                && isGtLargeFluidCell(getCachedRegistryId(stack.getItem()), stack.getItemDamage())
+                && getContainerCapacity(stack) > 1000;
+    }
+
+    private static boolean isGtLargeFluidCell(String id, int meta) {
+        return "gregtech:gt.metaitem.01".equalsIgnoreCase(id) && meta >= 32405 && meta <= 32420;
+    }
+
     /** 只放行可双向装卸的储罐和大型单元。其他模组用单件副本验证装卸，不碰真实背包。 */
     public static boolean isBulkFluidCarrier(ItemStack stack) {
         if (stack == null
                 || !(stack.getItem() instanceof IFluidContainerItem) || getContainerCapacity(stack) <= 1000) return false;
         String id = getCachedRegistryId(stack.getItem());
         int meta = stack.getItemDamage();
-        if ("gregtech:gt.metaitem.01".equalsIgnoreCase(id) && meta >= 32405 && meta <= 32420) return true;
+        if (isGtLargeFluidCell(id, meta)) return true;
         if (id == null || isDedicatedModCanisterRegistryId(id)
                 || id.toLowerCase(Locale.ROOT).startsWith("gregtech:gt.volumetric_flask")) return false;
         try {
@@ -851,7 +863,8 @@ public final class ItemKeyAdapter {
         }
         int meta = stack.getItemDamage();
         // Bug #114：Forge OreDictionary.WILDCARD_VALUE (32767)、负数通配 meta 以及可损耗工具统一按通配 meta 匹配
-        meta = MatchLogic.normalizeMeta(meta, item.isDamageable() && !item.getHasSubtypes());
+        boolean damageOnly = item.isDamageable() && !item.getHasSubtypes();
+        meta = MatchLogic.normalizeMeta(meta, damageOnly);
         // 按 InfiTool 部件材质（#tic=head,handle[,acc][,extra]）精确区分不同的匠魂工具！
         if (stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool")) {
             net.minecraft.nbt.NBTTagCompound infi = stack.getTagCompound().getCompoundTag("InfiTool");
@@ -897,7 +910,7 @@ public final class ItemKeyAdapter {
         Set<String> oreTags = (hasFluidSuffix || !jarSuffix.isEmpty())
                 ? Collections.emptySet()
                 : getCachedOreTags(item, meta, stack);
-        return new ItemKey(regName, meta, displayName, oreTags, true);
+        return new ItemKey(regName, meta, displayName, oreTags, damageOnly);
     }
 
     /**

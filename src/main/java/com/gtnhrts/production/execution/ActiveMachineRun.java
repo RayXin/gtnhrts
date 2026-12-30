@@ -11,6 +11,7 @@ import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
 import com.gtnhrts.production.lines.VirtualMachineShadow;
 import com.gtnhrts.production.lines.VirtualMachineShadowManager;
 import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.SolidifierCycle;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.RecipeStep;
@@ -97,8 +98,44 @@ public final class ActiveMachineRun {
     }
     public boolean outputBlockedByInventory;
     public final DrainResupply drainSupply = new DrainResupply();
-    /** 拔模后输出槽已稳定清空，可以把本台固化器交还调度器。 */
+
+    /** 开窗发现只能整只倾倒时，先为其余工序带足同种流体。取物后仍要重读原机。 */
+    public record SharedInputSupply(ItemKey input, long requiredInBag) {
+        public int missing(long carried) {
+            return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, requiredInBag - Math.max(0L, carried)));
+        }
+    }
+
+    public SharedInputSupply sharedInputSupply;
+    private int bestSupplyGap = Integer.MAX_VALUE;
+    private int stalledSupplyTrips;
+
+    /** 多只箱子分散存放时，只要实际缺口在缩小就继续取。重复读到旧快照时有限次重试。 */
+    boolean canFetchSharedInput(int missing) {
+        if (missing <= 0) return false;
+        if (missing < bestSupplyGap) {
+            bestSupplyGap = missing;
+            stalledSupplyTrips = 0;
+        }
+        return stalledSupplyTrips++ < 8;
+    }
+
+    void resetSharedInputProgress() {
+        bestSupplyGap = Integer.MAX_VALUE;
+        stalledSupplyTrips = 0;
+    }
+
+    public boolean needsResupply() {
+        return drainSupply.pending() || sharedInputSupply != null;
+    }
+    /** 末批加工完成且输出槽已稳定清空。 */
     public boolean solidifierSettled;
+    /** Bound to the original tile and slot across the load and collection visits. */
+    public MachineProcessAction.MountedMold mountedMold;
+    public MachineProcessAction.CastingSwitch castingSwitch;
+    /** 只在控量大单元的实际投液回执到达后设置。 */
+    public boolean meteredCast;
+    boolean extraCastConfirmed;
     /** The SAG mill can still be grinding after a bonus roll satisfies the order. */
     public boolean sagSettled;
     public final long loadedAtTick;
@@ -124,6 +161,9 @@ public final class ActiveMachineRun {
     private long steamWaveEnd = -1;
     private int confirmedOutputLimit;
     private long stackCheckAt = -1;
+    private long solidRefillAt = -1;
+    private long solidWaveEnd = -1;
+    private int lastFedBatches;
     /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
     public boolean everSawActivity;
     public boolean loadedOnce;
@@ -371,12 +411,73 @@ public final class ActiveMachineRun {
         return name.equalsIgnoreCase(borrowedFluid) ? borrowedMb : furtherReturns.getOrDefault(name, 0);
     }
 
-    /** 未预留的少量余液可以留在独立输入槽，下次开机再按实测液位抵扣。 */
-    public boolean canKeepInput(String name) {
+    private final java.util.Set<String> spentStandingInput = new java.util.HashSet<>();
+
+    /** Deduct the initial tank reading exactly once. Only this order's later excess may remain in a private tank. */
+    public int creditStandingInput(ItemKey input, int measuredMb) {
+        int need = remainingFluidsToLoad.getOrDefault(input, 0);
+        if (measuredMb <= 0 || need <= 0 || need != stage.consumedInputs.getOrDefault(input, 0)) return need;
+        String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
+        if (getPouredInputFluidMb(name) != 0) return need;
+        int remaining = Math.max(0, need - measuredMb);
+        remainingFluidsToLoad.put(input, remaining);
+        if (assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK && boundLine == null
+                && measuredMb == getInitialStandingInputFluidMb(name)
+                && FluidDelivery.canReclaimOverfillWithInitialResidual(stage.recipe.piped(name),
+                        FluidDelivery.forInput(stage, name).solidLimited(), measuredMb, need)) {
+            spentStandingInput.add(name);
+        }
+        return remaining;
+    }
+
+    /**
+     * 例如杆模两根共需 144 L，开局的 8 L 不足一炉，整只 144 L 倒入后仍只够两炉。
+     * 撤销这一次抵扣，让实收的 144 L 全额计入本单。原有 8 L 不登记为可回收余液。
+     */
+    public boolean preserveStandingInput(ItemKey input, int measuredMb, int cellMb) {
+        if (input == null || !input.isFluid() || !isDirectSolidifier() || parallel != null
+                || loadedOnce || everSawActivity || collectedOutput != 0
+                || stage.consumedInputs.size() != 1 || stage.requiredTools.size() != 1
+                || measuredMb <= 0 || cellMb != stage.consumedInputs.getOrDefault(input, 0)
+                || (long) remainingFluidsToLoad.getOrDefault(input, 0) + measuredMb != cellMb) return false;
+        String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
+        if (getInitialStandingInputFluidMb(name) != measuredMb || getPouredInputFluidMb(name) != 0
+                || stage.recipe.piped(name) || reusedRemainders.contains(name)
+                || sharedFluidDemand.contains(name) || sharedFluidDemandMb.getOrDefault(name, 0) > 0
+                || measuredMb >= FluidDelivery.forInput(stage, name).perBatch()) return false;
+        remainingFluidsToLoad.put(input, cellMb);
+        return true;
+    }
+
+    /** 独立槽位本身不接管道、未混入不可核销的外部存量时，本单多倒出的余液才归本机暂留。 */
+    public boolean canOwnInputRemainder(String name) {
         if (name == null || assignedStation == null || parallel != null || stage.recipe.piped(name)) return false;
         String key = name.toLowerCase(java.util.Locale.ROOT);
-        return (getInitialStandingInputFluidMb(key) == 0 || reusedRemainders.contains(key))
-                && !sharedFluidDemand.contains(key) && sharedFluidDemandMb.getOrDefault(key, 0) == 0;
+        return getInitialStandingInputFluidMb(key) == 0 || reusedRemainders.contains(key)
+                || boundLine == null && spentStandingInput.contains(key);
+    }
+
+    /** 未预留的少量余液可以留在独立输入槽，下次开机再按实测液位抵扣。 */
+    public boolean canKeepInput(String name) {
+        if (!canOwnInputRemainder(name)) return false;
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        return !sharedFluidDemand.contains(key) && sharedFluidDemandMb.getOrDefault(key, 0) == 0;
+    }
+
+    /**
+     * 同订单其他工序仍需相同流体时，只有已知其余待投总量且本次倒入后背包仍余有足量未预留液体，
+     * 才允许把整只容器无法分装的尾数暂留在独立输入槽内。
+     */
+    public boolean canKeepInputWithSpareSupply(String name, long remainingUnreservedInventoryMb, long extraLocalNeedMb) {
+        if (!canOwnInputRemainder(name) || remainingUnreservedInventoryMb < 0L || extraLocalNeedMb < 0L) return false;
+        String key = name.toLowerCase(java.util.Locale.ROOT);
+        int siblingNeed = sharedFluidDemandMb.getOrDefault(key, 0);
+        if (siblingNeed <= 0) return !sharedFluidDemand.contains(key) && remainingUnreservedInventoryMb >= extraLocalNeedMb;
+        return remainingUnreservedInventoryMb - extraLocalNeedMb >= siblingNeed;
+    }
+
+    public boolean canKeepInputWithSpareSupply(String name, long remainingUnreservedInventoryMb) {
+        return canKeepInputWithSpareSupply(name, remainingUnreservedInventoryMb, 0L);
     }
 
     /** 原有液体已全额抵扣本单时，完工后恰好多出的部分才能认作本次倒入的余量。 */
@@ -398,15 +499,28 @@ public final class ActiveMachineRun {
     }
 
     public int confirmFluidInput(BlockPos3 port, ItemKey input, int amount, ItemKey emptyCarrier, boolean keepRemainder) {
+        return confirmFluidInput(port, input, amount, emptyCarrier, keepRemainder, -1L).credited();
+    }
+
+    /** 退液记录和槽内残液缓存必须共用同一次回执的判定，避免同一份余液重复记账。 */
+    public record FluidCredit(int credited, int retained) {}
+
+    public FluidCredit confirmFluidInput(BlockPos3 port, ItemKey input, int amount, ItemKey emptyCarrier,
+                                         boolean keepRemainder, long remainingUnreservedInventoryMb) {
         int need = remainingFluidsToLoad.getOrDefault(input, 0);
         if (need <= 0 || amount <= 0 || input == null || !input.isFluid())
             throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("未找到对应的流体投料需求");
         String name = input.getFluidName().toLowerCase(java.util.Locale.ROOT);
         int credited = parallel == null ? Math.min(amount, need) : parallel.confirmPour(port, input, need, amount);
         if (credited <= 0) throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("仓室配额已变化 @" + port);
-        remainingFluidsToLoad.put(input, need - credited);
+        int remainingStageNeed = need - credited;
+        remainingFluidsToLoad.put(input, remainingStageNeed);
+        resetSharedInputProgress();
         recordPouredInputFluid(name, amount);
-        boolean keep = keepRemainder && amount > credited && canKeepInput(name);
+        boolean keep = keepRemainder && amount > credited
+                && (remainingUnreservedInventoryMb >= 0L
+                        ? canKeepInputWithSpareSupply(name, remainingUnreservedInventoryMb, remainingStageNeed)
+                        : canKeepInput(name));
         if (isMultiblock()) {
             pouredHatchFluids.computeIfAbsent(port, ignored -> new LinkedHashMap<>()).merge(name, amount, Math::addExact);
             if (!keep && (parallel == null || !parallel.canShareFeed(input) || parallel.hatches.size() == 1))
@@ -422,12 +536,32 @@ public final class ActiveMachineRun {
             returnCarriers.add(emptyCarrier);
         }
         lastFluidLoadStoppedByTankFull = false;
-        return credited;
+        return new FluidCredit(credited, keep ? amount - credited : 0);
     }
 
     public void confirmReturn(int amount) {
         if (amount <= 0 || amount > borrowedMb)
             throw new com.gtnhrts.production.execution.gui.ClickReceipts.Hold("余液实收超过本次投料的可回收量");
+        reduceOutstandingFluid(amount);
+    }
+
+    /** 多收一件且扣液恰好多一炉时，按实物修正回收目标。单凭液位下降不能核销。 */
+    public boolean reconcileExtraCast(int remainingMb) {
+        if (!meteredCast || extraCastConfirmed || !solidifierSettled || !isDirectSolidifier()
+                || !SolidifierCycle.canMeter(assignedStation, stage.recipe)
+                || hasRemainingInputsToLoad() || stage.batches != stage.expectedOutputCount
+                || (long) collectedOutput != (long) stage.expectedOutputCount + 1
+                || borrowedFluid == null || remainingMb < 0 || !furtherReturns.isEmpty()) return false;
+        int perBatch = FluidDelivery.forInput(stage, borrowedFluid).perBatch();
+        if (perBatch <= 0 || borrowedMb - remainingMb != perBatch) return false;
+        long supplied = (long) getInitialStandingInputFluidMb(borrowedFluid) + getPouredInputFluidMb(borrowedFluid);
+        if (supplied != (long) stage.batches * perBatch + borrowedMb) return false;
+        reduceOutstandingFluid(perBatch);
+        extraCastConfirmed = true;
+        return true;
+    }
+
+    private void reduceOutstandingFluid(int amount) {
         borrowedMb -= amount;
         if (borrowedMb == 0) {
             borrowedFluid = null;
@@ -602,8 +736,38 @@ public final class ActiveMachineRun {
                 && "gt.recipe.fluidsolidifier".equals(stage.recipe.machineId);
     }
 
+    /** A removable mold with a known owner can limit a whole-cell pour. A small initial balance
+     * must have been credited in full and be consumed by the very first cycle. */
+    public boolean canWatchMold(String fluid, int need, int amount) {
+        if (!isDirectSolidifier() || parallel != null || !SolidifierCycle.canMeter(assignedStation, stage.recipe)
+                || stage.consumedInputs.size() != 1 || stage.requiredTools.size() != 1
+                || !catalystsToLoad.isEmpty() || !(catalystsLoaded.equals(stage.requiredTools)
+                        || catalystsLoaded.isEmpty() && mountedMold != null && !mountedMold.held())
+                || loadedOnce || sawActive || everSawActivity || collectedOutput != 0 || hasFluidReturns()
+                || need <= 0 || amount <= need
+                || getPouredInputFluidMb(fluid) != 0) return false;
+        var only = stage.consumedInputs.entrySet().iterator().next();
+        int perBatch = FluidDelivery.forInput(stage, fluid).perBatch();
+        int initial = getInitialStandingInputFluidMb(fluid);
+        if (amount > SolidifierCycle.standardCapacity(assignedStation) - initial) return false;
+        if (initial > 0 && (sharedFluidDemand.contains(fluid) || sharedFluidDemandMb.getOrDefault(fluid, 0) > 0
+                || stage.recipe.piped(fluid))) return false;
+        return only.getKey().isFluid() && only.getKey().getFluidName().equalsIgnoreCase(fluid)
+                && only.getValue() - initial == need && remainingFluidsToLoad.getOrDefault(only.getKey(), 0) == need
+                && initial < perBatch && amount - need >= perBatch;
+    }
+
+    /** 余液足以再开工时，必须持续观察到取模或开关控量结束。 */
+    public boolean watchingMold() {
+        if (!isDirectSolidifier() || borrowedMb <= 0 || borrowedFluid == null
+                || catalystsLoaded.isEmpty() && castingSwitch == null) return false;
+        int perBatch = FluidDelivery.forInput(stage, borrowedFluid).perBatch();
+        return perBatch > 0 && borrowedMb >= perBatch;
+    }
+
     public boolean canReleaseStation() {
-        if (!lineOutputsComplete() || hasFluidReturns() || drainSupply.pending() || interruptedTransfer != null || outputDrainReceipt != null) return false;
+        if (castingSwitch != null || mountedMold != null && mountedMold.held()) return false;
+        if (!lineOutputsComplete() || hasFluidReturns() || needsResupply() || interruptedTransfer != null || outputDrainReceipt != null) return false;
         if (boundLine == null && isMultiblock()) {
             return !outputBlockedByInventory && catalystsLoaded.isEmpty() && pendingOutputBuses().isEmpty();
         }
@@ -829,17 +993,55 @@ public final class ActiveMachineRun {
         lastVisitTick = now;
         stackCheckAt = nextStackCheck(now, confirmedOutputLimit);
         confirmedOutputLimit = 0;
-        if (!loadedOnce || !isSteamProcess()) return;
+        long scheduled = solidRefillAt;
+        long previousEnd = solidWaveEnd;
+        solidRefillAt = solidWaveEnd = -1;
+        if (!loadedOnce || assignedStation == null || boundLine != null) return;
+        boolean steam = isSteamProcess();
+        // A deterministic solid input can be topped up before a slow machine runs dry. The
+        // clock is only a reason to bring stock. The container still confirms every movement.
+        boolean solid = assignedStation.type == StationType.GT_SINGLEBLOCK && stage.consumedInputs.size() == 1
+                && !stage.recipe.producesFluid() && !stage.recipe.hasChancedInputs() && stage.recipe.outputChance >= 10000;
+        boolean refill = solid && remainingItemsToLoad.values().stream().anyMatch(n -> n > 0);
+        if (!steam && !refill) return;
         int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 stage.batches, stage.consumedInputs, remainingItemsToLoad, remainingFluidsToLoad);
         int perBatch = Math.max(1, stage.recipe.primaryOutputCount);
-        int batches = fed - collectedOutput / perBatch;
+        int received = collectedOutput / perBatch;
+        int batches = fed - received;
         if (assignedStation.type == StationType.GT_SINGLEBLOCK) {
             batches = Math.min(batches, Math.max(1, 64 / perBatch));
         }
         int controllers = Math.max(1, controllerCount());
         long rounds = (Math.max(0L, batches) + controllers - 1) / controllers;
-        steamWaveEnd = now + rounds * WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+        int cycle = WorldStation.estimateDurationTicksOn(assignedStation, stage.recipe, 1);
+        long wave = rounds * cycle;
+        if (solid && controllers == 1 && batches > 0 && batches == fed - received) {
+            // A top-up does not restart the batch already in the machine. Keep its remaining
+            // ticks only while the observed output agrees with the previous single-slot estimate.
+            long oldWork = (long) (lastFedBatches - received) * cycle;
+            long left = previousEnd - now;
+            if (activeControllers == 1 && fed >= lastFedBatches && left > 0
+                    && left <= oldWork && oldWork - left < cycle) {
+                wave -= oldWork - left;
+            }
+            solidWaveEnd = now + wave;
+        }
+        if (steam) steamWaveEnd = now + wave;
+        // Do not re-arm after a probe with no new confirmed input. Leave short jobs alone.
+        if (refill && fed > lastFedBatches && wave >= StagePriority.LONG_OPERATION) {
+            solidRefillAt = now + wave - Math.min(80, wave / 2);
+        } else if (refill && scheduled > now && fed == lastFedBatches && batches > 0) {
+            // An earlier output inspection did not consume or postpone the scheduled delivery.
+            solidRefillAt = scheduled;
+        }
+        lastFedBatches = fed;
+    }
+
+    boolean solidRefillDue(long tick) {
+        return solidRefillAt >= 0 && tick >= solidRefillAt && !isComplete() && !chancedShortfall
+                && !outputBlockedByInventory && interruptedTransfer == null && outputDrainReceipt == null
+                && emptyCollectVisits == 0 && waitingForCellsVisits == 0 && hasRemainingInputsToLoad();
     }
 
     /** 估算熔炉/机器挂起倒计时所需的剩余加工 tick 数（Bug #15）。 */

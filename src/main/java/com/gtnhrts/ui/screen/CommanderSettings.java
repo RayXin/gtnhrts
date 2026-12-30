@@ -49,13 +49,14 @@ final class CommanderSettings {
         }
     }
     private record View(int tab, int revision, String lang, ToolMaterialPicker picker, String selected, String query,
-                        GtCraftTools tools, boolean hud, boolean locked) {}
+                        GtCraftTools tools, boolean hud, boolean locked, StorageScopeSwitch storage) {}
 
     Object view() {
         return new View(page, revision, RtsI18n.activeLanguageCode(), picker,
                 picker == null ? "" : picker.selection(), picker == null ? query() : picker.query(),
                 ProductionQueue.get().toolPreferences(),
-                RtsConfig.showHud, RtsConfig.uiLayoutLocked);
+                RtsConfig.showHud, RtsConfig.uiLayoutLocked,
+                page == GROUPS.indexOf(SettingsSectionId.HELPERS) || !query().isEmpty() ? SettingsOptions.storageState() : null);
     }
 
     void open(SettingsSectionId section) {
@@ -257,7 +258,7 @@ final class CommanderSettings {
         };
     }
 
-    void build(CommanderWidgets k, Consumer<String> toast, Runnable close, Runnable workArea) {
+    void build(CommanderWidgets k, Consumer<String> toast, Runnable close) {
         ui = k.ui;
         if (picker != null) {
             picker.build(k, toast, orderPicker ? close : this::closePicker);
@@ -315,7 +316,7 @@ final class CommanderSettings {
         for (var group : GROUPS) {
             if (!query.isEmpty() || group == GROUPS.get(page)) {
                 r.group(group);
-                SettingsOptions.build(r, group, workArea, toast);
+                SettingsOptions.build(r, group, toast);
             }
         }
         if (r.rows.isEmpty()) {
@@ -332,7 +333,7 @@ final class CommanderSettings {
             var group = GROUPS.get(page);
             String reset = zhEn("恢复本组默认", "Reset this group");
             if (!r.defaults.isEmpty() || group != SettingsSectionId.ABOUT && group != SettingsSectionId.KEYS)
-                k.button(foot.right(159).below(3),reset,Icon.RESUME,Style.TEXT,
+                k.button(foot.right(159).below(3),reset,Icon.REFRESH,Style.TEXT,
                         r.defaults.isEmpty() ? zhEn("本组已是默认值", "Already at defaults") : null,
                         r.defaults.isEmpty() ? null : () -> confirm(reset,
                                 RtsI18n.tr(group.titleKey, group.name()) + " · " + r.defaults.size() + zhEn(" 项", " settings"),

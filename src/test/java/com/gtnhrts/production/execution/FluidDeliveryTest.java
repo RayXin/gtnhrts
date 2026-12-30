@@ -67,6 +67,7 @@ class FluidDeliveryTest {
     @Test void existingSupplyAndReservedFluidCannotBecomePrivateRemainders() {
         var run = new ActiveMachineRun(stage(1), 0);
         run.recordInitialStandingInputFluid("molten.rubber", 1);
+        assertEquals(17, run.creditStandingInput(RUBBER, 1));
         assertFalse(run.canKeepInput("molten.rubber"));
         var reserved = new ActiveMachineRun(stage(1), 0);
         reserved.sharedFluidDemand.add("molten.rubber");
@@ -76,6 +77,174 @@ class FluidDeliveryTest {
         assertFalse(reserved.canReleaseStation());
         reserved.confirmReturn(12);
         assertFalse(reserved.hasFluidReturns());
+    }
+
+    @Test void aLargeCellRequiresAVerifiedRemovableMoldASingleInputAndAnAccurateBaseline() {
+        var run = new ActiveMachineRun(stage(2), 0);
+        String name = RUBBER.getFluidName();
+        assertFalse(run.canWatchMold(name, 36, 8000)); // not yet installed
+        run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+        assertTrue(run.canWatchMold(name, 36, 8000));
+        assertTrue(run.canWatchMold(name, 36, 16_000));
+        assertFalse(run.canWatchMold(name, 36, 16_001));
+        assertFalse(run.canWatchMold(name, 36, 37)); // ordinary safe remainder, no active monitoring
+        assertFalse(run.canWatchMold("molten.tin", 36, 8000));
+        assertFalse(run.canWatchMold(name, 18, 8000));
+        run.recordInitialStandingInputFluid(name, 1);
+        assertFalse(run.canWatchMold(name, 36, 8000));
+        run = new ActiveMachineRun(stage(2), 0);
+        run.catalystsToLoad.clear(); // An absent requirement alone does not prove a removable mold in the original slot.
+        assertFalse(run.canWatchMold(name, 36, 8000));
+    }
+
+    @Test void sharedFluidRefillsStopOnStaleStockButAllowProgressAcrossManyChests() {
+        var run = new ActiveMachineRun(stage(2), 0);
+        for (int missing = 12; missing > 0; --missing) assertTrue(run.canFetchSharedInput(missing));
+        for (int repeat = 0; repeat < 7; repeat++) assertTrue(run.canFetchSharedInput(1));
+        assertFalse(run.canFetchSharedInput(1));
+        assertFalse(run.canFetchSharedInput(2));
+        run.resetSharedInputProgress();
+        assertTrue(run.canFetchSharedInput(1));
+        assertFalse(run.canFetchSharedInput(0));
+    }
+
+    @Test void aSubBatchCreditMustBeAlreadyDeductedAndCannotCoverAnotherOrdersDemand() {
+        var run = new ActiveMachineRun(stage(8), 0);
+        run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+        String name = RUBBER.getFluidName();
+        run.recordInitialStandingInputFluid(name, 8);
+        assertFalse(run.canWatchMold(name, 136, 8000));
+        assertEquals(136, run.creditStandingInput(RUBBER, 8));
+        assertFalse(run.canWatchMold(name, 136, 16_000));
+        assertTrue(run.canWatchMold(name, 136, 15_992));
+        assertFalse(run.canWatchMold(name, 144, 8000));
+        run.sharedFluidDemand.add(name);
+        assertFalse(run.canWatchMold(name, 136, 8000));
+        run.sharedFluidDemand.clear();
+        assertTrue(run.canWatchMold(name, 136, 8000));
+        assertEquals(136, run.confirmFluidInput(A, RUBBER, 8000, ItemKey.of("test:cell"), false));
+        assertEquals(7864, run.borrowedMb);
+        assertFalse(run.canKeepInput(name));
+        var full = new ActiveMachineRun(stage(8), 0);
+        full.catalystsLoaded.add(full.catalystsToLoad.remove(0));
+        full.recordInitialStandingInputFluid(name, 18);
+        assertEquals(126, full.creditStandingInput(RUBBER, 18));
+        assertFalse(full.canWatchMold(name, 126, 8000));
+    }
+
+    private static ActiveMachineRun delayedCast(int poured) {
+        var run = new ActiveMachineRun(stage(2), 0);
+        run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+        String name = RUBBER.getFluidName();
+        run.recordInitialStandingInputFluid(name, 8);
+        assertEquals(28, run.creditStandingInput(RUBBER, 8));
+        assertTrue(run.canWatchMold(name, 28, poured));
+        assertEquals(28, run.confirmFluidInput(A, RUBBER, poured, ItemKey.of("test:cell"), false));
+        run.meteredCast = true;
+        run.catalystsLoaded.clear();
+        return run;
+    }
+
+    @Test void onlyAPairedSurplusItemAndOneExtraChargeCanReduceTheReturn() {
+        var run = delayedCast(8_000);
+        assertEquals(7_972, run.borrowedMb);
+        run.collectedOutput = 3;
+        assertFalse(run.reconcileExtraCast(7_954)); // still working
+        run.solidifierSettled = true;
+        run.collectedOutput = 2;
+        assertFalse(run.reconcileExtraCast(7_954)); // reduced tank level alone
+        run.collectedOutput = 3;
+        assertFalse(run.reconcileExtraCast(7_972)); // extra item alone
+        assertFalse(run.reconcileExtraCast(7_953));
+        assertFalse(run.reconcileExtraCast(-1));
+        run.collectedOutput = 4;
+        assertFalse(run.reconcileExtraCast(7_936)); // outside the one-cycle allowance
+        assertEquals(7_972, run.borrowedMb);
+        run.collectedOutput = 3;
+        assertTrue(run.reconcileExtraCast(7_954));
+        assertFalse(run.reconcileExtraCast(7_936)); // no double booking
+        assertEquals(7_954, run.borrowedMb);
+        assertFalse(run.canReleaseStation());
+        run.confirmReturn(7_954);
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void theExtraCastMayUseTheLastDropButOnlyForAMeteredTransfer() {
+        var run = delayedCast(46); // 8 L in the machine + 46 L poured = 3 x 18 L
+        run.collectedOutput = 3;
+        run.solidifierSettled = true;
+        run.meteredCast = false;
+        assertFalse(run.reconcileExtraCast(0));
+        run.meteredCast = true;
+        assertTrue(run.reconcileExtraCast(0));
+        assertFalse(run.hasFluidReturns());
+        assertNull(run.borrowedFluid);
+        assertNull(run.returnCarrier);
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void aMeteredCellMustBePaidBackEvenAfterTheOutputHasArrived() {
+        var run = new ActiveMachineRun(stage(2), 0);
+        run.catalystsLoaded.add(run.catalystsToLoad.remove(0));
+        var empty = ItemKey.of("test:largeCell");
+        assertEquals(36, run.confirmFluidInput(A, RUBBER, 8000, empty, false));
+        assertEquals(7964, run.borrowedMb);
+        assertEquals(empty, run.returnCarrier);
+        assertTrue(run.watchingMold());
+        assertFalse(run.canWatchMold(RUBBER.getFluidName(), 36, 8000)); // no second pour
+        run.catalystsLoaded.clear();
+        assertFalse(run.watchingMold());
+        run.solidifierSettled = true;
+        run.collectedOutput = 2;
+        assertFalse(run.canReleaseStation());
+        run.confirmReturn(7964);
+        assertNull(run.returnCarrier);
+        assertTrue(run.canReleaseStation());
+    }
+
+    @Test void exactWholeOrderPreservesTheStartingBalanceWithoutBorrowingOrClaimingIt() {
+        var run = new ActiveMachineRun(stage(8), 0);
+        String name = RUBBER.getFluidName();
+        run.recordInitialStandingInputFluid(name, 8);
+        assertEquals(136, run.creditStandingInput(RUBBER, 8));
+        assertFalse(run.preserveStandingInput(RUBBER, 8, 152));
+        assertFalse(run.preserveStandingInput(RUBBER, 7, 144));
+        assertEquals(136, run.remainingFluidsToLoad.get(RUBBER));
+        assertTrue(run.preserveStandingInput(RUBBER, 8, 144));
+        assertFalse(run.preserveStandingInput(RUBBER, 8, 144));
+        assertEquals(144, run.remainingFluidsToLoad.get(RUBBER));
+        assertEquals(144, run.confirmFluidInput(A, RUBBER, 144, null, true));
+        assertEquals(144, run.getPouredInputFluidMb(name));
+        assertEquals(8, run.getInitialStandingInputFluidMb(name));
+        assertFalse(run.canKeepInput(name));
+        assertFalse(run.hasFluidReturns());
+        var balance = JobRecoveryManager.balances(List.of(run)).get(0);
+        assertEquals(8, balance.initial());
+        assertEquals(144, balance.poured());
+        assertEquals(0, balance.due());
+        run.collectedOutput = 8;
+        run.solidifierSettled = true;
+        assertTrue(JobRecoveryManager.balances(List.of(run)).isEmpty());
+    }
+
+    @Test void aFullExtraBatchOrAnExistingReservationNeverPermitsReversingTheCredit() {
+        String name = RUBBER.getFluidName();
+        var full = new ActiveMachineRun(stage(8), 0);
+        full.recordInitialStandingInputFluid(name, 18);
+        assertEquals(126, full.creditStandingInput(RUBBER, 18));
+        assertFalse(full.preserveStandingInput(RUBBER, 18, 144));
+        var reserved = new ActiveMachineRun(stage(8), 0);
+        reserved.recordInitialStandingInputFluid(name, 8);
+        assertEquals(136, reserved.creditStandingInput(RUBBER, 8));
+        reserved.sharedFluidDemand.add(name);
+        assertFalse(reserved.preserveStandingInput(RUBBER, 8, 144));
+        reserved.sharedFluidDemand.clear();
+        reserved.sharedFluidDemandMb.put(name, 8);
+        assertFalse(reserved.preserveStandingInput(RUBBER, 8, 144));
+        reserved.sharedFluidDemandMb.clear();
+        reserved.recordPouredInputFluid(name, 1);
+        assertFalse(reserved.preserveStandingInput(RUBBER, 8, 144));
+        assertEquals(136, reserved.remainingFluidsToLoad.get(RUBBER));
     }
 
     @Test void guardUsesOneBatchEvenForLongOrdersAndAlreadyCreditedLiquid() {
@@ -130,6 +299,171 @@ class FluidDeliveryTest {
         assertEquals(second.getFluidName(), run.borrowedFluid);
         run.confirmReturn(6);
         assertFalse(run.hasFluidReturns());
+    }
+
+    @Test void nonPipedInitialResidualSmallerThanStageDemandStillAllowsOverfillReclaim() {
+        // 受固体限产的配方：槽内原有 92 L 熔融聚乙烯，本工序共需 144 L（还差 52 L），非管道供液时允许倒入 1000 L 并在完工后抽回 948 L。
+        assertTrue(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 92, 144));
+        assertTrue(FluidDelivery.canReclaimOverfillWithInitialResidual(false, false, 0, 144));
+        // 纯流体不受固体限产的配方（如流体固化机）若槽内已有未知存量，仍保持保守拒绝超量。
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, false, 2, 18));
+        // 管道常备供液或原有液体已 >= 本工序总需求时仍禁止超量回抽，防止抽走外部管网/存量液体。
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(true, true, 92, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(true, true, 0, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 144, 144));
+        assertFalse(FluidDelivery.canReclaimOverfillWithInitialResidual(false, true, 200, 144));
+    }
+
+    private static PlannedStage workstations(ItemKey polymer) {
+        var circuit = ItemKey.of("test:circuit");
+        var machine = WorldStation.gtMachine(A, "gt.recipe.assembler", "Assembler", 1, 1, -1);
+        var step = new RecipeStep("workstation", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 20,
+                List.of(IngredientSpec.consumed(polymer, 36), IngredientSpec.consumed(circuit, 1)),
+                null, false, ItemKey.of("test:workstation"), 1, List.of());
+        return new PlannedStage(0, step, machine, 4, 4, Map.of(polymer, 144, circuit, 4), List.of(), Set.of());
+    }
+
+    @Test void ordinaryCellCanFinishTheLast52LitresWithoutCreditingAnyExtraInventory() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var stage = workstations(polymer);
+        var run = new ActiveMachineRun(stage, 0);
+        run.recordInitialStandingInputFluid(name, 92);
+        assertFalse(run.canKeepInput(name)); // observing a tank is not a credit
+        assertEquals(52, run.creditStandingInput(polymer, 92));
+        assertEquals(52, run.creditStandingInput(polymer, 92)); // reopen
+        assertTrue(FluidDelivery.forInput(stage, name).accepts(52, 1000, run.canKeepInput(name), true));
+        assertEquals(52, run.confirmFluidInput(A, polymer, 1000, ItemKey.of("test:empty_cell"), true));
+        assertEquals(0, run.remainingFluidsToLoad.get(polymer));
+        assertEquals(1000, run.getPouredInputFluidMb(name));
+        assertFalse(run.hasFluidReturns());
+        assertNull(run.returnCarrier);
+        // 在途订单仍需保留投料证据。没有归还欠量，收齐成品后才清除这条记录。
+        var balances = JobRecoveryManager.balances(List.of(run));
+        assertEquals(1, balances.size());
+        var inFlight = balances.get(0);
+        assertEquals(92, inFlight.initial());
+        assertEquals(1000, inFlight.poured());
+        assertEquals(0, inFlight.due());
+        assertFalse(inFlight.pending());
+        run.collectedOutput = stage.expectedOutputCount;
+        assertTrue(JobRecoveryManager.balances(List.of(run)).isEmpty());
+
+        // A new order reads the live 948 L in the machine. No second cell has been poured.
+        var next = new ActiveMachineRun(stage, 0);
+        next.recordInitialStandingInputFluid(name, 948);
+        assertEquals(0, next.creditStandingInput(polymer, 948));
+        assertEquals(0, next.getPouredInputFluidMb(name));
+        assertFalse(next.canKeepInput(name)); // no ownership of the other 804 L from this reading alone
+        assertFalse(next.hasFluidReturns());
+    }
+
+    @Test void sharedPolymerStillOwesTheMeasuredExcessToOtherStages() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var run = new ActiveMachineRun(workstations(polymer), 0);
+        run.sharedFluidDemandMb.put(name, 100);
+        run.recordInitialStandingInputFluid(name, 92);
+        assertEquals(52, run.creditStandingInput(polymer, 92));
+        assertFalse(run.canKeepInput(name));
+        assertEquals(52, run.confirmFluidInput(A, polymer, 1000, null, true));
+        assertEquals(948, run.borrowedMb);
+        run.confirmReturn(948);
+        assertFalse(run.hasFluidReturns());
+    }
+
+    @Test void sharedPolymerAllowsIndivisibleRemainderOnlyWhenSpareInventoryCoversSiblings() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var diode = ItemKey.of("test:diode");
+        var wire = ItemKey.of("test:fine_wire");
+        var machine = WorldStation.gtMachine(A, "gt.recipe.assembler", "Assembler", 3, 1, -1);
+        var step = new RecipeStep("diode", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 200,
+                List.of(IngredientSpec.consumed(polymer, 144), IngredientSpec.consumed(wire, 4)),
+                null, false, diode, 4, List.of());
+        var diodeStage = new PlannedStage(0, step, machine, 4, 16,
+                Map.of(polymer, 576, wire, 16), List.of(), Set.of());
+
+        var run = new ActiveMachineRun(diodeStage, 0);
+        run.sharedFluidDemand.add(name);
+        run.sharedFluidDemandMb.put(name, 576);
+        run.recordInitialStandingInputFluid(name, 524);
+        assertEquals(52, run.creditStandingInput(polymer, 524));
+        assertFalse(run.canKeepInput(name));
+        assertTrue(run.canOwnInputRemainder(name));
+        assertFalse(run.canKeepInputWithSpareSupply(name, 575));
+        assertTrue(run.canKeepInputWithSpareSupply(name, 576));
+        assertFalse(run.canKeepInputWithSpareSupply(name, 576, 1));
+        assertFalse(run.canKeepInputWithSpareSupply(name, Long.MAX_VALUE, Long.MAX_VALUE));
+        assertEquals(new ActiveMachineRun.FluidCredit(52, 92),
+                run.confirmFluidInput(A, polymer, 144, ItemKey.of("test:empty_cell"), true, 22L * 144));
+        assertEquals(0, run.remainingFluidsToLoad.get(polymer));
+        assertEquals(144, run.getPouredInputFluidMb(name));
+        assertFalse(run.hasFluidReturns());
+        assertNull(run.returnCarrier);
+        var inFlight = JobRecoveryManager.balances(List.of(run));
+        assertEquals(1, inFlight.size());
+        assertEquals(0, inFlight.get(0).due());
+        run.collectedOutput = diodeStage.expectedOutputCount;
+        assertTrue(run.canReleaseStation());
+        assertTrue(JobRecoveryManager.balances(List.of(run)).isEmpty());
+
+        // 确认瞬间若背包剩余量已跌破后续工序需求，必须仍按借液追回，不得擅自放弃余液。
+        var shortRun = new ActiveMachineRun(diodeStage, 0);
+        shortRun.sharedFluidDemand.add(name);
+        shortRun.sharedFluidDemandMb.put(name, 576);
+        shortRun.recordInitialStandingInputFluid(name, 524);
+        assertEquals(52, shortRun.creditStandingInput(polymer, 524));
+        assertEquals(new ActiveMachineRun.FluidCredit(52, 0),
+                shortRun.confirmFluidInput(A, polymer, 144, ItemKey.of("test:empty_cell"), true, 575L));
+        assertEquals(92, shortRun.borrowedMb);
+        assertFalse(shortRun.canReleaseStation());
+    }
+
+    @Test void unknownSiblingDemandOrUncreditedStandingFluidCannotKeepSpareRemainder() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var unknown = new ActiveMachineRun(workstations(polymer), 0);
+        unknown.recordInitialStandingInputFluid(name, 92);
+        assertEquals(52, unknown.creditStandingInput(polymer, 92));
+        unknown.sharedFluidDemand.add(name);
+        assertFalse(unknown.canKeepInputWithSpareSupply(name, 100_000));
+
+        var uncredited = new ActiveMachineRun(workstations(polymer), 0);
+        uncredited.recordInitialStandingInputFluid(name, 92);
+        uncredited.sharedFluidDemand.add(name);
+        uncredited.sharedFluidDemandMb.put(name, 100);
+        assertFalse(uncredited.canOwnInputRemainder(name));
+        assertFalse(uncredited.canKeepInputWithSpareSupply(name, 100_000));
+
+        var solidifier = new ActiveMachineRun(stage(8), 0);
+        solidifier.recordInitialStandingInputFluid(RUBBER.getFluidName(), 8);
+        assertEquals(136, solidifier.creditStandingInput(RUBBER, 8));
+        solidifier.sharedFluidDemand.add(RUBBER.getFluidName());
+        solidifier.sharedFluidDemandMb.put(RUBBER.getFluidName(), 144);
+        assertFalse(solidifier.canOwnInputRemainder(RUBBER.getFluidName()));
+        assertFalse(solidifier.canKeepInputWithSpareSupply(RUBBER.getFluidName(), 100_000));
+    }
+
+    @Test void repeatedFourWorkstationOrdersDeductThe92LitresOnlyOncePerOrder() {
+        var polymer = ItemKey.fluid("molten.plastic");
+        var name = polymer.getFluidName();
+        var stage = workstations(polymer);
+        int tank = 92;
+        int stock = 3 * 144;
+        for (int order = 0; order < 2; order++) {
+            var run = new ActiveMachineRun(stage, order);
+            run.recordInitialStandingInputFluid(name, tank);
+            assertEquals(52, run.creditStandingInput(polymer, tank));
+            assertTrue(run.canKeepInput(name));
+            assertEquals(52, run.confirmFluidInput(A, polymer, 144, ItemKey.of("test:cell"), true));
+            stock -= run.getPouredInputFluidMb(name);
+            tank += run.getPouredInputFluidMb(name) - stage.consumedInputs.get(polymer);
+            assertEquals(92, tank);
+            assertEquals(0, run.creditStandingInput(polymer, tank));
+            assertFalse(run.hasFluidReturns());
+        }
+        assertEquals(144, stock);
     }
 
     @Test void offlineRecoveryChecksActualPortMachineAndAmount(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {

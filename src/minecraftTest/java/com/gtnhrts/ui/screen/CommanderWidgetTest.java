@@ -79,24 +79,36 @@ class CommanderWidgetTest {
                 return resource(location.getResourcePath());
             });
             ThemeManager.reload();
-            var dark = IThemeApi.get().getTheme("gtnhrts.dark");
-            var light = IThemeApi.get().getTheme("gtnhrts.light");
-            assertEquals("gtnhrts.dark", dark.getId());
-            assertEquals("gtnhrts.light", light.getId());
-            assertEquals(0xFF171B22, dark.getPanelTheme().getTheme().getColor());
-            assertEquals(0xFF4AA3F0, dark.getButtonTheme().getTheme().getIconColor());
-            assertEquals(0xFF63B0F4, dark.getButtonTheme().getHoverTheme().getIconColor());
-            assertNotEquals(dark.getPanelTheme().getTheme().getColor(), light.getPanelTheme().getTheme().getColor());
+            // A palette's luminance alone cannot select between the two dark materials.
+            var colors = new java.util.HashSet<Integer>();
+            for (var def : com.gtnhrts.ui.theme.RtsTheme.all()) {
+                var theme = IThemeApi.get().getTheme(def.modularId());
+                assertEquals(def.modularId(), theme.getId());
+                var palette = def.base;
+                assertTrue(colors.add(palette.bg), def.id);
+                var panel = theme.getPanelTheme().getTheme();
+                var button = theme.getButtonTheme().getTheme();
+                var hover = theme.getButtonTheme().getHoverTheme();
+                assertEquals(palette.bg, panel.getColor());
+                assertEquals(palette.ink, panel.getTextColor());
+                assertEquals(palette.muted, panel.getIconColor());
+                assertEquals(palette.surface, button.getColor());
+                assertEquals(palette.hover, hover.getColor());
+                assertEquals(palette.accent, button.getIconColor());
+                assertEquals(palette.accentHover, hover.getIconColor());
+                assertEquals(palette.input, theme.getTextFieldTheme().getTheme().getColor());
+                assertEquals(palette.nav, theme.getToggleButtonTheme().getTheme().getColor());
+                assertEquals(palette.border, theme.getScrollbarTheme().getTheme().getColor());
+            }
         }
     }
 
     @Test void bundledIconsHaveTheirIntendedBoundsAndTransparency() throws Exception {
-        for (String mask : List.of("search", "target", "refresh", "filter", "list", "tree", "pin", "heart",
-                "settings", "sun", "moon", "more", "edit", "save", "copy", "trash", "storage", "cube_3d",
-                "lines", "dock", "fit", "lock", "unlock", "ban", "folder", "download", "send", "bolt")) {
-            var icon = com.gtnhrts.ui.glass.RtsIcons.Icon.valueOf(mask.toUpperCase(java.util.Locale.ROOT));
-            image("commander/" + icon.name().toLowerCase(java.util.Locale.ROOT), 64, 64);
+        for (var badge : com.gtnhrts.ui.glass.RtsBadges.Badge.values()) {
+            image("badge/" + badge.fileName, badge.nativeWidth, badge.nativeHeight);
         }
+        for (String icon : List.of("nav_home", "nav_crafting", "hdr_search", "ctrl_settings", "act_queue"))
+            image("pixel_icons/" + icon, 16, 16);
         for (String tool : List.of("world", "blueprints", "ai", "special", "tinkers", "oresim"))
             image("pixel_icons/nav_" + tool, 64, 64);
         for (String section : List.of("queue", "lines", "patterns", "search"))
@@ -195,7 +207,7 @@ class CommanderWidgetTest {
             RtsConfig.uiLayoutLocked = true;
             var bounds = CommanderSettings.bounds(520, 370);
             var panel = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 520, 370, "gtnhrts.dark",
-                    k -> new CommanderSettings().build(k, ignored -> {}, () -> {}, () -> {}));
+                    k -> new CommanderSettings().build(k, ignored -> {}, () -> {}));
             try {
                 assertTrue(all(panel.getMainPanel()).noneMatch(SliderWidget.class::isInstance));
                 assertEquals(4, all(panel.getMainPanel()).filter(ToggleButton.class::isInstance).count());
@@ -209,7 +221,7 @@ class CommanderWidgetTest {
         var state = new CommanderSettings();
         var b = CommanderSettings.bounds(400, 211);
         var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), b, 400, 211, "gtnhrts.light",
-                k -> state.build(k, ignored -> {}, () -> {}, () -> {}));
+                k -> state.build(k, ignored -> {}, () -> {}));
         try {
             var controls = all(screen.getMainPanel()).toList();
             assertEquals(4, controls.stream().filter(ToggleButton.class::isInstance).count());
@@ -236,14 +248,14 @@ class CommanderWidgetTest {
         var options = ToolMaterialPicker.options(role, List.of(GtCraftToolsTest.IRON_TOOL, GtCraftToolsTest.BRONZE_TOOL),
                 java.util.Map.of());
         var bounds = CommanderSettings.bounds(396, 214);
-        for (var theme : List.of("gtnhrts.light", "gtnhrts.dark")) {
+        for (var theme : List.of("gtnhrts.classic", "gtnhrts.light", "gtnhrts.dark")) {
             var calls = new java.util.ArrayList<String>();
             var state = new CommanderSettings();
             var picker = new ToolMaterialPicker(role, true, calls::add, options);
             state.openPicker(picker);
             var initial = state.view();
             var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 396, 214, theme,
-                    k -> state.build(k, message -> fail(message), state::closePicker, null));
+                    k -> state.build(k, message -> fail(message), state::closePicker));
             try (var loader = Mockito.mockStatic(Loader.class);
                  var player = Mockito.mockStatic(MCHelper.class);
                  var clock = Mockito.mockStatic(Minecraft.class);
@@ -266,6 +278,27 @@ class CommanderWidgetTest {
         }
     }
 
+    @Test void patternBadgeDoesNotReplaceTheItemOrFluidDisplayInSingleChildButtons() {
+        var bounds = new CommanderBounds(50, 30, 462, 360);
+        var screen = CommanderWindow.mount(new GuiScreen(), new LiquidWidgets(), bounds, 880, 600,
+                "gtnhrts.dark", k -> k.root.child(VirtualGrid.items(k, k.body, List.of("paused"),
+                        new VirtualGrid.Position(), 34, 34, 30, 2, 2, (icon, saved) -> {},
+                        (saved, w, h, over) -> {}, (saved, w, h, over) -> {}, (saved, button) -> {})));
+        try {
+            var grid = screen.getMainPanel().getChildren().get(0);
+            var button = grid.getChildren().get(0);
+            assertEquals(1, button.getChildren().size());
+            var icon = assertInstanceOf(InventoryGrid.CellIcon.class, button.getChildren().get(0));
+            var layers = icon.getChildren();
+            assertEquals(3, layers.size());
+            assertInstanceOf(com.cleanroommc.modularui.widgets.ItemDisplayWidget.class, layers.get(0));
+            assertInstanceOf(com.cleanroommc.modularui.widgets.FluidDisplayWidget.class, layers.get(1));
+            assertEquals(30, layers.get(2).getArea().width);
+        } finally {
+            close(screen);
+        }
+    }
+
     @Test void orderButtonsAndScrollAreasStaySeparateOnNarrowAndDockedPreviews() {
         try (var loader = Mockito.mockStatic(Loader.class);
              var player = Mockito.mockStatic(MCHelper.class);
@@ -282,33 +315,52 @@ class CommanderWidgetTest {
                         List.of(), List.of(), false, item, 1, List.of());
                 var stage = new ProductionPlan.PlannedStage(0, recipe, null, 130, 130, Map.of(), List.of());
                 var plan = ready ? ProductionPlan.ok(item, 130, List.of(stage), Map.of(), Map.of(), null) : null;
-                var preview = new OrderSheet.Preview(item, 130, "", plan, false, false, "", null, 0);
+                var preview = new OrderSheet.Preview(item, 130, "", plan, false, false, "", null, 0, false);
                 var fields = new LiquidWidgets();
                 var screen = CommanderWindow.mount(new GuiScreen(), fields, bounds, 1180, 640,
                         "gtnhrts.dark", k -> dialog.build(k, preview, null, events));
                 try {
+                    int start = bounds.x() + bounds.pad(), end = bounds.right() - bounds.pad();
                     int stepY = bounds.y();
-                    while (stepY < bounds.bottom() && !dialog.onStepper(bounds.cx(), stepY)) stepY++;
+                    while (stepY < bounds.bottom() && !dialog.onStepper(start + 12, stepY)) stepY++;
                     assertTrue(stepY > bounds.y() && stepY < bounds.cy());
-                    assertFalse(dialog.onStepper(bounds.cx(), bounds.bottom() - 16));
-                    assertFalse(dialog.acceptsWheel(bounds.cx(), stepY + 10));
-                    assertTrue(dialog.acceptsWheel(bounds.x() + bounds.pad() + 12, stepY + 10));
-                    assertTrue(dialog.acceptsWheel(bounds.right() - bounds.pad() - 12, stepY + 10));
+                    int plus = start + 12;
+                    while (plus < end && dialog.onStepper(plus, stepY)) plus++;
+                    int middle = (start + plus) / 2;
+                    assertTrue(plus - start >= 110, "Leave room for value and both buttons");
+                    assertTrue(end - plus >= 104, "Four presets beside the input on every tested width");
+                    assertFalse(dialog.onStepper(middle, bounds.bottom() - 16));
+                    assertFalse(dialog.acceptsWheel(middle, stepY + 10));
+                    assertTrue(dialog.acceptsWheel(start + 12, stepY + 10));
+                    assertTrue(dialog.acceptsWheel(plus - 12, stepY + 10));
                     fields.registerInput(OrderSheet.INPUT, "1", "", 12);
                     fields.setFocusedInputId(OrderSheet.INPUT);
-                    assertTrue(dialog.acceptsWheel(bounds.cx(), stepY + 10));
-                    assertFalse(dialog.acceptsWheel(bounds.cx(), stepY + 85));
-                    assertFalse(dialog.acceptsWheel(bounds.x() + bounds.pad() + 31, stepY + 10));
-                    click(screen, bounds.x() + bounds.pad() + 14, stepY + 14);
-                    click(screen, bounds.right() - bounds.pad() - 14, stepY + 14);
+                    assertTrue(dialog.acceptsWheel(middle, stepY + 10));
+                    assertFalse(dialog.acceptsWheel(middle, stepY + 85));
+                    assertFalse(dialog.acceptsWheel(start + 31, stepY + 10));
+                    click(screen, start + 14, stepY + 14);
+                    click(screen, plus - 14, stepY + 14);
+                    for (int i = 0; i < 4; i++) {
+                        int x = plus + (2 * i + 1) * (end - plus) / 8;
+                        assertFalse(dialog.acceptsWheel(x, stepY + 10));
+                        click(screen, x, stepY + 14);
+                        Mockito.verify(events).preset(8 << i);
+                    }
                     Mockito.verify(events).adjust(-1);
                     Mockito.verify(events).adjust(1);
-                    int offset = bounds.w() <= 264 ? 46 : 14;
-                    click(screen, bounds.x() + bounds.w() / 4, bounds.bottom() - bounds.pad() - offset);
-                    Mockito.verify(events).submit(false);
+                    int bodyW = bounds.w() - 2 * bounds.pad();
+                    boolean stacked = bodyW < 320;
+                    int editOffset = stacked ? 48 : 14;
+                    click(screen, bounds.x() + bounds.pad() + 24, bounds.bottom() - bounds.pad() - editOffset);
+                    Mockito.verify(events).editPattern();
+                    int treeX = bounds.x() + bounds.pad() + (stacked ? bodyW - 24
+                            : Math.min(108, Math.max(82, bodyW * 27 / 100)) + 24);
+                    click(screen, treeX, bounds.bottom() - bounds.pad() - editOffset);
+                    Mockito.verify(events).openTree();
+                    Mockito.verify(events, Mockito.never()).submit();
                     // The time and bottleneck should not obstruct the primary control on a confirmed plan.
-                    click(screen, bounds.right() - bounds.w() / 4, bounds.bottom() - bounds.pad() - 14);
-                    Mockito.verify(events, Mockito.times(ready ? 1 : 0)).submit(true);
+                    click(screen, bounds.right() - bounds.pad() - 24, bounds.bottom() - bounds.pad() - 14);
+                    Mockito.verify(events, Mockito.times(ready ? 1 : 0)).submit();
                     click(screen, bounds.right() - bounds.pad() - 14, bounds.y() + 15);
                     Mockito.verify(events).close();
                 } finally { close(screen); }

@@ -20,6 +20,7 @@ import com.gtnhrts.production.execution.GtnhToolMatchLogic;
 import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TankContainerFill;
+import com.gtnhrts.production.execution.gui.ChestWindowSync;
 import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.CursorReturn;
 import com.gtnhrts.production.execution.gui.GuiClickDriver;
@@ -221,6 +222,10 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     private BlockPos3 chestPos;
+    private BlockPos3 proxyStationPos;
+    private boolean usingCraftingStationProxy;
+    private boolean proxyUnavailable;
+    private int binnieSettleTicks;
     private final Map<ItemKey, Integer> remainingToTake;
     private BlockPos3 nextTargetHint;
     private WalkAndOpenAction walkAction;
@@ -344,6 +349,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private ItemKey ae2LastKey;
     private int ae2ConfirmTicks;
     private int ae2CursorUnits;
+    private boolean ae2Returning;
     private UnifiedStorageBridge.Ae2Transfer ae2Transfer;
     private boolean ae2NoSpace;
     private long ae2PriorRevision;
@@ -360,6 +366,24 @@ public final class StorageFetchAction implements IExecutionStep {
     private int lastMoveAmount;
     private int ae2PacketsSent;
     private int totalFetchedCount;
+    private java.util.function.ObjIntConsumer<ItemKey> solidReceipt;
+    private java.util.function.ObjIntConsumer<ItemKey> meltReceipt;
+
+    /** Production orders track only settled withdrawals. GUI requests and fluid containers are not tool loans. */
+    public void onSolidReceipt(java.util.function.ObjIntConsumer<ItemKey> observer) {
+        solidReceipt = observer;
+        if (observer == null) meltReceipt = null;
+    }
+
+    void onMeltReceipt(java.util.function.ObjIntConsumer<ItemKey> observer) {
+        meltReceipt = observer;
+    }
+
+    private void receivedSolid(ItemKey key, int count) {
+        if (count <= 0 || key.isFluid() || key.isSmelteryFluid()) return;
+        if (solidReceipt != null) solidReceipt.accept(key, count);
+        if (meltReceipt != null) meltReceipt.accept(key, count);
+    }
     private int digitalTankWaitTicks;
     private Map<ItemKey, Integer> digitalTankInitialInvCounts;
     private ItemStack tankInput;
@@ -390,6 +414,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private final Map<ItemKey, ProductionLine.PortBinding> externalInputs = new LinkedHashMap<>();
     private boolean rejectedPortion;
     private boolean directFetch;
+    private BulkStorageReturn bulk;
     private com.gtnhrts.production.lines.ProductionLine lineTank;
     private TileEntity lineTankHost;
 
@@ -426,7 +451,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     public boolean hasPendingTransfer() {
         return unconfirmed || requestTable != null && requestTable.hasPendingTransfer()
-                || pendingWithdrawal != null || drawerLastKey != null || ae2LastKey != null || ae2Fluid != null
+                || pendingWithdrawal != null || bulk != null || drawerLastKey != null || ae2LastKey != null || ae2Fluid != null
                 || fluidDrawer != null && fluidDrawer.pending()
                 || lastSolidKey != null || tankPickup != null || tankInput != null || clicker.hasQueuedOps();
     }
@@ -463,6 +488,31 @@ public final class StorageFetchAction implements IExecutionStep {
         fetchWindow = open;
         phase = Phase.FETCHING;
         syncWaitTicks = 0;
+        binnieSettleTicks = 0;
+    }
+
+    private Status handleProxyLoss(Minecraft mc, String reason) {
+        if (hasPendingTransfer() || reconcileSolidMove) return unknown(reason);
+        if (!fetchedAnything) return fallbackToDirectCompartment(mc, reason);
+        phase = Phase.CLOSING;
+        return Status.RUNNING;
+    }
+
+    private Status fallbackToDirectCompartment(Minecraft mc, String reason) {
+        GtnhRtsMod.LOG.info("[StorageFetch] Crafting Station proxy @{} unavailable for {} ({}); falling back to direct compartment open",
+                proxyStationPos, chestPos, reason);
+        proxyUnavailable = true;
+        proxyStationPos = null;
+        usingCraftingStationProxy = false;
+        if (walkAction != null) walkAction.cancel(mc);
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        fetchWindow = null;
+        syncWaitTicks = 0;
+        binnieSettleTicks = 0;
+        walkAction = WalkAndOpenAction.storage(chestPos,
+                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
+        phase = Phase.INIT;
+        return Status.RUNNING;
     }
 
     /** 手动暂停只收尾原窗口中已经拿起的物品。不能开窗、取下一组或代玩家清理光标。 */
@@ -734,6 +784,24 @@ public final class StorageFetchAction implements IExecutionStep {
             }
         }
 
+        if (bulk != null && pendingWithdrawal == null && drawerLastKey == null) {
+            if (!canReturnHere(mc)) return unknown("原仓不再允许退回余量");
+            int net = bulk.tick(mc, clicker);
+            if (net == 0) return Status.RUNNING;
+            var key = bulk.key;
+            bulk = null;
+            remainingToTake.computeIfPresent(key, (k, n) -> Math.max(0, n - net));
+            totalFetchedCount += net;
+            receivedSolid(key, net);
+            fetchedAnything = true;
+        }
+
+        if (usingCraftingStationProxy && phase != Phase.CLOSING
+                && !CompartmentProxyHelper.permitsStation(StorageAccessConfig.get(), proxyStationPos,
+                        InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
+            return handleProxyLoss(mc, "合成站的使用权限已变化，请核对取料");
+        }
+
         if (!checkedRequestTable && phase == Phase.INIT) {
             checkedRequestTable = true;
             try {
@@ -823,6 +891,26 @@ public final class StorageFetchAction implements IExecutionStep {
                         phase = Phase.TANK_WORLD_WALK;
                     }
                 } else {
+                    if (!proxyUnavailable && holderSide == null && stackFilter == null && lineTank == null
+                            && StationRegistry.isBinnieCompartmentTile(te)) {
+                        BlockPos3 proxy = CompartmentProxyHelper.findProxyCraftingStation(
+                                mc, chestPos, te, InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+                        if (proxy != null) {
+                            proxyStationPos = proxy;
+                            usingCraftingStationProxy = true;
+                            walkAction = WalkAndOpenAction.storage(proxy,
+                                    RtsI18n.zhEn("从合成站取物", "Withdraw via Crafting Station"),
+                                    nextTargetHint);
+                            GtnhRtsMod.LOG.info("[StorageFetch] Using adjacent Crafting Station @{} as proxy for Binnie compartment @{}",
+                                    proxy, chestPos);
+                        } else {
+                            proxyStationPos = null;
+                            usingCraftingStationProxy = false;
+                        }
+                    } else {
+                        proxyStationPos = null;
+                        usingCraftingStationProxy = false;
+                    }
                     phase = Phase.WALK_AND_OPEN;
                 }
                 return Status.RUNNING;
@@ -949,11 +1037,16 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (receipt == DrawerReceipt.UNCERTAIN)
                         return unknown("抽屉点击后未确认收到，请核对 " + key.displayName);
                     int gained = inventory - pendingWithdrawal.inventoryBefore;
+                    if (bulk != null) {
+                        pendingWithdrawal = null;
+                        return Status.RUNNING;
+                    }
                     if ((directFetch || !key.isFluid()) && gained > remainingToTake.getOrDefault(key, 0))
                         return unknown("抽屉实收超出请求，请核对 " + key.displayName);
                     pendingWithdrawal = null;
                     remainingToTake.computeIfPresent(key, (k, need) -> Math.max(0, need - gained));
                     totalFetchedCount += key.isFluid() ? 1 + (gained - 1) / 1000 : gained;
+                    receivedSolid(key, gained);
                     fetchedAnything = true;
                 }
 
@@ -1019,17 +1112,23 @@ public final class StorageFetchAction implements IExecutionStep {
 
                     if (itemsNeeded <= 0) continue;
                     int inventory = countInPlayerMainInv(mc, key);
-                    var pending = DrawerWithdrawal.begin(mc, te, key, inventory, match, takeFullStack ? maxStack : 1,
-                            units, directFetch);
+                    int available = Math.min(match.storedCount, maxStack);
+                    if (!takeFullStack && available <= unreservedDrawerCount && canReturnHere(mc))
+                        bulk = BulkStorageReturn.plan(mc, chestPos, te, match.slotIndex, key, match.prototype,
+                                itemsNeeded, available, freeSpace);
+                    takeFullStack |= bulk != null;
+                    var pending = DrawerWithdrawal.begin(mc, te, key, inventory, match, takeFullStack ? available : 1,
+                            units, directFetch || bulk != null);
                     boolean sent = StorageDrawerBridge.sendTakeClick(mc, chestPos, te, match.slotIndex, takeFullStack);
                     if (!sent) {
+                        bulk = null;
                         if (FunctionalDrawer.isDrawer(te)) return unavailable(RtsI18n.zhEn("无法安全点击抽屉正面",
                                 "Cannot safely click the drawer face") + " @" + chestPos);
                         return unknown("抽屉点击未确认，请核对 " + key.displayName);
                     }
                     pendingWithdrawal = pending;
                     drawerClicksDone++;
-                    drawerCooldownTicks = 2; // 至少等待 2 tick 以接收服务端背包同步包
+                    drawerCooldownTicks = 0; // pendingWithdrawal 已等待背包实收，到账即可继续。
                     if (!loggedOpen || match.slotIndex != lastLoggedDrawerSlot) {
                         loggedOpen = true;
                         lastLoggedDrawerSlot = match.slotIndex;
@@ -1201,6 +1300,7 @@ public final class StorageFetchAction implements IExecutionStep {
             case WALK_AND_OPEN: {
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
+                    if (usingCraftingStationProxy) return handleProxyLoss(mc, walkAction.getFailureReason());
                     if (walkAction.failedBeforeOpen() && !fetchedAnything && !reconcileSolidMove && lastSolidKey == null)
                         return unavailable(walkAction.getFailureReason());
                     if (UnifiedStorageBridge.isAe2TerminalOrChest(
@@ -1237,6 +1337,9 @@ public final class StorageFetchAction implements IExecutionStep {
                         reopenAttempts++;
                         clicker.clear();
                         syncWaitTicks = 0;
+                        binnieSettleTicks = 0;
+                        proxyStationPos = null;
+                        usingCraftingStationProxy = false;
                         walkAction = WalkAndOpenAction.storage(chestPos,
                                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
                         phase = Phase.INIT;
@@ -1247,6 +1350,18 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (hasPendingTransfer()) return unknown("仓储物品尚未核对，窗口已更换");
                     failureReason = "Storage GUI closed unexpectedly";
                     return Status.FAILED;
+                }
+                // 取物可能分多次点击。检查放在点击队列之前，以免拆堆中途改接其他箱子。
+                java.util.List<Slot> verifiedProxySlots = null;
+                if (usingCraftingStationProxy) {
+                    if (!ChestWindowSync.received(open)) {
+                        if (++syncWaitTicks < 40) return Status.RUNNING;
+                        return handleProxyLoss(mc, "合成站窗口同步超时，请核对取料");
+                    }
+                    TileEntity proxy = mc.theWorld.getTileEntity(proxyStationPos.x, proxyStationPos.y, proxyStationPos.z);
+                    TileEntity box = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+                    verifiedProxySlots = CompartmentProxyHelper.extractVerifiedProxyStorageSlots(open, proxy, box);
+                    if (verifiedProxySlots == null) return handleProxyLoss(mc, "合成站连接的箱子已变化，请核对取料");
                 }
                 if (pendingBalance != null) {
                     TileEntity host = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
@@ -1310,6 +1425,17 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (!ae2Transfer.cursorReady(cursor)) {
                         if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
                         return unknown("AE2 批量取料只收到部分光标物品，请核对终端");
+                    }
+                    if (!ae2LastKey.isFluid() && cursor.stackSize > need && ae2Transfer.maxItems() > need) {
+                        if (!ae2Returning) {
+                            if (!canReturnHere(mc)) return unknown("AE2 原终端已不可写，余量留在光标");
+                            int extra = cursor.stackSize - need;
+                            ae2Returning = true;
+                            ae2PacketsSent += extra;
+                            UnifiedStorageBridge.returnCursorExcess(mc, open, cursor, extra);
+                        }
+                        if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
+                        return unknown("AE2 退回余量未确认，请核对光标");
                     }
                     FluidStack liquid = ae2LastKey.isFluid() ? ItemKeyAdapter.getContainedFluid(cursor) : null;
                     if (ae2LastKey.isFluid() && (liquid == null || liquid.amount <= 0))
@@ -1379,7 +1505,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         int budget = MAX_WITHDRAW_PACKETS_PER_VISIT - ae2PacketsSent;
                         var transfer = UnifiedStorageBridge.requestAe2Items(mc, open, key,
                                 fullStack, need, stack -> filter.test(stack)
-                                        && ae2Destination(open, stack, key, need, fullStack, beforeRead), budget, stackFilter == null);
+                                        && ae2Destination(open, stack, key, need, fullStack, beforeRead), budget,
+                                stackFilter == null, canReturnHere(mc));
                         // 只有部分满单元可供液时走单件，不能 Shift 连同其他工序的实物预留一起拿走。
                         if (transfer == null && fullStack && trySingleCarrier) {
                             transfer = UnifiedStorageBridge.requestAe2Items(mc, open, key, false, need,
@@ -1560,7 +1687,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             clicker.enqueueShiftClick(open, inSlot.slotNumber);
                             return Status.RUNNING;
                         }
-                        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                        StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
@@ -1568,7 +1695,13 @@ public final class StorageFetchAction implements IExecutionStep {
                             UnifiedStorageBridge.readGtDigitalTank(te);
                     boolean wrongFluid = tankFs != null && tankFs.getFluid() != null && tankFs.amount > 0
                             && !tankFs.getFluid().getName().equalsIgnoreCase(nextFluidKey.getFluidName());
+                    if (!inSlot.getHasStack() && directFetch && (tankFs == null || tankFs.amount <= 0)
+                            && !ChestWindowSync.received(open)
+                            && ++digitalTankWaitTicks < 10) {
+                        return Status.RUNNING;
+                    }
                     if (!inSlot.getHasStack() && (wrongFluid || directFetch && (tankFs == null || tankFs.amount <= 0))) {
+                        StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
@@ -1609,6 +1742,41 @@ public final class StorageFetchAction implements IExecutionStep {
                     clicker.enqueueMoveExact(open, emptyContainerSlot, inSlot, moveCnt);
                     digitalTankWaitTicks = 0;
                     return Status.RUNNING;
+                }
+
+                if (verifiedProxySlots != null) {
+                    slots.storageSlots.clear();
+                    slots.storageSlots.addAll(verifiedProxySlots);
+                } else if (CompartmentProxyHelper.isBinnieContainer(open)) {
+                    if (!CompartmentProxyHelper.matchesBinnieTargetTile(open, te)) {
+                        if (hasPendingTransfer() || reconcileSolidMove) {
+                            return unknown("组合箱窗口与目标容器不符，请核对取料");
+                        }
+                        HeadlessContainerHelper.closeServerContainerSafely(mc);
+                        fetchWindow = null;
+                        return unavailable(RtsI18n.zhEn("打开的组合箱窗口与目标不符", "Opened compartment window does not match target") + " @" + chestPos);
+                    }
+                    int expectedSlots = te instanceof net.minecraft.inventory.IInventory inv ? inv.getSizeInventory() : 0;
+                    boolean binnieReady = CompartmentProxyHelper.BinnieSyncPolicy.isFullSlotRegistrationComplete(
+                            slots.playerSlots.size(), slots.storageSlots.size(), expectedSlots,
+                            ChestWindowSync.received(open));
+                    if (!binnieReady) {
+                        binnieSettleTicks = 0;
+                        if (++syncWaitTicks < CompartmentProxyHelper.BinnieSyncPolicy.MAX_BINNIE_FULL_SYNC_WAIT_TICKS) {
+                            return Status.RUNNING;
+                        }
+                        if (hasPendingTransfer() || reconcileSolidMove) {
+                            return unknown("组合箱异步槽位同步超时，请核对取料");
+                        }
+                        HeadlessContainerHelper.closeServerContainerSafely(mc);
+                        fetchWindow = null;
+                        return unavailable(RtsI18n.zhEn("组合箱窗口槽位同步超时", "Compartment slot sync timed out") + " @" + chestPos);
+                    }
+                    // 等待随完整 S30 成对下发的 S2F(-1,-1) 光标同步包落地后再点击，防止迟到光标包覆盖首次拆堆持物。
+                    if (binnieSettleTicks < 2) {
+                        binnieSettleTicks++;
+                        return Status.RUNNING;
+                    }
                 }
 
                 int nonEmptyStorage = 0;
@@ -1782,9 +1950,12 @@ public final class StorageFetchAction implements IExecutionStep {
                         beginStorageMove(key, countInPlayerMainInv(mc, key), takeItems, satisfiedAmount);
                         StationRegistry.get().invalidateStorageSnapshot(chestPos);
                         int totalSpaceForStack = countPlayerSpaceFor(slots, st);
-                        // 提取不可堆叠物品且空闲槽位紧俏时禁用整格 Shift，改走精确移动以确保严格留足预留周转空槽
-                        boolean allowFullSlotShift = stMaxStack > 1
-                                || emptyPlayerSlots > PartialFetchPolicy.MIN_SPARE_SLOTS_FOR_UNSTACKABLE + 1;
+                        // 提取不可堆叠物品且空闲槽位紧俏时禁用整格 Shift，改走精确移动以确保严格留足预留周转空槽；
+                        // Binnie ContainerCraftGUI（transferStackInSlot 恒返 null）与匠魂合成站代理同样禁用 Shift。
+                        boolean allowFullSlotShift = CompartmentProxyHelper.BinnieSyncPolicy
+                                .allowShiftClickWithdraw(open.getClass().getName(), usingCraftingStationProxy)
+                                && (stMaxStack > 1
+                                        || emptyPlayerSlots > PartialFetchPolicy.MIN_SPARE_SLOTS_FOR_UNSTACKABLE + 1);
                         if (holderSide == null && allowFullSlotShift && takeItems >= st.stackSize && totalSpaceForStack >= st.stackSize) {
                             GtnhRtsMod.LOG.info("[StorageFetch] Shift-taking {}x {} (slot {}, satisfies {})",
                                     takeItems, key.displayName, s.slotNumber, satisfiedAmount);
@@ -1793,8 +1964,16 @@ public final class StorageFetchAction implements IExecutionStep {
                             GtnhRtsMod.LOG.info("[StorageFetch] Moving {}x {} (slot {} -> {}, dstSpace={}, satisfies {})",
                                     takeItems, key.displayName, s.slotNumber, dest.slotNumber, dstSpace, satisfiedAmount);
                             if (!directFetch && !key.isFluid() && holderSide == null && stackFilter == null
-                                    && open instanceof ContainerChest) pendingBalance.trackSplit(s, dest);
-                            clicker.enqueueMoveExact(open, s, dest, takeItems);
+                                    && (open instanceof ContainerChest
+                                            || CompartmentProxyHelper.isBinnieContainer(open)
+                                            || OpeningInventory.isBarrel(te)
+                                            || usingCraftingStationProxy)) pendingBalance.trackSplit(s, dest);
+                            if (holderSide == null && !key.isFluid() && stackFilter == null
+                                    && (open instanceof ContainerChest || OpeningInventory.isBarrel(te)
+                                            || CompartmentProxyHelper.isBinnieContainer(open)
+                                            || usingCraftingStationProxy || s.getClass() == Slot.class)) {
+                                clicker.enqueueWithdrawal(mc, open, s, dest, takeItems);
+                            } else clicker.enqueueMoveExact(open, s, dest, takeItems);
                         }
                         // Only a confirmed inventory increase consumes this request.
                         pendingBalance.dispatch(mc, clicker, false);
@@ -1806,7 +1985,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
                 if (!queuedAny) {
                     postFetchSettleTicks++;
-                    if (postFetchSettleTicks >= 2) {
+                    if (postFetchSettleTicks >= 2 || remainingToTake.values().stream().noneMatch(n -> n > 0)) {
                         phase = Phase.CLOSING;
                     }
                 }
@@ -1868,6 +2047,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private void finishSplit(int moved, int available) {
         remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - available));
         totalFetchedCount += moved;
+        receivedSolid(lastSolidKey, moved);
         fetchedAnything |= moved > 0;
         com.gtnhrts.FailureLog.event("中断取料已核对 " + chestPos + " " + lastSolidKey
                 + " 计划=" + lastSolidMoveSize + " 实收=" + moved + " 背包净增=" + available
@@ -1883,14 +2063,18 @@ public final class StorageFetchAction implements IExecutionStep {
         if (unconfirmed) return Status.FAILED;
         int gained = Math.max(0, inventory - stockBeforeSolidMove);
         int settle = ++windowSyncTicks;
-        if (settle < (reconcileSolidMove ? 5 : 3) || (gained < lastMoveAmount && settle < 40)) return Status.RUNNING;
+        boolean confirmed = !reconcileSolidMove && pendingBalance != null && pendingBalance.verified();
+        if ((!confirmed && settle < (reconcileSolidMove ? 5 : 3)) || (gained < lastMoveAmount && settle < 40))
+            return Status.RUNNING;
         if (gained == 0) return unknown("仓储取料未确认到账，请核对 " + lastSolidKey.displayName);
         if (directFetch && (gained != lastMoveAmount || gained > demandBeforeSolidMove))
             return unknown("仓储实收与本次移动不符，请核对 " + lastSolidKey.displayName);
         gained = Math.min(lastMoveAmount, gained);
         remainingToTake.put(lastSolidKey, Math.max(0, demandBeforeSolidMove - gained));
-        totalFetchedCount += (int) Math.min(lastSolidMoveSize,
+        int items = (int) Math.min(lastSolidMoveSize,
                 ((long) gained * lastSolidMoveSize + lastMoveAmount - 1) / lastMoveAmount);
+        totalFetchedCount += items;
+        receivedSolid(lastSolidKey, items);
         fetchedAnything = true;
         reconcileSolidMove = false;
         lastSolidKey = null;
@@ -1911,6 +2095,7 @@ public final class StorageFetchAction implements IExecutionStep {
         ae2Transfer = transfer;
         ae2LastKey = key;
         ae2CursorUnits = 0;
+        ae2Returning = false;
         syncWaitTicks = 0;
         ae2ConfirmTicks = 0;
         ae2LastInvCount = before;
@@ -1976,8 +2161,10 @@ public final class StorageFetchAction implements IExecutionStep {
                 return true;
             }
             com.gtnhrts.FailureLog.event("AE2_CONFIRMED " + chestPos + " gained=" + gained + " requested=" + need);
+            if (ae2Transfer != null && !ae2LastKey.isFluid()) repository.withdrew(ae2Transfer.sample(), gained);
             remainingToTake.put(ae2LastKey, Math.max(0, need - gained));
             totalFetchedCount += ae2LastKey.isFluid() ? 1 + (gained - 1) / 1000 : gained;
+            receivedSolid(ae2LastKey, gained);
             fetchedAnything = true;
         } else {
             if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return false;
@@ -2017,6 +2204,12 @@ public final class StorageFetchAction implements IExecutionStep {
         return empty;
     }
 
+    private boolean canReturnHere(Minecraft mc) {
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        return StorageAccessConfig.get().isStorageWritable(chestPos, feet)
+                && !StationRegistry.get().isAutomationBufferStorage(mc.theWorld, chestPos);
+    }
+
     /** JABBA 整组点击最多取一组，最后一组可能不足整组。 */
     static boolean takeBarrelStack(int needed, int space, int available, int maxStack) {
         int amount = Math.min(available, maxStack);
@@ -2043,6 +2236,11 @@ public final class StorageFetchAction implements IExecutionStep {
                 if (++drawerPendingSyncTicks < 40) return Status.RUNNING;
                 return unknown("木桶取物未确认到账，请核对 " + drawerLastKey.displayName);
             }
+            if (bulk != null) {
+                drawerLastKey = null;
+                drawerPendingSyncTicks = 0;
+                return Status.RUNNING;
+            }
             if (directFetch && (gain != expectedBarrelUnits || gain > remainingToTake.getOrDefault(drawerLastKey, 0)))
                 return unknown("木桶实收与请求不符，请核对 " + drawerLastKey.displayName);
             // JABBA 的桶计数包可能晚于玩家背包。等待同步再刷新索引，期间不重复点击。
@@ -2050,6 +2248,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 return Status.RUNNING;
             remainingToTake.computeIfPresent(drawerLastKey, (key, need) -> Math.max(0, need - gain));
             totalFetchedCount += drawerLastKey.isFluid() ? 1 : gain;
+            receivedSolid(drawerLastKey, Math.min(expectedBarrelUnits, gain));
             fetchedAnything = true;
             drawerLastKey = null;
             drawerPendingSyncTicks = 0;
@@ -2110,7 +2309,11 @@ public final class StorageFetchAction implements IExecutionStep {
             // 管道可能在点击生效前补货。独立请求只在整组也不会超量时使用整组点击。
             int maxStack = sample.getMaxStackSize();
             boolean fullStack = takeBarrelStack(need, space, directFetch ? maxStack : stored.count, maxStack);
-            expectedBarrelUnits = directFetch ? units * (fullStack ? Math.min(stored.count, maxStack) : 1) : 0;
+            if (!fullStack && canReturnHere(mc))
+                bulk = BulkStorageReturn.plan(mc, chestPos, tile, -1, key, sample, need,
+                        Math.min(stored.count, maxStack), space);
+            fullStack |= bulk != null;
+            expectedBarrelUnits = units * (fullStack ? Math.min(stored.count, maxStack) : 1);
             boolean sneak = reversed == fullStack;
             boolean previous = mc.thePlayer.isSneaking();
             previousBarrelCount = stored.count;
@@ -2421,6 +2624,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (bulk != null) bulk.restore(mc);
         if (fluidRecheck != null) fluidRecheck.cancel(mc);
         if (fluidDrawer != null) fluidDrawer.cancel(mc);
         if (hasPendingTransfer()) StationRegistry.get().invalidateStorageSnapshot(chestPos);

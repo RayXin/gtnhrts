@@ -74,6 +74,7 @@ public final class AiToolSchema {
         StringBuilder sb = new StringBuilder();
         if (RtsI18n.isChinese()) {
             sb.append("你是 GTNH-RTS（格雷科技：新视野 2.9.3 纯客户端自动化模组）的内置 AI 指挥官助手。\n");
+            sb.append("在工作区拉黑机器或仓储，在黑名单中解除拉黑。在已删除列表中还原产线。用 onlyListedStorage 判断“只用指定仓储”是否开启，不能根据 mode 推断。\n");
             sb.append("根据用户的目标规划和调度。多个连续目标一次调用 run_plan。所有动作交给客户端执行，启动后不要轮询或重复下发。只报告工具已确认的结果。\n");
             sb.append("用接口的 tool_calls 调用工具，正文只写给玩家看的话。砍眼前的史莱姆树用 harvest_slime_trees，规划基地用 plan_base，二者单独调用，不需要猜坐标。\n");
             sb.append("合成先用 search_items 确认物品，再用 plan_craft 或 start_craft。采集范围明确时把来源写在 run_plan 的 sources，缺料才采集。只用公共机器，不改变产线设置。\n");
@@ -86,6 +87,7 @@ public final class AiToolSchema {
             }
         } else {
             sb.append("You are the built-in AI Commander Assistant for GTNH-RTS (GregTech: New Horizons 2.9.3 pure client-side automation mod).\n");
+            sb.append("Blacklist machines and storage in Workspace and unblock them in Blacklist. Restore lines from Deleted. Use onlyListedStorage for “Use only designated storage”. The mode field does not reflect this setting.\n");
             sb.append("Plan and dispatch goals. Use run_plan once for a sequence of goals. Let the client execute each job without polling or repeating calls. Report only confirmed results.\n");
             sb.append("Send tool_calls through the API. Keep markup out of the reply. Use harvest_slime_trees for slime trees in front and plan_base for a base preview. Call these individually without guessing coordinates.\n");
             sb.append("Identify items with search_items, then use plan_craft or start_craft. Include known gathering areas in run_plan sources to collect shortages on demand. Use public machines and preserve dedicated line settings.\n");
@@ -100,13 +102,33 @@ public final class AiToolSchema {
         return sb.toString();
     }
 
-    /** 构建 GTNH-RTS 工具的兼容 OpenAI {@code tools} JSON 数组。 */
+    static boolean localOnly(String name) {
+        String key = name == null ? "" : name.trim();
+        return "take_screenshot".equalsIgnoreCase(key) || "get_failure_log".equalsIgnoreCase(key);
+    }
+
+    /** 构建暴露全部 GTNH-RTS 工具的兼容 OpenAI {@code tools} JSON 数组。 */
     public static JsonArray buildOpenAiToolsJson() {
         JsonArray tools = new JsonArray();
 
         tools.add(fnTool("get_status",
-                RtsI18n.zhEn("查看玩家位置、朝向、手持物、准星指向、游戏暂停状态、当前作业、待确认投影和仓储权限。",
-                        "Inspect player position, view, held item, targeted block, pause state, active work, pending previews and storage access."),
+                RtsI18n.zhEn("查看玩家位置、维度、朝向、手持物、准星目标、暂停状态、待确认投影、正在执行的自动任务（合成/投影/拆除/农田/养蜂）、AE2无线终端状态、仓储范围与“只用指定仓储”开关（onlyListedStorage）。",
+                        "Inspect position, dimension, view, held item, target, pause state, pending previews, active automation jobs (crafting/projections/demolition/crops/bees), AE2 wireless terminal status, storage range and the effective “Use only designated storage” switch (onlyListedStorage)."),
+                paramsObj()));
+
+        tools.add(fnTool("get_held_item",
+                RtsI18n.zhEn("获取当前玩家手持物品（当前选中快捷栏槽位）的精确注册 ID、meta、显示名、数量与 RTS 物品键。",
+                        "Get the exact registry ID, meta, display name, count and RTS item key of the player's currently held item (selected hotbar slot)."),
+                paramsObj()));
+
+        tools.add(fnTool("get_inventory_items",
+                RtsI18n.zhEn("获取玩家背包全部 36 格（0-8 快捷栏、9-35 主背包）的物品列表，含槽号、精确注册 ID、meta、显示名、数量与 RTS 物品键。",
+                        "List all 36 player inventory slots (0-8 hotbar, 9-35 main backpack) with slot index, exact registry ID, meta, display name, count and RTS item key."),
+                paramsObj()));
+
+        tools.add(fnTool("get_hotbar_items",
+                RtsI18n.zhEn("获取玩家快捷栏 9 格的物品列表及当前选中槽位，含槽号、精确注册 ID、meta、显示名、数量与 RTS 物品键。",
+                        "List the 9 hotbar slots and the currently selected slot with slot index, exact registry ID, meta, display name, count and RTS item key."),
                 paramsObj()));
 
         tools.add(fnTool("search_items",
@@ -119,8 +141,8 @@ public final class AiToolSchema {
                 ), "query"));
 
         tools.add(fnTool("get_stock",
-                RtsI18n.zhEn("查询当前玩家背包、AE2无线终端及可读箱子中的物品库存（自动遵守箱子读取半径与黑/白/混合名单配置）。",
-                        "Query item stock across player inventory, AE2 wireless terminal, and readable chests (respecting storage radius and blacklist/whitelist/hybrid rules)."),
+                RtsI18n.zhEn("查询背包、AE2 无线终端和可读仓储的库存。遵守工作范围、指定仓储、黑名单和存取限制。",
+                        "Check inventory, AE2 wireless and readable storage. Respect the work area, designated storage, blacklist and transfer restrictions."),
                 paramsObj(
                         prop("query", "string", RtsI18n.zhEn("可选筛选关键词，留空返回库存最多的前 N 项", "Optional filter keyword; leave empty to list top N stocked items")),
                         prop("offset", "integer", "从第几条开始，默认 0"),
@@ -260,25 +282,26 @@ public final class AiToolSchema {
                 ), "x1", "y1", "z1"));
 
         tools.add(fnTool("configure_storage",
-                RtsI18n.zhEn("动态调整可读箱子范围与过滤模式（BLACKLIST 黑名单 / WHITELIST 白名单 / HYBRID 混合模式），支持添加单个箱子坐标或3D区域，立即生效并持久化。",
-                        "Configure readable storage scan range and filter mode (BLACKLIST / WHITELIST / HYBRID), adding positions or 3D regions."),
+                RtsI18n.zhEn("兼容旧版仓储规则。不传参数可查询“只用指定仓储”开关（onlyListedStorage）。指定和拉黑会覆盖同一位置的旧版相反标记，可能影响联动机器。",
+                        "Call without arguments to read “Use only designated storage” (onlyListedStorage). Designating or blacklisting storage replaces the opposite legacy mark there and may affect linked machines."),
                 paramsObj(
-                        prop("mode", "string", RtsI18n.zhEn("可选模式：BLACKLIST / WHITELIST / HYBRID", "Optional mode: BLACKLIST / WHITELIST / HYBRID")),
-                        prop("radius", "integer", RtsI18n.zhEn("可选水平/球形读取半径（4..256）", "Optional horizontal/spherical scan radius (4..256)")),
-                        prop("verticalRadius", "integer", RtsI18n.zhEn("可选垂直高度半径（0=球形，4..128=圆柱限高）", "Optional vertical radius (0=sphere, 4..128=cylinder)")),
-                        prop("whitelistRespectsRange", "boolean", RtsI18n.zhEn("可选：白名单是否受范围限制", "Optional: whether whitelist respects range")),
-                        prop("hybridIncludeInRange", "boolean", RtsI18n.zhEn("可选：混合模式策略（false=白名单大区+黑名单抠洞，true=范围内非黑名单+范围外白名单）", "Optional: hybrid mode policy (false=whitelist minus blacklist, true=in-range non-blacklist plus out-of-range whitelist)")),
-                        prop("allowAe2InWhitelist", "boolean", RtsI18n.zhEn("可选：白名单模式下是否允许 AE2 无线终端", "Optional: allow AE2 wireless terminal in whitelist mode")),
-                        prop("addWhitelistPos", "string", RtsI18n.zhEn("可选：加入白名单的单个箱子坐标 'x,y,z'", "Optional: single chest position 'x,y,z' to whitelist")),
-                        prop("addBlacklistPos", "string", RtsI18n.zhEn("可选：加入黑名单的单个箱子坐标 'x,y,z'", "Optional: single chest position 'x,y,z' to blacklist")),
-                        prop("addWhitelistRegion", "string", RtsI18n.zhEn("可选：加入白名单的3D区域 'x1,y1,z1,x2,y2,z2'", "Optional: 3D region 'x1,y1,z1,x2,y2,z2' to whitelist")),
-                        prop("addBlacklistRegion", "string", RtsI18n.zhEn("可选：加入黑名单的3D区域 'x1,y1,z1,x2,y2,z2'", "Optional: 3D region 'x1,y1,z1,x2,y2,z2' to blacklist")),
-                        prop("clearWhitelist", "boolean", RtsI18n.zhEn("可选：是否清空白名单", "Optional: clear storage whitelist"))
+                        prop("mode", "string", RtsI18n.zhEn("旧版参数 BLACKLIST / WHITELIST / HYBRID。会重置独立仓储设置和机器联动，仅在明确要求切换旧模式时传入。", "Legacy BLACKLIST / WHITELIST / HYBRID. Resets separate storage selection and machine linking. Omit unless the player requests a legacy mode change.")),
+                        prop("radius", "integer", RtsI18n.zhEn("旧版读取半径（4–256 格），不能扩大本队领地", "Legacy scan radius (4–256 blocks). Cannot extend team claims.")),
+                        prop("verticalRadius", "integer", RtsI18n.zhEn("旧版垂直范围（0–128 格），0 表示不单独限高", "Legacy vertical range (0–128 blocks). Zero disables the separate height limit.")),
+                        prop("whitelistRespectsRange", "boolean", RtsI18n.zhEn("旧版指定仓储是否受读取半径限制", "Apply the legacy radius to designated storage")),
+                        prop("hybridIncludeInRange", "boolean", RtsI18n.zhEn("旧版 HYBRID 参数。是否也纳入范围内其他获准使用的仓储。", "Legacy HYBRID option. Include other permitted storage within range.")),
+                        prop("allowAe2InWhitelist", "boolean", RtsI18n.zhEn("旧版 WHITELIST 参数。是否允许 AE2 无线终端。", "Allow the AE2 wireless terminal under legacy WHITELIST rules")),
+                        prop("addWhitelistPos", "string", RtsI18n.zhEn("指定单个仓储，坐标 'x,y,z'", "Designate storage at 'x,y,z'")),
+                        prop("addBlacklistPos", "string", RtsI18n.zhEn("拉黑单个仓储，坐标 'x,y,z'", "Blacklist storage at 'x,y,z'")),
+                        prop("addWhitelistRegion", "string", RtsI18n.zhEn("指定仓储区域，两个角的坐标 'x1,y1,z1,x2,y2,z2'", "Designate storage inside 'x1,y1,z1,x2,y2,z2'")),
+                        prop("addBlacklistRegion", "string", RtsI18n.zhEn("拉黑区域内的仓储，两个角的坐标 'x1,y1,z1,x2,y2,z2'", "Blacklist storage inside 'x1,y1,z1,x2,y2,z2'")),
+                        prop("clearWhitelist", "boolean", RtsI18n.zhEn("清空所有指定仓储和指定区域", "Clear all designated storage and designated areas")),
+                        prop("clearBlacklist", "boolean", RtsI18n.zhEn("清空旧版仓储黑名单。工作区单独拉黑的设备仍需在黑名单中解除拉黑。", "Clear the legacy storage blacklist. Devices blacklisted in Workspace must be unblocked separately."))
                 )));
 
         tools.add(fnTool("manage_passive_blacklist",
-                RtsI18n.zhEn("管理被动产线保护黑名单（防止自动化误碰专用产线机器/仓室/箱子）。",
-                        "Manage passive production-line protection blacklist (prevents automation from touching dedicated line machines/hatches/chests)."),
+                RtsI18n.zhEn("设置被动产线保护区，防止自动化使用专用机器、仓室和箱子。设备黑名单另行管理。",
+                        "Protect a passive line’s dedicated machines, ports and chests from automation. Device blacklists are separate."),
                 paramsObj(
                         prop("action", "string", RtsI18n.zhEn("查看或添加保护，list / add_block / add_region", "List or protect with list / add_block / add_region")),
                         prop("x", "integer", RtsI18n.zhEn("单格坐标 X（或区域起点 X1）", "Block X (or region start X1)")),
@@ -459,6 +482,48 @@ public final class AiToolSchema {
                         "Immediately stop all active crafting, projection building, demolition, farm, and pathfinding tasks."),
                 paramsObj()));
 
+        tools.add(fnTool("reload_patterns",
+                RtsI18n.zhEn("合成结束后可从磁盘重新加载当前世界的样板，返回变更条目。可选清空配方索引。",
+                        "Reload *.patterns.json from disk without rejoining the world, invalidate plan caches, optionally rebuild the recipe index, and report changed entries."),
+                paramsObj(
+                        prop("rebuild_recipes", "boolean", RtsI18n.zhEn("是否同时清空游戏内配方索引缓存（启用新的材料映射/排序时传 true）",
+                                "Also clear the in-game recipe index cache (true when applying new material mappings/ordering)")))));
+        tools.add(fnTool("get_patterns",
+                RtsI18n.zhEn("列出当前世界各产物使用的样板和文件状态。可用 query 按物品标识或样板内容筛选。",
+                        "Inspect in-memory recipe patterns and their disk file. Optional query filters by key or recipe text; limit caps results."),
+                paramsObj(
+                        prop("query", "string", RtsI18n.zhEn("按物品标识或样板内容筛选", "Filter by item key or recipe text")),
+                        prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 60", "Maximum entries, default 60")))));
+        tools.add(fnTool("get_recipe_sources",
+                RtsI18n.zhEn("查看本地样板、收藏和实际使用的样板。可用 query 按物品标识筛选。",
+                        "Inspect saved patterns, favorites and effective selections. Optionally filter by item key."),
+                paramsObj(prop("query", "string", RtsI18n.zhEn("可选：查看某个目标在各来源中的配方", "Optional target item to inspect")))));
+
+        tools.add(fnTool("diagnose_recipe",
+                RtsI18n.zhEn("诊断目标物品的规划结果：生效配方、样板与 pin 来源、输入签名、库存、缺口和可用机器阶段。用于排查选错材料或找不到配方。",
+                        "Diagnose planning for a target item: effective recipe pin, pattern, input signature, stock, missing requirements, and planned stages."),
+                paramsObj(
+                        prop("query", "string", RtsI18n.zhEn("物品名称或注册 ID", "Item name or registry ID")),
+                        prop("count", "integer", RtsI18n.zhEn("目标数量，默认 1", "Target count, default 1"))), "query"));
+        tools.add(fnTool("get_failure_log",
+                RtsI18n.zhEn("读取最近的游戏内失败/待核对日志（含 CLICK_REJECTED、机器操作待核对），用于排查机器提取产物或点击被拒问题。",
+                        "Read recent in-game failure/hold log lines (e.g. CLICK_REJECTED, machine transfer holds) to diagnose stuck production."),
+                paramsObj(prop("lines", "integer", RtsI18n.zhEn("读取最近行数，默认 40", "Recent line count, default 40")))));
+
+        tools.add(fnTool("get_craft_queue",
+                RtsI18n.zhEn("查看当前合成队列列表：每项的目标物品、数量、是否正在执行、钉选配方与最近一次规划结果。",
+                        "Inspect the current craft queue: target item, count, execution state, pinned recipe, and last plan summary per entry."),
+                paramsObj(prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 30", "Maximum entries, default 30")))));
+        tools.add(fnTool("get_task_info",
+                RtsI18n.zhEn("查看当前合成任务的详细信息：任务状态、暂停/等待原因、当前阶段、运行中机器与缺料。",
+                        "Inspect the active craft task: state, pause/wait reason, current stage, running machines, and missing requirements."),
+                paramsObj()));
+        tools.add(fnTool("take_screenshot",
+                RtsI18n.zhEn("截取游戏窗口客户区实际画面（世界 + GUI/HUD 合成结果，不受窗口遮挡影响），以 PNG 图片返回；max_width 可选，用于缩小宽度节省流量。",
+                        "Capture the game window client area (world + GUI/HUD composite, unaffected by window occlusion) as a PNG image; optional max_width scales it down."),
+                paramsObj(prop("max_width", "integer", RtsI18n.zhEn("可选：缩放到指定最大宽度，0 或省略为原尺寸",
+                        "Optional max width in pixels; 0 or omitted keeps native size")))));
+
         return tools;
     }
 
@@ -476,7 +541,13 @@ public final class AiToolSchema {
         }
         req.add("messages", msgArr);
         if (includeTools) {
-            req.add("tools", buildOpenAiToolsJson());
+            // 外部软件可通过本地接口直接取图、查日志。文本对话不向模型发送整张图片或游戏日志。
+            var chatTools = new JsonArray();
+            for (var tool : buildOpenAiToolsJson()) {
+                String name = tool.getAsJsonObject().getAsJsonObject("function").get("name").getAsString();
+                if (!localOnly(name)) chatTools.add(tool);
+            }
+            req.add("tools", chatTools);
             req.addProperty("tool_choice", "auto");
         }
         req.addProperty("temperature", 0.2);

@@ -36,6 +36,21 @@ final class CommanderWidgets {
     final CommanderBounds header, body;
     final int pad;
 
+    private CommanderWidgets(CommanderWidgets parent, CommanderFrame frame) {
+        ui = parent.ui;
+        root = parent.root;
+        window = parent.window;
+        colors = parent.colors;
+        pad = parent.pad;
+        header = frame.header();
+        body = frame.body();
+        background();
+    }
+
+    CommanderWidgets inFrame(CommanderFrame frame) {
+        return new CommanderWidgets(this, frame);
+    }
+
     CommanderWidgets(ModularPanel panel, LiquidWidgets ui, ITheme theme, CommanderBounds window) {
         this.ui = ui;
         this.root = panel;
@@ -45,7 +60,11 @@ final class CommanderWidgets {
         var local = window.local();
         this.header = local.top(window.headerHeight());
         this.body = window.body();
-        panel.disableThemeBackground(true).disableHoverBackground().background(
+        background();
+    }
+
+    private void background() {
+        root.disableThemeBackground(true).disableHoverBackground().background(
                 (ctx, x, y, w, h, t) -> CommanderSkin.window(colors, 0, 0, w, h, header.h()));
     }
 
@@ -229,19 +248,25 @@ final class CommanderWidgets {
     }
 
     void button(CommanderBounds b, String title, RtsIcons.Icon icon, Style style, String tip, Runnable click) {
+        mouseButton(b, title, icon, style, tip, click == null ? null : mouse -> { if (mouse == 0) click.run(); });
+    }
+
+    void mouseButton(CommanderBounds b, String title, RtsIcons.Icon icon, Style style, String tip, IntConsumer click) {
         hit(b, (w, h, hovered) -> {
             boolean active = click != null;
-            boolean primary = style == Style.PRIMARY && active;
-            int ink = !active ? RtsTheme.withAlpha(colors.muted, .58f) : primary ? colors.onAccent()
+            boolean raised = style == Style.PRIMARY || style == Style.OUTLINE;
+            int ink = style == Style.PRIMARY ? CommanderSkin.primaryInk(colors, active)
+                    : raised ? CommanderSkin.buttonInk(active)
+                    : !active ? RtsTheme.withAlpha(colors.muted, .58f)
                     : style == Style.DANGER ? colors.trmDanger() : colors.ink;
             if (style == Style.PRIMARY) CommanderSkin.primary(colors, 0, 0, w, h, hovered, active, false);
             else if (style == Style.OUTLINE) CommanderSkin.outline(colors, 0, 0, w, h, hovered, active, false);
             else if (style == Style.DANGER) CommanderSkin.danger(colors, 0, 0, w, h, hovered, active);
             else CommanderSkin.textButton(colors, 0, 0, w, h, hovered, active);
             boolean hidden = caption(title, icon, w, h, 13, ink,
-                    active && !primary && style != Style.DANGER ? colors.trmAccentText() : ink);
+                    active && style == Style.TEXT ? colors.trmAccentText() : ink);
             if (hovered && (tip != null || hidden)) tooltip(tip == null ? title : tip);
-        }, click == null ? null : mouse -> { if (mouse == 0) click.run(); });
+        }, click);
     }
 
     /** Center icon and label together. Use just the symbol if there isn't room for the name. */
@@ -291,7 +316,7 @@ final class CommanderWidgets {
             total += required;
             widest = Math.max(widest, required);
         }
-        // A single long label (e.g. 已存配方) can borrow room from the shorter ones.
+        // A longer label can use the spare width of its neighbors.
         boolean distribute = total <= b.w() && widest > width;
         boolean compact = icons != null && total > b.w();
         int current = compact && selected >= 0 && selected < labels.length
@@ -308,8 +333,8 @@ final class CommanderWidgets {
                     : active ? current : other;
             left -= cell;
             row.child(action(cell, b.h(), (w, h, hovered) -> {
-                if (active) CommanderSkin.selected(colors, 1, 1, w - 2, h - 2, hovered, true);
-                int ink = active ? colors.accent : (hovered ? colors.ink : colors.muted);
+                CommanderSkin.tab(colors, 1, 1, w - 2, h - 2, hovered, active);
+                int ink = active ? colors.trmAccentText() : (hovered ? colors.ink : colors.muted);
                 boolean iconOnly = compact && !active;
                 var icon = icons == null || active && font.width(labels[index]) + 24 > w ? null : icons[index];
                 boolean hidden = caption(iconOnly ? "" : labels[index], icon, w, h, 13, ink,
@@ -394,6 +419,7 @@ final class CommanderWidgets {
     }
 
     interface RowPainter { void draw(int index, int width, int height, boolean over); }
+    static final int VIRTUAL_GUTTER = 9;
 
     void virtualList(String id, CommanderBounds bounds, int total, int pitch, java.util.function.IntFunction<ItemKey> material,
                      RowPainter paint,
@@ -412,7 +438,7 @@ final class CommanderWidgets {
             int n = cell;
             int[] painted = {-1, -1};
             var icon = material == null && stack == null ? null : new InventoryGrid.CellIcon(art);
-            var row = action(bounds.w() - 9, pitch, (w,h,over) -> {
+            var row = action(bounds.w() - VIRTUAL_GUTTER, pitch, (w,h,over) -> {
                 int index = list.index(n);
                 if (icon != null && painted[0] != index) {
                     if (material == null) icon.showDevice(index < total ? stack.apply(index) : null);
@@ -421,6 +447,7 @@ final class CommanderWidgets {
                 }
                 painted[0] = index;
                 painted[1] = list.scrollPosition();
+                if (over && index < total && icon != null) icon.hover(ui);
                 if (index < total) paint.draw(index,w,h,over);
             }, mouse -> {
                 int index = list.index(n);

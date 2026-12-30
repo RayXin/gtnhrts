@@ -57,6 +57,9 @@ public final class GtnhSeedCracker {
         boolean retried;
         volatile Long pending;
         List<StructureObs> automatic;
+        NaturalSurvey.Prepared natural;
+        boolean useOres;
+        boolean structureFallback;
     }
 
     private volatile Search current = new Search();
@@ -131,11 +134,60 @@ public final class GtnhSeedCracker {
             return RtsI18n.zhEn("缺少可定位的结构，可手填本维度种子。", "No anchor structure. Enter this dimension’s seed.");
         }
         return switch (state) {
-            case NEED_ANCHOR -> RtsI18n.zhEn("请找村庄水井、雪屋或柳条人。", "Find a village well, igloo or wicker man.");
-            case NEED_MORE -> RtsI18n.zhEn("请再找一处村庄、神殿或 AE2 陨石。", "Find another village, temple or AE2 meteorite.");
+            case NEED_ANCHOR -> RtsI18n.zhEn("靠近村庄水井、雪屋或柳条人，再扫描。", "Scan near a village well, igloo or wicker man.");
+            case NEED_MORE -> RtsI18n.zhEn("换个地点扫描另一座村庄、神殿或 AE2 陨石。", "Scan a different village, temple or AE2 meteorite.");
             case READY -> RtsI18n.zhEn("结构样本已足够，可以开始反推。", "Enough structures to start recovery.");
             case TERRAIN_CONFLICT -> terrainConflictMessage();
         };
+    }
+
+    public record StartCheck(boolean ready, String guidance) {}
+
+    /** 和执行时的核验条件保持一致，避免非原版地形只有结构样本却一直显示“可启动”。 */
+    public StartCheck checkStart(World world, List<StructureObs> structures, int biomeCount,
+                                 DimensionVeinPool pool, int usable) {
+        if (world == null || world.provider == null) {
+            return new StartCheck(false, RtsI18n.zhEn("请先进入世界。", "Enter a world first."));
+        }
+        var terrain = scanner.getTerrain();
+        var state = GtnhSeedCrackerMath.readiness(structures, terrain.conflict());
+        if (terrain.conflict()) return new StartCheck(false, terrainConflictMessage());
+        boolean structuresReady = state == GtnhSeedCrackerMath.Readiness.READY;
+        var survey = scanner.naturalSamples();
+        boolean ores = scanner.supportsSmallOres() && survey.ores().ready();
+        if (!structuresReady && !ores) {
+            if (scanner.supportsSmallOres()) {
+                return new StartCheck(false, RtsI18n.zhEn("到主世界 X=16、Z=16 附近采集小矿。", "Visit Overworld X=16, Z=16 for small ores."));
+            }
+            return new StartCheck(false, guidance(state));
+        }
+        if (scanner.dimensionId() == 0 && survey.stone().ready()) {
+            return new StartCheck(true, ores
+                    ? RtsI18n.zhEn("小矿和岩石已足够，可以反推。", "Ready to recover from ores and rocks.")
+                    : RtsI18n.zhEn("可用岩石核验结构候选。", "Ready to check structures using rocks."));
+        }
+        WorldType type = world.getWorldInfo() == null ? null : world.getWorldInfo().getTerrainType();
+        boolean vanilla = scanner.dimensionId() == 0 && terrain.allowsVanillaCheck() && usesVanillaBiomes(type);
+        var check = verificationCheck(vanilla, biomeCount, pool != null && pool.totalWeight > 0, usable);
+        if (!ores) return check;
+        if (!check.ready()) return new StartCheck(false, RtsI18n.zhEn("小矿已足够，继续探索以采集岩石。",
+                "Enough ores. Explore more chunks for rocks."));
+        return vanilla && biomeCount > 0 ? new StartCheck(true, RtsI18n.zhEn("可用小矿和群系反推。",
+                "Ready to check small ores and biomes.")) : check;
+    }
+
+    static StartCheck verificationCheck(boolean vanilla, int biomeCount, boolean hasPool, int usable) {
+        if (vanilla && biomeCount > 0) {
+            return new StartCheck(true, RtsI18n.zhEn("结构已足够，可用群系核验。", "Ready for biome verification."));
+        }
+        int missing = VeinEvidence.requiredMatches(0) - usable;
+        if (vanilla && (!hasPool || missing > 0)) {
+            return new StartCheck(false, RtsI18n.zhEn("请扫描附近区块，补充群系样本。", "Scan nearby chunks for biome samples."));
+        }
+        if (!hasPool) return new StartCheck(false, RtsI18n.zhEn("当前维度无法核验矿点，请填入种子。",
+                "No vein data for this dimension. Enter a seed."));
+        if (missing > 0) return new StartCheck(false, RtsI18n.zhEnf("还需扫描 %d 个不同矿点核验。", "Scan %d more distinct veins.", missing));
+        return new StartCheck(true, RtsI18n.zhEn("可核验矿脉，油田仍需完整种子。", "Ready for ores. Oil needs a full seed."));
     }
 
     public boolean isRunning() {
@@ -210,15 +262,15 @@ public final class GtnhSeedCracker {
         }
 
         List<StructureObs> structs = GtnhSeedCrackerMath.validStructures(scanner.getStructures());
-        var readiness = GtnhSeedCrackerMath.readiness(structs, terrain.conflict());
-        if (readiness != GtnhSeedCrackerMath.Readiness.READY) {
-            status = Status.IDLE;
-            statusDetail = guidance(readiness);
-            return false;
-        }
         DimensionVeinPool pool = GtnhOreSimulator.getDimensionPool(world, GtnhOreSimulator.getDimensionName(world));
         List<GtnhVeinObs> veins = usableVeins(pool);
         List<BiomeObs> biomes = scanner.getBiomes();
+        var start = checkStart(world, structs, biomes.size(), pool, veins.size());
+        if (!start.ready()) {
+            status = Status.IDLE;
+            statusDetail = start.guidance();
+            return false;
+        }
         WorldType wt = world.getWorldInfo() == null ? null : world.getWorldInfo().getTerrainType();
 
         Search run = current;
@@ -226,8 +278,12 @@ public final class GtnhSeedCracker {
         run.dimension = world.provider.dimensionId;
         run.automatic = structs.stream().filter(obs -> !scanner.manual(obs)).limit(16).toList();
         run.attempts = pool.veins.isEmpty() ? 0 : GtnhOreSimulator.placementAttempts();
+        run.natural = scanner.naturalSamples();
+        run.useOres = run.dimension == 0 && run.natural.ores().ready();
+        run.structureFallback = GtnhSeedCrackerMath.isReadyToCrack(structs);
         status = Status.CRACKING_48;
-        statusDetail = RtsI18n.trf("gtnhrts.cracker.cracking_48",
+        statusDetail = run.useOres ? RtsI18n.zhEn("正在核对原点和周围的小矿…", "Checking small ores near the origin…")
+                : RtsI18n.trf("gtnhrts.cracker.cracking_48",
                 "Checking %d structures for candidate seeds…", structs.size());
 
         Thread t = new Thread(() -> runCrackWorker(run, structs, veins, biomes, pool, wt, onResolved),
@@ -271,29 +327,48 @@ public final class GtnhSeedCracker {
                                 List<BiomeObs> biomes, DimensionVeinPool pool, WorldType worldType,
                                 Consumer<SeedResolution> onResolved) {
         try {
-            List<Long> candidates = searchStructures(run, structs, veins, pool);
+            List<Long> candidates = run.useOres
+                    ? run.natural.ores().find(run.cancelled, run.checked, run.total) : List.of();
+            if (run.cancelled.get()) return;
+            if (run.useOres && candidates.size() != 1) {
+                synchronized (this) {
+                    if (current != run || run.cancelled.get()) return;
+                    if (!run.structureFallback) {
+                        status = candidates.isEmpty() ? Status.FAILED : Status.AMBIGUOUS;
+                        statusDetail = RtsI18n.zhEn("小矿分布不符。请在原点重扫，或补充结构。",
+                                "Small ores did not agree. Rescan at the origin or survey structures.");
+                        return;
+                    }
+                    statusDetail = RtsI18n.zhEn("小矿未能确定种子，正在检查结构…",
+                            "Small ores inconclusive. Checking structures…");
+                    run.useOres = false;
+                }
+            }
+            if (!run.useOres) candidates = searchStructures(run, structs, veins, pool);
 
-            // RWG、RTG 的群系生成不服从原版 GenLayer，不能用它们补出高 16 位。
-            boolean verify = !run.retried && run.dimension == 0 && run.terrain.allowsVanillaCheck()
-                    && !biomes.isEmpty() && usesVanillaBiomes(worldType) && !candidates.isEmpty()
+            // GT 岩体独立于地表生成器，RWG 和 RWG2 不经过原版 GenLayer。
+            boolean rocks = run.natural.stone().ready();
+            boolean vanilla = run.terrain.allowsVanillaCheck() && !biomes.isEmpty() && usesVanillaBiomes(worldType);
+            boolean verify = !run.retried && run.dimension == 0 && (rocks || vanilla) && !candidates.isEmpty()
                     && candidates.size() <= SeedResolution.MAX_CANDIDATES;
             synchronized (this) {
                 if (current != run || run.cancelled.get()) return;
                 crackedStructureSeeds = List.copyOf(candidates);
                 if (verify) {
                     status = Status.LIFTING_64;
-                    statusDetail = RtsI18n.trf("gtnhrts.cracker.lifting",
+                    statusDetail = rocks ? RtsI18n.zhEn("正在用地下岩石核验世界种子…", "Verifying world seed with rocks…")
+                            : RtsI18n.trf("gtnhrts.cracker.lifting",
                             "Checking %d candidates against %d biomes...", candidates.size(), biomes.size());
                     run.checked.set(0);
                     run.total.set(65536L * candidates.size());
                 }
             }
-            LongPredicate biomeCheck = verify ? seed -> {
-                boolean matches = matchesBiomes1710(seed, worldType, biomes);
+            LongPredicate worldCheck = verify ? seed -> {
+                boolean matches = rocks ? run.natural.stone().test(seed) : matchesBiomes1710(seed, worldType, biomes);
                 run.checked.incrementAndGet();
                 return matches;
             } : null;
-            SeedResolution result = SeedResolution.resolve(candidates, biomeCheck, run.cancelled);
+            SeedResolution result = SeedResolution.resolve(candidates, worldCheck, run.cancelled);
             synchronized (this) {
                 if (current != run || run.cancelled.get()) return;
                 TerrainProfile latest = scanner.getTerrain();
@@ -321,6 +396,17 @@ public final class GtnhSeedCracker {
                     reportMismatch(run, run.rejectedExample.get(), veins, pool);
                     return;
                 }
+                if (verify && rocks && result.kind() != SeedResolution.Kind.WORLD) {
+                    // 自定义岩体或异服样本不能作为完整种子的凭据。低位另须经独立的大矿脉核验。
+                    if (candidates.size() == 1 && checkVeins(candidates.get(0), pool).supportsSeed()) {
+                        result = new SeedResolution(SeedResolution.Kind.ORE_ONLY, candidates.get(0));
+                    } else {
+                        status = result.kind() == SeedResolution.Kind.AMBIGUOUS ? Status.AMBIGUOUS : Status.FAILED;
+                        statusDetail = RtsI18n.zhEn("岩石未能核实种子。请补充样本或检查世界生成设置。",
+                                "Rock check inconclusive. Gather more samples or check world generation.");
+                        return;
+                    }
+                }
                 if (verify && result.kind() == SeedResolution.Kind.NO_MATCH) {
                     status = Status.FAILED;
                     statusDetail = RtsI18n.zhEn("低位有候选，但群系核验失败，请核对服务器地形设置。",
@@ -343,7 +429,7 @@ public final class GtnhSeedCracker {
                     if (result.kind() == SeedResolution.Kind.ORE_ONLY && (!evidence.supportsSeed()
                             || (run.retried && evidence.checked() < REVIEW_VEINS))) {
                         status = Status.AMBIGUOUS;
-                        statusDetail = RtsI18n.zhEn("结构候选尚未通过核验，请再扫描附近矿脉。",
+                        statusDetail = RtsI18n.zhEn("候选尚未通过核验，请再扫描附近矿脉。",
                                 "Found a low-bit candidate. Survey more veins and retry.");
                         return;
                     }
@@ -437,7 +523,7 @@ public final class GtnhSeedCracker {
             case WORLD -> {
                 crackedSeed64 = result.seed();
                 status = Status.CRACKED;
-                statusDetail = RtsI18n.zhEn("群系核验通过，世界种子 ", "Verified world seed ") + result.seed();
+                statusDetail = RtsI18n.zhEn("世界种子已核验 ", "Verified world seed ") + result.seed();
             }
             case ORE_ONLY -> {
                 status = Status.ORE_ONLY;
