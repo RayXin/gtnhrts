@@ -198,10 +198,11 @@ final class MachineRefillE2E {
             if (!GtE2EScenario.placeGtMachine(world, player, machine, item.get(1))) {
                 throw new IllegalStateException("Could not place " + item);
             }
-            // The reduced GT5U dev mod set registers a circuit-4 recipe with no item and no output.
-            // Enable this test assembler only after four actual rods reach the input.
+            // The reduced mod set includes an empty circuit-4 recipe. Hold back EU until the rods
+            // arrive so the switch stays on and RTS can safely load this test assembler.
             if (assembler) {
-                ((IGregTechTileEntity) world.getTileEntity(machine.x, machine.y, machine.z)).disableWorking();
+                var tile = (IGregTechTileEntity) world.getTileEntity(machine.x, machine.y, machine.z);
+                tile.decreaseStoredEnergyUnits(tile.getStoredEU(), false);
             }
             player.inventory.clearInventory(null, -1);
             player.inventory.setInventorySlotContents(11, ItemKeyAdapter.toStack(input, inCursorSuite() ? 3 : carriedAtStart));
@@ -220,9 +221,6 @@ final class MachineRefillE2E {
             var world = DimensionManager.getWorld(0);
             var player = (EntityPlayer) world.playerEntities.get(0);
             var tile = (IGregTechTileEntity) world.getTileEntity(machine.x, machine.y, machine.z);
-            if (tile.getStoredEU() < tile.getEUCapacity() / 2) {
-                tile.increaseStoredEnergyUnits(tile.getEUCapacity() - tile.getStoredEU(), true);
-            }
             var stack = ((IInventory) world.getTileEntity(chest.x, chest.y, chest.z)).getStackInSlot(2);
             int balance = stack != null && ItemKeyAdapter.stackMatches(stack, input) ? stack.stackSize : 0;
             var open = player.openContainer;
@@ -257,7 +255,8 @@ final class MachineRefillE2E {
             if (trial == Trial.SILENT_DELIVERY && (balance != 16 || machineVisits > 1))
                 throw new IllegalStateException("Silent delivery used spares or reopened the machine: "
                         + balance + " spare rods, " + machineVisits + " visits");
-            if (assembler && !tile.isAllowedToWork()) {
+            boolean supplyEnergy = !assembler;
+            if (assembler) {
                 var gt = (MTEBasicMachine) tile.getMetaTileEntity();
                 int rods = 0;
                 for (int i = 0; i < gt.getSizeInventory(); i++) {
@@ -265,14 +264,17 @@ final class MachineRefillE2E {
                     if (item != null && ItemKeyAdapter.stackMatches(item, input)) rods += item.stackSize;
                 }
                 if (trial == Trial.SILENT_DELIVERY) {
-                    // Observe the real deficit before enabling GT. Do not send packets or move
+                    // Observe the real deficit before supplying EU. Do not send packets or move
                     // items here: only the live execution code can discover and deliver rod #4.
                     firstLoad |= rods == 3 && carried == 1 && cursorEmpty;
                     toppedUp |= firstLoad && rods == 4 && carried == 0 && cursorEmpty;
                 } else firstLoad |= removed && balance == 16 && rods == 1;
-                if (rods == carriedAtStart) tile.enableWorking();
-            } else if (!assembler) {
+                supplyEnergy = rods == carriedAtStart;
+            } else {
                 firstLoad |= removed && balance == 16 && tile.isActive();
+            }
+            if (supplyEnergy && tile.getStoredEU() < tile.getEUCapacity() / 2) {
+                tile.increaseStoredEnergyUnits(tile.getEUCapacity() - tile.getStoredEU(), true);
             }
             sample = new Sample(balance, carried, count(player, output), machineVisits, chestVisits,
                     removed, firstLoad, toppedUp, cursorEmpty, open == player.inventoryContainer);
