@@ -18,10 +18,36 @@ public final class ProductionQueue {
     // 物品键都以 @数字 结尾。把全局模式放入规划快照，防止缓存和后台任务混用两种规则。
     private boolean requirePatterns;
     static final String MANUAL_TREE_KEY = "gtnhrts.manual-tree";
+    // 沿用已保存的物品规则键。旧值 1/0 分别为只用现货、允许补做，不能按新复选框反转。
     private static final String STOCK_ONLY = "gtnhrts.stock-only/";
+    private static final String MAKE_NEW = "make-new";
     private static final String PAUSED = "gtnhrts.paused/";
     /** 本单开工时直接取用的库存。只用于恢复，不能写回玩家的样板。 */
     public static final String ORDER_STOCK = "gtnhrts.order-stock";
+
+    /** 仅对本次补方放开“仅样板”，保留现货规则、手选和已有样板。 */
+    public Map<String, String> recipeSearchPins(QueueEntry row) {
+        var pins = new LinkedHashMap<>(getEffectivePinnedRecipes(row));
+        pins.remove(MANUAL_TREE_KEY);
+        return pins;
+    }
+
+    public static Map<String, String> missingChoices(ProductionPlan plan, Map<String, String> pins) {
+        var choices = new LinkedHashMap<String, String>();
+        if (plan.rootTree == null) return choices;
+        var pending = new java.util.ArrayDeque<RecipeTreeNode>();
+        pending.add(plan.rootTree);
+        while (!pending.isEmpty()) {
+            var node = pending.remove();
+            pending.addAll(node.children);
+            var item = node == plan.rootTree ? plan.target : node.item;
+            if (node.recipe == null || item == null || stockOnly(pins, item)
+                    || lookupPinnedValue(pins, item) != null) continue;
+            String pin = PinnedRecipeSpec.encodeIndexedChoice(node.recipe.physical());
+            if (pin != null && !pin.isBlank()) choices.putIfAbsent(item.canonicalKey(), pin);
+        }
+        return choices;
+    }
 
     public static boolean stockOnly(Map<String, String> pins, ItemKey item) {
         if (pins == null || item == null) return false;
@@ -32,6 +58,24 @@ public final class ProductionQueue {
     private static boolean stockRule(Map<String, String> pins, String key) {
         String rule = pins.get(STOCK_ONLY + key);
         return "1".equals(rule) || ORDER_STOCK.equals(rule) || "1".equals(pins.get(PAUSED + key));
+    }
+
+    public static boolean useStock(Map<String, String> pins, ItemKey item) {
+        if (pins == null || item == null || stockOnly(pins, item)) return true;
+        return !MAKE_NEW.equals(pins.get(STOCK_ONLY + item.canonicalKey()))
+                && (item.meta == ItemKey.WILDCARD_META
+                || !MAKE_NEW.equals(pins.get(STOCK_ONLY + item.registryId + "@" + ItemKey.WILDCARD_META)));
+    }
+
+    public static java.util.Set<ItemKey> freshInputs(Map<String, String> pins) {
+        if (pins == null || !pins.containsValue(MAKE_NEW)) return java.util.Set.of();
+        var items = new java.util.LinkedHashSet<ItemKey>();
+        pins.forEach((key, value) -> {
+            if (!MAKE_NEW.equals(value) || !key.startsWith(STOCK_ONLY)) return;
+            ItemKey item = ItemKey.fromCanonicalKey(key.substring(STOCK_ONLY.length()));
+            if (item != null && !stockOnly(pins, item)) items.add(item);
+        });
+        return items;
     }
 
     /** 供队列预览与恢复规划共享的在途/暂停订单分支上下文（零 Minecraft 依赖）。 */
@@ -46,10 +90,100 @@ public final class ProductionQueue {
         private int count;
         private String pinnedRecipeOverride;
         private boolean manualTree;
+        // A nested component tree edits the original saved tree, even before this component has a pattern.
+        private ItemKey editorRoot;
         private List<ToolReplacement> replacements = List.of();
         private final Map<String, String> routePins = new LinkedHashMap<>();
         private final java.util.Set<String> clearedRouteKeys = new java.util.LinkedHashSet<>();
         private volatile ProductionPlan lastPlan;
+        private long editVersion;
+        private final java.util.Set<String> automatic = new java.util.LinkedHashSet<>();
+
+        private Map<ItemKey, Integer> kitTargets = Map.of();
+        private List<String> kitSettings = List.of();
+        private String kitSnapshot;
+
+        public boolean isKit() { return !kitTargets.isEmpty(); }
+        public Map<ItemKey, Integer> kitTargets() { return kitTargets; }
+        List<String> kitSettings() { return kitSettings; }
+        public Map<ItemKey, Integer> manufacturingTargets() {
+            return isKit() ? kitTargets : Map.of(target, 1);
+        }
+
+        public void setKitTargets(Map<ItemKey, Integer> targets) { setKit(targets, List.of()); }
+
+        void setKit(Map<ItemKey, Integer> targets, List<String> settings) {
+            if (isToolUpgrade() || INSTANCE.executing.test(this)) return;
+            if (targets.isEmpty() || targets.equals(Map.of(target, 1))) targets = Map.of();
+            var saved = KitItem.save(targets);
+            kitTargets = KitItem.restore(saved);
+            kitSnapshot = saved == null ? null : QUEUE_JSON.toJson(saved);
+            kitSettings = List.copyOf(settings);
+            editVersion++;
+            lastPlan = null;
+        }
+
+        private Map<String, String> withKit(Map<String, String> pins) {
+            if (!isKit() && !pins.containsKey(KIT)) return pins;
+            var result = new LinkedHashMap<>(pins);
+            if (isKit()) result.put(KIT, kitSnapshot);
+            else result.remove(KIT);
+            return Collections.unmodifiableMap(result);
+        }
+
+        /** Independent part drafts remember the parent's overrides, including unexpanded branches. */
+        public QueueEntry partDraft(ItemKey item, int amount, RecipeTreeNode root) {
+            var child = new QueueEntry(item, null, amount);
+            child.editorRoot = editorRoot == null ? target : editorRoot;
+            child.routePins.putAll(routePins);
+            child.automatic.addAll(automatic);
+            child.clearedRouteKeys.addAll(clearedRouteKeys);
+            if (pinnedRecipeOverride != null) child.routePins.putIfAbsent(target.canonicalKey(), pinnedRecipeOverride);
+            if (root != null) inheritBranch(this, child, root, false);
+            return child;
+        }
+
+        public void mergePartEdits(QueueEntry before, QueueEntry after) {
+            if (after == null || !before.target.equals(after.target) || INSTANCE.executing.test(this)) return;
+            if (!java.util.Objects.equals(before.pinnedRecipeOverride, after.pinnedRecipeOverride))
+                setRoutePin(after.target, after.pinnedRecipeOverride);
+            var keys = new java.util.LinkedHashSet<>(before.routePins.keySet());
+            keys.addAll(after.routePins.keySet());
+            keys.addAll(after.clearedRouteKeys);
+            for (var key : keys) {
+                var pin = after.routePins.get(key);
+                if (java.util.Objects.equals(before.routePins.get(key), pin)
+                        && before.clearedRouteKeys.contains(key) == after.clearedRouteKeys.contains(key)
+                        && before.automatic.contains(key) == after.automatic.contains(key)) continue;
+                if (key.equals(target.canonicalKey())) pinnedRecipeOverride = null;
+                if (pin == null) routePins.remove(key);
+                else routePins.put(key, pin);
+                if (after.automatic.contains(key)) automatic.add(key);
+                else automatic.remove(key);
+                if (after.clearedRouteKeys.contains(key)) clearedRouteKeys.add(key);
+                else clearedRouteKeys.remove(key);
+                editVersion++;
+                lastPlan = null;
+            }
+        }
+
+        public long editVersion() { return editVersion; }
+        java.util.Set<String> automaticKeys() { return java.util.Set.copyOf(automatic); }
+
+        // 保留原有的现货规则。只有玩家明确选方时才把对应自动选择升级为手选。
+        public boolean applyRecommendations(long expectedVersion, Map<String, String> choices) {
+            if (editVersion != expectedVersion || isToolUpgrade() || choices.isEmpty()) return false;
+            for (String key : choices.keySet()) {
+                if (routePins.containsKey(key) && !automatic.contains(key)
+                        || pinnedRecipeOverride != null && target.canonicalKey().equals(key)) return false;
+            }
+            routePins.putAll(choices);
+            automatic.addAll(choices.keySet());
+            clearedRouteKeys.removeAll(choices.keySet());
+            editVersion++;
+            lastPlan = null;
+            return true;
+        }
 
         public static final int MAX_SOLID_COUNT = 9999;
         public static final int MAX_FLUID_COUNT = 1_000_000;
@@ -82,9 +216,14 @@ public final class ProductionQueue {
         /** 修改数量时独立试算，保留本单的成品和分支选择，不影响原订单的数量、缓存及锁定状态。 */
         public QueueEntry previewWithCount(int amount) {
             var preview = new QueueEntry(target, iconStack, isToolUpgrade() ? 1 : amount, pinnedRecipeOverride);
+            preview.kitTargets = kitTargets;
+            preview.kitSettings = kitSettings;
+            preview.kitSnapshot = kitSnapshot;
             preview.manualTree = manualTree;
+            preview.editorRoot = editorRoot;
             preview.replacements = replacements;
             preview.routePins.putAll(routePins);
+            preview.automatic.addAll(automatic);
             preview.clearedRouteKeys.addAll(clearedRouteKeys);
             return preview;
         }
@@ -108,7 +247,7 @@ public final class ProductionQueue {
         }
 
         private boolean canMerge(ItemKey key) {
-            return !manualTree && !isToolUpgrade() && pinnedRecipeOverride == null && routePins.isEmpty() && target.equals(key);
+            return !isKit() && !manualTree && !isToolUpgrade() && pinnedRecipeOverride == null && routePins.isEmpty() && target.equals(key);
         }
 
         public void setCount(int count) {
@@ -120,6 +259,7 @@ public final class ProductionQueue {
             int next = Math.max(1, Math.min(maxAllowedCount(target), count));
             if (next == this.count) return;
             this.count = next;
+            editVersion++;
             lastPlan = null;
         }
 
@@ -147,6 +287,7 @@ public final class ProductionQueue {
             }
             if (java.util.Objects.equals(next, pinnedRecipeOverride)) return;
             pinnedRecipeOverride = next;
+            editVersion++;
             lastPlan = null;
         }
 
@@ -164,8 +305,23 @@ public final class ProductionQueue {
             String key = item.canonicalKey();
             clearedRouteKeys.remove(key);
             routePins.remove(key);
+            automatic.remove(key);
+            editVersion++;
             routePins.put(STOCK_ONLY + key, enabled ? "1" : "0");
             lastPlan = null;
+        }
+
+        /** 只改本单材料的取用方式。重新勾选仍沿用刚选好的做法补缺。 */
+        public void setUseStock(ItemKey item, boolean enabled) {
+            if (item == null || item.equals(target) || isToolUpgrade()) return;
+            editVersion++;
+            routePins.put(STOCK_ONLY + item.canonicalKey(), enabled ? "0" : MAKE_NEW);
+            lastPlan = null;
+        }
+
+        /** 树、NEI 和改用料共用入口。选方只指定缺口的做法，使用库存由独立开关决定。 */
+        public void selectRecipe(ItemKey item, String pin) {
+            setRoutePin(item, pin);
         }
 
         /** 同一订单中，同种物品共用一条手选路线。清除后按当前模式决定是否自动补全。 */
@@ -174,6 +330,8 @@ public final class ProductionQueue {
             if (item.equals(target)) setPinnedRecipeOverride(null);
             String key = item.canonicalKey();
             pin = normalizePin(pin);
+            editVersion++;
+            automatic.remove(key);
             boolean hadCleared = clearedRouteKeys.contains(key);
             String previous;
             if (pin == null) {
@@ -183,7 +341,10 @@ public final class ProductionQueue {
                 previous = routePins.put(key, pin);
                 clearedRouteKeys.remove(key);
             }
-            if (routePins.remove(STOCK_ONLY + key) != null || !java.util.Objects.equals(previous, pin)
+            // 选方可解除旧样板的“只用库存”，但不能撤销玩家明确选择的“全部制作”。
+            String rule = STOCK_ONLY + key;
+            boolean clearedStockOnly = !MAKE_NEW.equals(routePins.get(rule)) && routePins.remove(rule) != null;
+            if (clearedStockOnly || !java.util.Objects.equals(previous, pin)
                     || (pin == null && !hadCleared)) {
                 lastPlan = null;
             }
@@ -227,18 +388,65 @@ public final class ProductionQueue {
         com.google.gson.JsonElement history;
     }
 
+    // Like tool upgrades, the order travels in the immutable planning snapshot, never in the pattern library.
+    private static final String KIT = "gtnhrts.multiblock-kit";
+
+    public static boolean isKit(Map<String, String> pins) {
+        return pins != null && pins.containsKey(KIT);
+    }
+
+    public static Map<ItemKey, Integer> kitTargets(Map<String, String> pins) {
+        if (!isKit(pins)) return Map.of();
+        return KitItem.restore(QUEUE_JSON.fromJson(pins.get(KIT), KitItem[].class));
+    }
+
+    private static final class KitItem {
+        String key, name;
+        java.util.Set<String> tags;
+        int quantity;
+
+        static KitItem[] save(Map<ItemKey, Integer> items) {
+            if (items.isEmpty()) return null;
+            return items.entrySet().stream().map(entry -> {
+                var saved = new KitItem();
+                saved.key = entry.getKey().canonicalKey();
+                saved.name = entry.getKey().displayName;
+                saved.tags = entry.getKey().oreTags;
+                saved.quantity = entry.getValue();
+                return saved;
+            }).toArray(KitItem[]::new);
+        }
+
+        static Map<ItemKey, Integer> restore(KitItem[] saved) {
+            if (saved == null) return Map.of();
+            var result = new LinkedHashMap<ItemKey, Integer>();
+            for (var part : saved) {
+                var k = ItemKey.fromCanonicalKey(part.key);
+                if (k == null || !k.canonicalKey().equals(part.key) || part.quantity <= 0
+                        || part.quantity > Integer.MAX_VALUE / QueueEntry.MAX_SOLID_COUNT || result.containsKey(k))
+                    throw new IllegalArgumentException("Invalid kit part");
+                result.put(new ItemKey(k.registryId, k.meta, part.name, part.tags), part.quantity);
+            }
+            return Collections.unmodifiableMap(result);
+        }
+    }
+
     static final class SavedEntry {
+        KitItem[] kitTargets;
+        List<String> kitSettings;
         String id, target, display, override;
         java.util.Set<String> tags;
         int count;
         boolean manual;
         Map<String, String> pins = new LinkedHashMap<>();
-        List<String> cleared;
+        List<String> cleared, automatic;
         List<String> results = new ArrayList<>(), upgrades = new ArrayList<>();
 
         SavedEntry() {}
 
         SavedEntry(QueueEntry entry) {
+            kitTargets = KitItem.save(entry.kitTargets);
+            if (!entry.kitSettings.isEmpty()) kitSettings = entry.kitSettings;
             id = entry.entryId;
             target = entry.target.canonicalKey();
             display = entry.target.displayName;
@@ -247,6 +455,7 @@ public final class ProductionQueue {
             manual = entry.manualTree;
             override = entry.pinnedRecipeOverride;
             pins.putAll(entry.routePins);
+            if (!entry.automatic.isEmpty()) automatic = new ArrayList<>(entry.automatic);
             if (!entry.clearedRouteKeys.isEmpty()) cleared = new ArrayList<>(entry.clearedRouteKeys);
             for (var replacement : entry.replacements) {
                 results.add(replacement.result().canonicalKey());
@@ -260,8 +469,14 @@ public final class ProductionQueue {
                     || !target.equals(key.canonicalKey()) || count <= 0 || count > QueueEntry.maxAllowedCount(key)
                     || upgrades.size() > 4 || upgrades.size() != results.size()) return null;
             var entry = new QueueEntry(id, new ItemKey(key.registryId, key.meta, display, tags), null, count, override);
+            entry.kitTargets = KitItem.restore(kitTargets);
+            if (kitTargets != null) entry.kitSnapshot = QUEUE_JSON.toJson(kitTargets);
+            if (kitSettings != null) entry.kitSettings = List.copyOf(kitSettings);
             entry.manualTree = manual;
             if (pins != null) pins.forEach((k, v) -> { if (k != null && normalizePin(v) != null) entry.routePins.put(k, v); });
+            if (automatic != null) {
+                for (String k : automatic) if (entry.routePins.containsKey(k)) entry.automatic.add(k);
+            }
             if (cleared != null) {
                 for (String ck : cleared) {
                     if (ck != null && !ck.isBlank()) entry.clearedRouteKeys.add(ck);
@@ -452,8 +667,51 @@ public final class ProductionQueue {
                 .anyMatch(p -> step.successfulRouteSignature().equals(PinnedRecipeSpec.recipeIdentityOf(p.pin())));
     }
 
+    /** Compare the complete choice, including locked ingredients, against all variants of this product. */
+    public boolean hasPattern(ItemKey item, String pin) {
+        if (item == null || pin == null) return false;
+        String key = item.canonicalKey();
+        return patternChoices().stream().anyMatch(p -> key.equals(p.key()) && RecipePatterns.same(pin, p.pin()));
+    }
+
     public boolean savePattern(ItemKey item, String pin) {
         return item != null && pin != null && savePatterns(Map.of(item, pin));
+    }
+
+    public enum TreeSelection { TEMPORARY, SAVED, SAVE_FAILED, IGNORED }
+
+    public boolean updatesTreePattern(QueueEntry entry, ItemKey item) {
+        var local = manualPins();
+        return local.containsKey(entry.target.canonicalKey()) || local.containsKey(item.canonicalKey())
+                || entry.editorRoot != null && local.containsKey(entry.editorRoot.canonicalKey());
+    }
+
+    /** Only explicit edits in a tree reach here. Previews, automatic choices and quantity changes never write. */
+    public TreeSelection selectTreeRecipe(QueueEntry entry, ItemKey item, String pin) {
+        if (entry == null || item == null || normalizePin(pin) == null || executing.test(entry)
+                || entry.isToolUpgrade()) return TreeSelection.IGNORED;
+        if (!updatesTreePattern(entry, item)) {
+            entry.selectRecipe(item, pin);
+            return TreeSelection.TEMPORARY;
+        }
+        Map<ItemKey, String> batch = new LinkedHashMap<>();
+        batch.put(item, pin);
+        // A recipe selection explicitly releases this ingredient from the saved "stock only" list.
+        var local = manualPins();
+        var parents = entry.editorRoot == null ? List.of(entry.target) : List.of(entry.editorRoot, entry.target);
+        for (var parent : parents) {
+            if (parent.equals(item)) continue;
+            String old = local.get(parent.canonicalKey());
+            var only = new java.util.LinkedHashSet<>(PinnedRecipeSpec.stockOnlyInputs(old));
+            if (only.remove(item.canonicalKey())) batch.put(parent, PinnedRecipeSpec.withStockOnlyInputs(old, only));
+        }
+        if (!savePatterns(batch)) {
+            entry.selectRecipe(item, pin);
+            return TreeSelection.SAVE_FAILED;
+        }
+        entry.setRoutePin(item, null);
+        entry.setLastPlan(null);
+        return TreeSelection.SAVED;
     }
 
     /** 显式保存当前节点和这条分支中本单手选的步骤，成功后才解除对应的临时选择。 */
@@ -516,7 +774,10 @@ public final class ProductionQueue {
         if (current && !collectManualInputs(entry, node, batch)) return 0;
         if (!savePatterns(batch, confirmedDeletes)) return 0;
         for (ItemKey item : batch.keySet()) entry.setRoutePin(item, null);
-        for (ItemKey item : edited) entry.routePins.remove(STOCK_ONLY + item.canonicalKey());
+        for (ItemKey item : edited) {
+            String key = STOCK_ONLY + item.canonicalKey();
+            if (!MAKE_NEW.equals(entry.routePins.get(key))) entry.routePins.remove(key);
+        }
         entry.setLastPlan(null);
         return batch.size();
     }
@@ -736,19 +997,113 @@ public final class ProductionQueue {
 
     /** A detached tree stays out of the queue until confirmation. Revalidate against earlier orders on entry. */
     public int enqueueDraft(QueueEntry draft) {
+        return enqueueDraft(draft, true);
+    }
+
+    public int enqueueDraft(QueueEntry draft, boolean manualTree) {
+        return enqueueDraft(draft, manualTree, false);
+    }
+
+    public int enqueueDraft(QueueEntry draft, boolean manualTree, boolean pinToTop) {
         if (draft == null || draft.target == null || draft.isToolUpgrade() || findByEntryId(draft.entryId) != null)
             return -1;
-        draft.manualTree = true;
+        draft.editorRoot = null;
+        draft.manualTree = manualTree;
         draft.setLastPlan(null);
-        entries.add(draft);
-        selectedIndex = entries.size() - 1;
+        int index = pinToTop ? 0 : entries.size();
+        while (index < entries.size() && isEntryProtected(index)) index++;
+        entries.add(index, draft);
+        selectedIndex = index;
+        invalidateFrom(index + 1);
         return selectedIndex;
+    }
+
+    /** Insert a separate order without changing the parent's count, pins or running plan. */
+    public QueueEntry enqueueChild(QueueEntry parent, RecipeTreeNode root, ItemKey target) {
+        return enqueueChild(parent, root, target, null);
+    }
+
+    public QueueEntry enqueueChild(QueueEntry parent, RecipeTreeNode root, ItemKey target, RecipeTreeNode selected) {
+        int count = childDemand(root, target);
+        if (count == 0 || parent != null && parent.target.equals(target)) return null;
+        var child = branch(parent, root, target, count, selected);
+        int index = entries.indexOf(parent);
+        if (index < 0) index = entries.size();
+        while (index < entries.size() && executing.test(entries.get(index))) index++;
+        entries.add(index, child);
+        selectedIndex = index;
+        invalidateFrom(index + 1);
+        return child;
+    }
+
+    /** The constructor clamps the fallback quantity, including fully stocked branches. */
+    public static QueueEntry childDraft(QueueEntry parent, RecipeTreeNode root, RecipeTreeNode node) {
+        if (node == null || root == null || node == root || node.item == null || node.item.equals(root.item))
+            return null;
+        int demand = childDemand(root, node.item);
+        var draft = branch(parent, root, node.item, demand > 0 ? demand : node.requiredCount, node);
+        if (parent != null) draft.editorRoot = parent.editorRoot == null ? parent.target : parent.editorRoot;
+        return draft;
+    }
+
+    private static QueueEntry branch(QueueEntry parent, RecipeTreeNode root, ItemKey target, int count,
+                                     RecipeTreeNode selected) {
+        var child = new QueueEntry(target, null, count);
+        if (parent != null) child.manualTree = parent.manualTree;
+        // One pin per item. If repeated occurrences use different routes, the clicked branch wins.
+        if (selected != null && target.equals(selected.item)) inheritBranch(parent, child, selected, true);
+        inheritBranch(parent, child, root, false);
+        return child;
+    }
+
+    public static int childDemand(RecipeTreeNode root, ItemKey target) {
+        if (root == null || target == null || target.equals(root.item)) return 0;
+        return childDemands(root).getOrDefault(target, 0);
+    }
+
+    public static Map<ItemKey, Integer> childDemands(RecipeTreeNode root) {
+        if (root == null) return Map.of();
+        var totals = new java.util.HashMap<ItemKey, Integer>();
+        var pending = new java.util.ArrayDeque<>(root.children);
+        while (!pending.isEmpty()) {
+            var node = pending.removeFirst();
+            // A batch can overproduce. Only count demand still unpaid at this occurrence.
+            long net = (long) node.requiredCount - node.fromStockCount - node.fromEarlierStages;
+            if (net > 0 && node.item != null && !node.item.equals(root.item)) {
+                long total = net + totals.getOrDefault(node.item, 0);
+                totals.put(node.item, (int) Math.min(total, QueueEntry.maxAllowedCount(node.item)));
+            }
+            pending.addAll(node.children);
+        }
+        return totals;
+    }
+
+    private static void inheritBranch(QueueEntry source, QueueEntry child, RecipeTreeNode node, boolean inside) {
+        inside |= child.target.equals(node.item);
+        if (inside && node.item != null) {
+            String key = node.item.canonicalKey();
+            if (source != null && !node.item.equals(child.target) && source.routePins.containsKey(STOCK_ONLY + key))
+                child.routePins.put(STOCK_ONLY + key, source.routePins.get(STOCK_ONLY + key));
+            if (source != null && source.routePins.containsKey(key)) {
+                child.routePins.put(key, source.routePins.get(key));
+                if (source.automatic.contains(key)) child.automatic.add(key);
+            } else if (source != null && source.clearedRouteKeys.contains(key)) {
+                child.clearedRouteKeys.add(key);
+            } else if (node.recipe != null && !"1".equals(child.routePins.get(STOCK_ONLY + key))
+                    && !child.routePins.containsKey(key)) {
+                String pin = PinnedRecipeSpec.encodeIndexedChoice(node.recipe.physical());
+                String focused = PinnedRecipeSpec.patternFromTree(node, pin);
+                child.routePins.put(key, focused == null ? pin : focused);
+                child.automatic.add(key);
+            }
+        }
+        for (var input : node.children) inheritBranch(source, child, input, inside);
     }
 
     /** 每棵手动树独占一单，入口带来的配方也可以通过节点菜单更换。 */
     public int addManualTreeEntry(ItemKey key, ItemStack iconStack, int count, String pin) {
         if (key == null || count <= 0) return -1;
-        // 入口和树中指定的做法都只属于本单，显式保存时才会写入样板库。
+        // 仅打开预览或加入队列不会改写样板。
         QueueEntry entry = new QueueEntry(key, iconStack, count, pin);
         entry.manualTree = true;
         // 第一层不需要查询库存或工作站。即使前一单仍在规划，玩家也能立即选根配方。
@@ -827,8 +1182,8 @@ public final class ProductionQueue {
                         recovery.confirmedRecipes(), recovery.committedRecipes());
             }
         }
-        return planningPins(entry == null ? patterns() : manualPinsFor(entry),
-                entry != null && entry.target != null && entry.hasRoutePin(entry.target) ? entry.target : null);
+        return entry == null ? planningPins(patterns()) : entry.withKit(planningPins(manualPinsFor(entry),
+                entry != null && entry.target != null && entry.hasRoutePin(entry.target) ? entry.target : null));
     }
 
     /**
@@ -924,7 +1279,8 @@ public final class ProductionQueue {
                 }
             }
         }
-        return planningPins(merged, explicitProduct);
+        var pins = planningPins(merged, explicitProduct);
+        return entry == null ? pins : entry.withKit(pins);
     }
 
     private static void overlayRecoveryBranchPins(Map<String, String> target, Map<String, String> branchPins) {
@@ -983,12 +1339,16 @@ public final class ProductionQueue {
     private Map<String, String> manualPinsFor(QueueEntry entry) {
         if (!entry.isToolUpgrade() && entry.pinnedRecipeOverride == null && entry.routePins.isEmpty())
             return withStockRules(patterns(), entry.target, Map.of());
-        // 自动和手动树使用同一套样板。本单手选只覆盖当前订单。
+        // 未存样板的草稿及从入口带入的选择可临时覆盖已有做法。
         Map<String, String> manual = new LinkedHashMap<>(patterns());
         if (entry.target != null && entry.pinnedRecipeOverride != null) {
             manual.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
         }
-        entry.routePins.forEach((key, value) -> { if (!key.startsWith(STOCK_ONLY)) manual.put(key, value); });
+        entry.routePins.forEach((key, value) -> {
+            if (key.startsWith(STOCK_ONLY)) return;
+            if (entry.automatic.contains(key)) manual.putIfAbsent(key, value);
+            else manual.put(key, value);
+        });
         for (ToolReplacement step : entry.replacements) manual.put(step.result().canonicalKey(), step.recipeId());
         return withStockRules(manual, entry.target, entry.routePins);
     }
@@ -1004,12 +1364,15 @@ public final class ProductionQueue {
             else keys.remove(key.substring(STOCK_ONLY.length()));
         });
         keys.remove(target.canonicalKey());
-        if (keys.isEmpty()) return pins;
+        if (keys.isEmpty() && !edits.containsValue(MAKE_NEW)) return pins;
         var result = new LinkedHashMap<>(pins);
         for (String key : keys) {
             result.remove(key);
             result.put(STOCK_ONLY + key, "1");
         }
+        edits.forEach((key, value) -> {
+            if (key.startsWith(STOCK_ONLY) && MAKE_NEW.equals(value)) result.put(key, value);
+        });
         return result;
     }
 
@@ -1061,10 +1424,14 @@ public final class ProductionQueue {
 
     /** Return the edge of the pending group without changing the position of an active order. */
     public int pendingEdge(int index, boolean first) {
-        if (index < 0 || index >= entries.size() || executing.test(entries.get(index))) return index;
+        if (isEntryProtected(index)) return index;
         int step = first ? -1 : 1;
         while (canMoveEntry(index, index + step)) index += step;
         return index;
+    }
+
+    public boolean isEntryProtected(int index) {
+        return index < 0 || index >= entries.size() || executing.test(entries.get(index));
     }
 
     public boolean canMoveEntry(int fromIndex, int toIndex) {
@@ -1225,31 +1592,32 @@ public final class ProductionQueue {
      * Records an NEI {@code [S]} recipe resolution for {@code pending} (and {@code actualOutput} when the
      * selected card produces a concrete subtype or smeltery fluid variant of {@code pending}).
      */
-    public void pinRecipeResolution(ItemKey pending,
+    public TreeSelection pinRecipeResolution(ItemKey pending,
                                     ItemKey actualOutput,
                                     String pinForPending,
                                     String pinForActual) {
-        if (pending == null || normalizePin(pinForPending) == null) return;
+        if (pending == null || normalizePin(pinForPending) == null) return TreeSelection.IGNORED;
         if (pendingResolutionEntry != null) {
             QueueEntry entry = pendingResolutionEntry;
             int index = entries.indexOf(entry);
-            if (!canResolve(pending) || (index < 0 && entry != lastDiagnosticEntry && !resolvingDraft)) return;
+            if (!canResolve(pending) || (index < 0 && entry != lastDiagnosticEntry && !resolvingDraft))
+                return TreeSelection.IGNORED;
             // 只记录树里点击的目标。通配元数据和同名流体由 lookupPinnedValue 映射，避免撤销时残留第二条锁。
-            entry.setRoutePin(pending, pinForPending);
-            invalidateAfter(entry);
-            return;
+            var result = selectTreeRecipe(entry, pending, pinForPending);
+            if (result != TreeSelection.IGNORED) invalidateAfter(entry);
+            return result;
         }
         // 旧诊断入口直接提交目标配方，没有 beginRecipeResolution 上下文。
-        // 只有唯一的缺料单可接收它，不能改写全局设置或同名的其他订单。
+        // 只有唯一的缺料单可接收这次选择。
         if (pendingResolutionKey == null && entries.isEmpty() && lastDiagnosticEntry != null
                 && pending.equals(lastDiagnosticEntry.target)) {
-            lastDiagnosticEntry.setRoutePin(pending, pinForPending);
-            return;
+            return selectTreeRecipe(lastDiagnosticEntry, pending, pinForPending);
         }
         pinRecipe(pending, pinForPending);
         if (actualOutput != null && !actualOutput.equals(pending) && normalizePin(pinForActual) != null) {
             pinRecipe(actualOutput, pinForActual);
         }
+        return normalizePin(pinForPending).equals(patternFor(pending)) ? TreeSelection.SAVED : TreeSelection.SAVE_FAILED;
     }
 
     public void clearPinnedRecipes() { library.clearLocal(); }
@@ -1279,7 +1647,7 @@ public final class ProductionQueue {
         this.pendingResolutionGuiSeen = false;
     }
 
-    /** A recipe selected in NEI belongs to this detached tree only. */
+    /** Keep a reference to the detached tree while the player chooses a recipe in NEI. */
     public void beginDraftResolution(QueueEntry entry, ItemKey item, ItemStack stack) {
         if (entry == null || item == null || entries.contains(entry)) return;
         beginRecipeResolution(entry, item, stack);
@@ -1423,9 +1791,32 @@ public final class ProductionQueue {
         }
     }
 
+    public static Map<ItemKey, Integer> reservedForShortage(ProductionPlan plan) {
+        Map<ItemKey, Integer> reserve = new LinkedHashMap<>();
+        if (plan != null && plan.rootTree != null) {
+            // 缺工具或耐久不足时还没有投料。单独缺工具的诊断分支不能占走后单能用的原料。
+            if (!plan.success && plan.rootTree.children.stream().anyMatch(child -> child.catalyst && child.missing)
+                    && plan.rootTree.children.stream().noneMatch(child -> !child.catalyst && child.missing))
+                return reserve;
+            for (var child : plan.rootTree.children) keepStock(child, reserve);
+        }
+        return reserve;
+    }
+
+    private static void keepStock(RecipeTreeNode node, Map<ItemKey, Integer> reserve) {
+        int actual = node.fromStockCount;
+        if (actual > 0 && !node.catalyst && node.item != null)
+            reserve.merge(node.item, actual, (a, b) -> (int) Math.min(Integer.MAX_VALUE, (long) a + b));
+        for (var child : node.children) keepStock(child, reserve);
+    }
+
     /** 队列预览和逐单规划共用一份余量。工具仍可复用，但不能把同几次耐久分给两个订单。 */
     public static void reservePlan(Map<ItemKey, Integer> workingStock, ProductionPlan plan) {
-        if (plan == null || !plan.success || workingStock == null || workingStock.isEmpty()) return;
+        if (plan == null || workingStock == null || workingStock.isEmpty()) return;
+        if (!plan.success) {
+            deductBaseResources(workingStock, reservedForShortage(plan));
+            return;
+        }
         deductBaseResources(workingStock, plan.baseResourcesUsed, plan.stages);
         reserveToolUses(workingStock, plan.stages);
         surplus(plan).forEach((key,count) -> workingStock.merge(key,count,ProductionQueue::addStock));

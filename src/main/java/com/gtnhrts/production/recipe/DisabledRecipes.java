@@ -45,7 +45,8 @@ public final class DisabledRecipes {
     public boolean contains(RecipeStep recipe) {
         return !bySignature.isEmpty() && recipe != null && outputs.contains(recipe.primaryOutput.canonicalKey())
                 && (bySignature.containsKey(recipe.successfulRouteSignature())
-                || recipe.beforeToolSplit() != null && bySignature.containsKey(recipe.beforeToolSplit().successfulRouteSignature()));
+                || bySignature.containsKey(recipe.legacySignature())
+                || recipe.beforeToolSplit() != null && contains(recipe.beforeToolSplit()));
     }
 
     DisabledRecipes disable(RecipeStep recipe) {
@@ -90,6 +91,10 @@ public final class DisabledRecipes {
     IRecipeSource applyTo(IRecipeSource source) {
         if (bySignature.isEmpty() || source.disabledRecipes() == this) return source;
         return new IRecipeSource() {
+            @Override public RecipeCostGraph costGraph(List<com.gtnhrts.world.WorldStation> stations) {
+                return source.costGraph(stations);
+            }
+
             @Override public List<RecipeStep> findRecipesProducing(ItemKey key) {
                 return source.findRecipesProducing(key);
             }

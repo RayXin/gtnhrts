@@ -19,11 +19,36 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UnifiedBindDraftTest {
+    @Test void noFlyBoxUsesTheGroundPointsAndOnlyMovesTheTop() {
+        var chosen = new java.util.ArrayList<BlockPos3>();
+        var draft = UnifiedBindDraft.selectFlightZone(null, points -> {
+            chosen.addAll(points);
+            return UiActionResult.ok("");
+        });
+        assertFalse(draft.adjustFlightHeight(1));
+        assertTrue(draft.pick(null, new BlockPos3(9,70,4)).ok);
+        assertFalse(draft.commit(null).ok);
+        assertTrue(draft.pick(null, new BlockPos3(-2,69,8)).ok);
+        assertTrue(draft.adjustFlightHeight(3));
+        assertEquals(69,draft.area.getMinY());
+        assertEquals(77,draft.area.getMaxY());
+        assertTrue(draft.adjustFlightHeight(-500));
+        assertEquals(70,draft.area.getMaxY());
+        assertTrue(draft.adjustFlightHeight(500));
+        assertEquals(255,draft.area.getMaxY());
+        draft.undo();
+        assertFalse(draft.commit(null).ok);
+        draft.pick(null, new BlockPos3(-2,69,8));
+        draft.adjustFlightHeight(-180);
+        assertTrue(draft.commit(null).ok);
+        assertEquals(List.of(new BlockPos3(-2,69,4),new BlockPos3(9,75,8)),chosen);
+    }
+
 
     @Test
     void bindingOffersOnlyCurrentActionsAndDrafts() {
         assertEquals(java.util.Set.of(Mode.SELECT, Mode.REMOVE, Mode.RESTORE, Mode.IO_INPUT, Mode.IO_OUTPUT,
-                Mode.MB_CONTROLLERS, Mode.MB_PORTS), java.util.EnumSet.allOf(Mode.class));
+                Mode.IO_BUFFER, Mode.MB_CONTROLLERS, Mode.MB_PORTS), java.util.EnumSet.allOf(Mode.class));
         assertEquals(java.util.Set.of(RegionDrawDraft.TargetKind.WORK_AREA, RegionDrawDraft.TargetKind.PRODUCTION_LINE,
                 RegionDrawDraft.TargetKind.CROP_FARM), java.util.EnumSet.allOf(RegionDrawDraft.TargetKind.class));
         var ports = UnifiedBindDraft.multiblock();
@@ -39,7 +64,7 @@ class UnifiedBindDraftTest {
         var a = new BlockPos3(10, 64, 10);
         var b = new BlockPos3(11, 64, 10);
         for (var context : List.of(UnifiedBindDraft.Context.MACHINES, UnifiedBindDraft.Context.STORAGE)) {
-            for (var mode : List.of(Mode.SELECT, Mode.REMOVE, Mode.RESTORE)) {
+            for (var mode : List.of(Mode.SELECT, Mode.REMOVE, Mode.RESTORE, Mode.IO_BUFFER)) {
                 var selected = new java.util.ArrayList<BlockPos3>();
                 var draft = UnifiedBindDraft.select(context, mode, "Choose", points -> {
                     selected.addAll(points);
@@ -154,5 +179,52 @@ class UnifiedBindDraftTest {
         assertTrue(queue.savePatterns(Map.of(gear, gearPin, ingot, ingotPin)));
         assertEquals(gearPin, queue.patternFor(gear));
         assertEquals(ingotPin, queue.patternFor(ingot));
+    }
+
+    @Test void planarSelectionCommitsAdjustedHeightAndBottomForAllAreaModes() {
+        for (var mode : List.of(Mode.SELECT, Mode.REMOVE, Mode.RESTORE)) {
+            var selected = new java.util.ArrayList<BlockPos3>();
+            var draft = UnifiedBindDraft.select(UnifiedBindDraft.Context.STORAGE, true, mode, "test", points -> {
+                selected.addAll(points);
+                return UiActionResult.ok("");
+            });
+            assertFalse(draft.setHeight("5"));
+            draft.pick(null, new BlockPos3(6, 64, 5));
+            draft.pick(null, new BlockPos3(1, 64, 2));
+            assertTrue(draft.setHeight("5"));
+            assertEquals(68, draft.area.getMaxY());
+            assertTrue(draft.scrollHeight(-1, true, true));
+            assertTrue(draft.scrollHeight(2, false, false));
+            assertTrue(draft.commit(null).ok);
+            assertEquals(List.of(new BlockPos3(1,60,2), new BlockPos3(6,70,5)), selected);
+        }
+    }
+
+    @Test void heightClampsToTheWorldAndInvalidEditsLeaveThePreviewAlone() {
+        var area = new com.gtnhrts.building.projection.AreaBoxSelection();
+        area.setCornerA(0, 255, 0);
+        area.setCornerB(4, 250, 3);
+        assertEquals(6, area.getHeight());
+        assertTrue(area.setHeight("99999999999999"));
+        assertEquals(255, area.getMaxY());
+        for (String bad : List.of("", "0", "-1", " 4", "4.1", "1e3")) assertFalse(area.setHeight(bad));
+        assertEquals(6, area.getHeight());
+        area.adjustHeight(Integer.MIN_VALUE, true);
+        assertEquals(0, area.getMinY());
+        assertTrue(area.setHeight("1"));
+        area.adjustHeight(8, true);
+        assertEquals(0, area.getMaxY());
+        assertEquals(1, area.getHeight());
+    }
+
+    @Test void noFlyHeightCountsAirAndKeepsAtLeastOneBlockAboveFloor() {
+        var draft = UnifiedBindDraft.selectFlightZone(null, points -> UiActionResult.ok(""));
+        draft.pick(null, new BlockPos3(2, 64, 1));
+        draft.pick(null, new BlockPos3(5, 64, 8));
+        assertTrue(draft.setHeight("6"));
+        assertEquals(70, draft.area.getMaxY());
+        assertTrue(draft.scrollHeight(10, true, false));
+        assertEquals(69, draft.area.getMinY());
+        assertEquals(1, draft.height());
     }
 }

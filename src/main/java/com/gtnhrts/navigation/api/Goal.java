@@ -12,6 +12,8 @@ public interface Goal {
     interface StopView {
         boolean isDoorway(int x, int y, int z);
         boolean blocksSight(int x, int y, int z);
+        /** 以脚所在格为准，需要有干燥支撑和足够的身体空间。 */
+        default boolean isSafeGround(int x, int y, int z) { return false; }
     }
 
     default boolean canStopAt(StopView world, int x, int y, int z) {
@@ -24,6 +26,17 @@ public interface Goal {
     }
 
     default boolean allowsStep(int fromY, int toY) { return true; }
+
+    /** 包装了楼层等限制的目标也能给出行进方向。抵达仍按原目标逐项判断。 */
+    default BlockPos3 approachFrom(BlockPos3 start) { return null; }
+
+    /** 路线终点有地板时，仍须等角色真正落地才能报到达。 */
+    default boolean requiresGround() { return false; }
+
+    /** 寻路只验证候选落点，宣布到达还须核对角色是否已接触地面。 */
+    default boolean canFinishAt(StopView world, BlockPos3 feet, boolean onGround) {
+        return (!requiresGround() || onGround) && canStopAt(world, feet);
+    }
 
     /** 只在能抵达终点时出发，不能用一段向目标靠近的路线代替。 */
     default boolean requiresCompletePath() { return false; }

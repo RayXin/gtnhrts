@@ -9,6 +9,24 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MachineTransferTest {
     @Test
+    void onlyUnusedIdleUnboundMachinesWithoutASpareCanLendTheirInputs() {
+        assertTrue(MachineProcessAction.allowDisplacement(false, false, false, false));
+        assertFalse(MachineProcessAction.allowDisplacement(false, false, false, true));
+        assertFalse(MachineProcessAction.allowDisplacement(true, false, false, false));
+        assertFalse(MachineProcessAction.allowDisplacement(false, true, false, false));
+        assertFalse(MachineProcessAction.allowDisplacement(false, false, true, false));
+    }
+
+    @Test
+    void displacedStacksAndLiquidsCannotUseTheFastMachineException() {
+        assertEquals(0, solidAmount(12, 12, 0, 12, true, false));
+        assertEquals(0, solidAmount(12, 12, 11, 12, true, false));
+        assertEquals(12, solidAmount(12, 12, 12, 12, true, false));
+        assertFalse(confirmedFluid(50_000, 49_999, true, true, true));
+        assertTrue(confirmedFluid(50_000, 50_000, true, true, true));
+    }
+
+    @Test
     void secondFurnaceNeedsItsOwnInventoryGainEvenAfterShiftAcceptance() {
         int previous = solidAmount(2, 2, 2, 2, true, true);
         assertEquals(2, previous);
@@ -32,6 +50,19 @@ class MachineTransferTest {
         assertFalse(MachineTransfer.rereadOutput(20, 4, 4, 3, 0, true));
         assertFalse(MachineTransfer.rereadOutput(20, 4, 4, 4, -1, true));
         assertFalse(MachineTransfer.rereadOutput(20, 4, 4, 4, 5, true));
+    }
+
+    @Test void onlyConfirmedWholeStackTopUpsCanSpendThePredictedReturn() {
+        assertEquals(50, solidAmount(44, 50, 44, 44, true, true, 64));
+        assertEquals(50, solidAmount(44, 50, -20, 44, true, true, 64));
+        assertEquals(64, solidAmount(44, 64, 44, 44, true, true, 64));
+        assertEquals(0, solidAmount(44, 50, 44, 44, false, true, 64));
+        assertEquals(0, solidAmount(44, 50, 44, 44, true, false, 64));
+        assertEquals(0, solidAmount(44, 50, 44, 43, true, true, 64));
+        assertEquals(0, solidAmount(44, 50, 45, 44, true, true, 64));
+        assertEquals(0, solidAmount(44, 50, 44, 44, true, true, 49));
+        assertEquals(0, solidAmount(44, 65, 44, 44, true, true, 64));
+        assertEquals(0, solidAmount(44, -1, 44, 44, true, true, 64));
     }
 
     @Test

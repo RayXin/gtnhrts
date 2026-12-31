@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.production.recipe.IRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
@@ -12,10 +13,37 @@ import java.util.Map;
 
 /** 样板输入草稿。跨配方换料必须切换到完整的索引做法，不能拼装配方。 */
 final class PatternInputs {
-    record Choice(RecipeStep step, ItemKey item, int count) {}
+    record Choice(RecipeStep step, ItemKey item, int count) {
+        RecipeStock.Material supply(int slot, int bag, int stored) {
+            int available = (int) Math.min(Integer.MAX_VALUE, (long) bag + stored);
+            return new RecipeStock.Material(step.inputs.get(slot), item, available, Math.max(1, count));
+        }
+    }
     private record Amount(ItemKey item, int count) {}
 
+    /** 格子、自动进入唯一可选槽和材料列表使用相同的实物候选。 */
+    record Choices(List<List<Choice>> inputs, Map<ItemKey, RecipeStep> outputs, boolean oreAlternatives) {
+        boolean editable(int slot) {
+            return slot >= 0 && slot < inputs.size() && inputs.get(slot).size() > 1;
+        }
+        int onlyEditableInput() {
+            int result = -1;
+            for (int i = 0; i < inputs.size(); i++) {
+                if (!editable(i)) continue;
+                if (result >= 0) return -1;
+                result = i;
+            }
+            return result;
+        }
+        boolean editableOutput() { return outputs.size() > 1; }
+    }
+
     final RecipeStep step;
+    final List<RecipeStep> recipes;
+    // 合成树中的节点必须满足父节点的需求，只有独立样板编辑器传入跨产物的查询源。
+    private final IRecipeSource productsFrom;
+    private final List<ItemKey> otherProducts;
+    private List<RecipeStep> products;
     final boolean allowOres;
     final boolean hasOreChoices;
     final ItemKey output;
@@ -25,12 +53,25 @@ final class PatternInputs {
     private final java.util.Set<String> stockOnly;
 
     PatternInputs(RecipeStep step, List<RecipeStep> recipes, String pin) {
-        this(step, recipes, pin, null, -1, null, null);
+        this(step, recipes, pin, null);
     }
 
-    private PatternInputs(RecipeStep step, List<RecipeStep> recipes, String pin,
-                          PatternInputs previous, int slot, ItemKey chosen, ItemKey chosenOutput) {
+    PatternInputs(RecipeStep step, List<RecipeStep> recipes, String pin, IRecipeSource productsFrom) {
+        this(step, recipes, pin, productsFrom, Map.of());
+    }
+
+    PatternInputs(RecipeStep step, List<RecipeStep> recipes, String pin, IRecipeSource productsFrom,
+                  Map<ItemKey, Integer> stock) {
+        this(step, recipes, pin, productsFrom, null, -1, null, null, stock);
+    }
+
+    private PatternInputs(RecipeStep step, List<RecipeStep> recipes, String pin, IRecipeSource productsFrom,
+                          PatternInputs previous, int slot, ItemKey chosen, ItemKey chosenOutput,
+                          Map<ItemKey, Integer> stock) {
         this.step = step;
+        this.recipes = recipes;
+        this.productsFrom = productsFrom;
+        otherProducts = productsFrom == null ? List.of() : step.otherProducts();
         stockOnly = previous == null ? PinnedRecipeSpec.stockOnlyInputs(pin) : previous.stockOnly;
         RecipeStep focused = PinnedRecipeSpec.narrowStepToPinnedInputs(step, pin);
         ItemKey resolvedOutput = chosenOutput != null ? chosenOutput
@@ -48,7 +89,9 @@ final class PatternInputs {
             IngredientSpec input = focused.inputs.get(i);
             if (input == null || input.alternatives.isEmpty()) continue;
             ItemKey item = i == slot ? chosen : previous == null ? null : previous.get(i);
-            if (item == null || !input.accepts(item)) item = PinnedRecipeSpec.patternDisplay(input, pin, i);
+            if (item == null || !input.accepts(item)) {
+                item = PinnedRecipeSpec.patternDisplay(input, pin, i, stock);
+            }
             if (item == null) continue;
             selected.put(i, item);
             // 另一条机器配方可以手选，但不能借矿辞开关自动换成它。
@@ -72,6 +115,10 @@ final class PatternInputs {
 
     private PatternInputs(PatternInputs source, boolean allowOres, ItemKey output) {
         step = source.step;
+        recipes = source.recipes;
+        productsFrom = source.productsFrom;
+        otherProducts = source.otherProducts;
+        products = source.products;
         stockOnly = source.stockOnly;
         selected = source.selected;
         options = source.options;
@@ -94,20 +141,30 @@ final class PatternInputs {
                 .anyMatch(item -> item != null && item.hasVariantWildcard());
     }
 
-    boolean hasEditableInput() {
-        for (int i = 0; i < options.size(); i++) if (editable(i)) return true;
+    boolean hasEditableInput(Iterable<ItemKey> available) {
+        for (int i = 0; i < options.size(); i++) if (choices(i, available).size() > 1) return true;
         return false;
     }
 
-    /** 只有一种材料可以更换时直接列出候选，多个槽可调时先让玩家点槽。 */
-    int onlyEditableInput() {
-        int result = -1;
+    Choices resolve(Iterable<ItemKey> available) {
+        List<List<Choice>> inputs = new ArrayList<>();
+        boolean ores = false;
         for (int i = 0; i < options.size(); i++) {
-            if (!editable(i)) continue;
-            if (result >= 0) return -1;
-            result = i;
+            var actual = choices(i, available);
+            inputs.add(actual);
+            if (hasOreChoices && actual.size() > 1 && actual.stream()
+                    .filter(c -> c.step == step && !TerminalCatalog.fluid(c.item))
+                    .map(Choice::item).distinct().limit(2).count() > 1) ores = true;
         }
-        return result;
+        Map<ItemKey, RecipeStep> outputs = new LinkedHashMap<>();
+        for (var product : products()) outputs.put(product.primaryOutput, product);
+        outputs.putIfAbsent(output, step);
+        if (!step.primaryOutput.oreTags.isEmpty()) {
+            for (var item : available) {
+                if (PinnedRecipeSpec.canSpecifyOutput(step.primaryOutput, item)) outputs.putIfAbsent(item, step);
+            }
+        }
+        return new Choices(inputs, outputs, ores);
     }
 
     // 通配损伤值代表多个真实品种，只有物品种类相同且配方实际接受的品种才可选。
@@ -135,7 +192,7 @@ final class PatternInputs {
         if (!choices(slot).contains(choice) && (choice.step != step || !hasWildcard(slot)
                 || step.inputs.get(slot).count != choice.count || !matchesWildcard(slot, choice.item)))
             throw new IllegalArgumentException("Invalid input choice");
-        return new PatternInputs(choice.step, recipes, null, this, slot, choice.item, output);
+        return new PatternInputs(choice.step, recipes, null, productsFrom, this, slot, choice.item, output, Map.of());
     }
 
     /** 背包里是实物，GT 的冷却单元等配方条目可能带通配耐久。只允许切换到实际存在的做法。 */
@@ -158,8 +215,31 @@ final class PatternInputs {
         return choice != null && !choice.item.equals(get(slot));
     }
 
+    /** 只查本配方列出的产物。每个候选必须确实存在于该产物的可用索引中。 */
+    List<RecipeStep> products() {
+        if (products != null) return products;
+        List<RecipeStep> result = new ArrayList<>();
+        result.add(step);
+        for (var key : otherProducts) {
+            RecipeStep best = null;
+            for (var candidate : productsFrom.enabledProductionRecipes(key)) {
+                if (!step.sharesProductsWith(candidate) || !key.equals(candidate.primaryOutput)) continue;
+                if (candidate.preferredOutputTo(best)) best = candidate;
+            }
+            if (best != null) result.add(best);
+        }
+        return products = List.copyOf(result);
+    }
+
+    private RecipeStep product(ItemKey item) {
+        if (item == null || !otherProducts.contains(item)) return null;
+        for (var candidate : products()) if (candidate.primaryOutput.equals(item)) return candidate;
+        return null;
+    }
+
     boolean changesOutput(ItemKey direct) {
-        return !output.equals(direct) && PinnedRecipeSpec.canSpecifyOutput(step.primaryOutput, direct);
+        return !output.equals(direct) && (product(direct) != null
+                || PinnedRecipeSpec.canSpecifyOutput(step.primaryOutput, direct));
     }
 
     boolean canReplace(ItemKey direct) {
@@ -167,8 +247,13 @@ final class PatternInputs {
         return changesOutput(direct);
     }
 
-    /** 指定样板的实际产出物品（例如将 NEI 显示的 IC2 铁板改为机器实际吐出的 GT 铁板）。 */
+    /** 换主产物使用完整索引做法。只有纠正同矿辞成品才保留原目标并只改收货物品。 */
     PatternInputs chooseOutput(ItemKey nextOutput) {
+        RecipeStep product = product(nextOutput);
+        if (product != null) {
+            return new PatternInputs(product, productsFrom.enabledProductionRecipes(nextOutput), null,
+                    productsFrom, this, -1, null, product.primaryOutput, Map.of());
+        }
         if (!PinnedRecipeSpec.canSpecifyOutput(step.primaryOutput, nextOutput)) return null;
         return new PatternInputs(this, allowOres, nextOutput);
     }

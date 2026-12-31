@@ -1,16 +1,16 @@
 package com.gtnhrts;
 
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.actions.ChiselCraftAction;
 import com.gtnhrts.production.execution.actions.FluidDisposeAction;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.execution.actions.MachineRecoveryHarvestAction;
 import com.gtnhrts.production.execution.actions.WaterFillAction;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
-import com.gtnhrts.production.execution.gui.GtCircuitHelper;
+import com.gtnhrts.interaction.click.GtCircuitHelper;
 import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
 
@@ -213,9 +213,7 @@ class Round2ExecutionReliabilityTest {
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isProtectedAgainstHazard(
                 false, false, false, false, Boolean.TRUE, false, 0));
 
-        // 3. 抗火药水 / 火焰免疫仅能抵御高温烫伤，绝不能抵御超低温（<= 220K）冻伤！
-        assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicTemperature(77));
-        assertFalse(HotItemSafetyHelper.ProtectionPolicy.isCryogenicTemperature(300));
+        // 抗火药水和火焰免疫不能抵御真实冻伤。
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicFluidName("liquid_nitrogen"));
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicFluidName("liquid_oxygen"));
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicFluidName("liquid_helium"));

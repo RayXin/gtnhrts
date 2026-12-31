@@ -1,10 +1,10 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;

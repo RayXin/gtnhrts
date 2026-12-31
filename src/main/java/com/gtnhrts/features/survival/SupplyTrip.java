@@ -8,7 +8,7 @@ import com.gtnhrts.features.mining.automation.MineProtection;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.ToolSet1710;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.execution.actions.TinkersCraftAction;

@@ -50,16 +50,33 @@ final class PathRecovery {
         return ++failures >= 3;
     }
 
+    /** 同一格的顶梁会挡住正面和两个斜向入口。保持上下层代价不变，优先从下方或上方绕过。 */
+    void rememberBlockedAirspace(BlockPos3 to, long tick) {
+        for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+            if (x != 0 || z != 0) rememberBlockedStep(to.offset(x,0,z), to, tick);
+        }
+    }
+
     void rememberBlockedStep(BlockPos3 from, BlockPos3 to, long tick) {
+        remember(from, to, tick, EDGE_PENALTY, false);
+    }
+
+    /** 同一条步行边第一次受阻仍允许走唯一通道。滑落后无法迈上的台阶和反复失败的边暂时禁用。 */
+    void rememberFailedWalk(BlockPos3 feet, BlockPos3 from, BlockPos3 to, long tick) {
+        boolean lostSupport = to.y > feet.y + 1 && to.y == from.y + 1;
+        remember(from, to, tick, lostSupport ? Double.POSITIVE_INFINITY : EDGE_PENALTY, true);
+        if (!feet.equals(from) && !feet.equals(to)) remember(feet, to, tick, EDGE_PENALTY, true);
+    }
+
+    private void remember(BlockPos3 from, BlockPos3 to, long tick, double cost, boolean forbidRepeat) {
         long source = AStarPathFinder.packNodeKey(from.x, from.y, from.z);
         long target = AStarPathFinder.packNodeKey(to.x, to.y, to.z);
-        double cost = EDGE_PENALTY;
         for (int i = blocked.size() - 1; i >= 0; i--) {
             BlockedStep edge = blocked.get(i);
             if (edge.expires <= tick) {
                 blocked.remove(i);
             } else if (edge.from == source && edge.to == target) {
-                cost += edge.cost;
+                cost = forbidRepeat ? Double.POSITIVE_INFINITY : cost + edge.cost;
                 blocked.remove(i);
             }
         }

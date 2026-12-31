@@ -185,6 +185,11 @@ public final class NeiBridge {
         }
     }
 
+    // NEI 的一张卡可能先展示固体副产物。仅在这次打开的配方页中保留玩家实际查找的目标。
+    private static final java.util.Map<GuiScreen, ItemKey> queriedProducts = new java.util.WeakHashMap<>();
+
+    static ItemKey queriedProduct(GuiScreen screen) { return queriedProducts.get(screen); }
+
     public static void openRecipesFor(ItemStack stack) {
         openRecipesFor(null, stack);
     }
@@ -200,6 +205,12 @@ public final class NeiBridge {
     }
 
     /** 当 NEI 底部搜索框正处于输入焦点时返回 true（此时 RTS 快捷键与 WASD 应让位给打字输入）。 */
+    public static boolean hiddenIngredient(ItemKey key) {
+        if (!initialized || key == null || key.isFluid()) return false;
+        var stack = ItemKeyAdapter.toStack(key);
+        return stack != null && NeiImpl.hiddenIngredient(stack);
+    }
+
     public static boolean isSearchFieldFocused() {
         if (!initialized || !Loader.isModLoaded("NotEnoughItems")) return false;
         try {
@@ -440,6 +451,10 @@ public final class NeiBridge {
     }
 
     private static final class NeiImpl implements IContainerInputHandler {
+        static boolean hiddenIngredient(ItemStack stack) {
+            return codechicken.nei.api.ItemInfo.isHidden(stack);
+        }
+
         private static final NeiImpl INSTANCE = new NeiImpl();
 
         private static boolean drawProxyInstalled;
@@ -531,6 +546,9 @@ public final class NeiBridge {
             }
             if (!opened) {
                 ProductionQueue.get().clearPendingResolution();
+            } else if (Minecraft.getMinecraft().currentScreen instanceof GuiCraftingRecipe gui) {
+                ItemKey requested = key != null ? key : ItemKeyAdapter.fromRecipeOrNeiStack(stack);
+                if (requested != null) queriedProducts.put(gui, requested);
             }
         }
 
@@ -726,9 +744,9 @@ public final class NeiBridge {
                 return true;
             }
             if (RtsRecipeButton.orderHoveredOutput(gui, key, hovered)) return true;
-            int quickCount = RtsRecipeButton.quickCount(key, hovered);
+            int quickCount = RecipeButtonOrder.quickCount(key, hovered);
             if (quickCount > 0) {
-                String message = RtsRecipeButton.quickCraft(key, hovered, quickCount, null);
+                String message = RecipeButtonOrder.quickCraft(key, hovered, quickCount, null);
                 if (gui instanceof BuilderScreen builder) builder.onQueueMutatedFromNei(message);
                 else if (gui instanceof LiquidCommanderScreen commander) commander.onQueueMutatedFromNei(message);
                 return true;

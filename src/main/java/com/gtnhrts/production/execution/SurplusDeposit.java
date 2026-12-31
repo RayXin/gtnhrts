@@ -39,20 +39,18 @@ public final class SurplusDeposit {
 
     /** 续单按背包中的目标数量扣减订单。保留成品、取液容器和快捷栏，只暂存能取回的材料。 */
     public static StorageDepositAction forRecovery(Minecraft mc, ItemKey target, BlockPos3 resumeAt,
-                                                    Set<BlockPos3> tried) {
-        return temporaryDeposit(mc, target, resumeAt, tried, 4, null);
+                                                    Set<BlockPos3> tried, Set<ItemKey> reserved) {
+        return temporaryDeposit(mc, target, resumeAt, tried, reserved, 4, null);
     }
 
-    /** 任务书备料时仅暂存普通材料。保留快捷栏、工具和本次正在凑的物品。 */
-    public static StorageDepositAction forGoal(Minecraft mc, int slots, Set<BlockPos3> tried,
-                                               Predicate<ItemKey> required) {
-        return temporaryDeposit(mc, null, null, tried, slots, required);
+    public static StorageDepositAction forGoal(Minecraft mc, int slots, Set<BlockPos3> tried, Predicate<ItemKey> required) {
+        return temporaryDeposit(mc, null, null, tried, Set.of(), slots, required);
     }
 
     private static StorageDepositAction temporaryDeposit(Minecraft mc, ItemKey target, BlockPos3 resumeAt,
-                                                         Set<BlockPos3> tried, int slots,
-                                                         Predicate<ItemKey> required) {
+            Set<BlockPos3> tried, Set<ItemKey> reserved, int slots, Predicate<ItemKey> required) {
         Set<ItemKey> keep = keepTools(mc);
+        keep.addAll(reserved);
         if (target != null) keep.add(target);
         ItemStack[] inventory = mc.thePlayer.inventory.mainInventory;
         Map<Integer, ItemKey> candidates = new HashMap<>();
@@ -60,7 +58,8 @@ public final class SurplusDeposit {
             ItemStack stack = inventory[i];
             if (stack == null || stack.stackSize <= 0 || stack.getMaxStackSize() <= 1
                     || stack.isItemStackDamageable() || ItemKeyAdapter.isEmptyFluidContainer(stack)
-                    || target != null && ItemKeyAdapter.stackMatches(stack, target)) continue;
+                    || target != null && ItemKeyAdapter.stackMatches(stack, target)
+                    || reserved.stream().anyMatch(key -> ItemKeyAdapter.stackMatches(stack, key))) continue;
             ItemKey key = ItemKeyAdapter.fromStack(stack);
             if (required != null && key != null && (required.test(key) || stack.hasTagCompound() || key.isFluid()
                     || stack.getItem() instanceof ItemFood || WorkSupplies.torch(stack))) keep.add(key);
@@ -87,7 +86,7 @@ public final class SurplusDeposit {
             }
             if (reg.contains("gt.metatool") || reg.contains("WoodenBrickForm")
                     || st.getItem().getClass().getName().contains("ToolCore") || ChiselRecipeBridge.isChiselItem(st)
-                    || UnifiedStorageBridge.isKeepUtilityItem(st)) {
+                    || UnifiedStorageBridge.isKeepUtilityItem(st) || StorageDepositAction.EvictionPolicy.protectedTool(st)) {
                 ItemKey key = ItemKeyAdapter.fromStack(st);
                 if (key != null) keep.add(key);
             }

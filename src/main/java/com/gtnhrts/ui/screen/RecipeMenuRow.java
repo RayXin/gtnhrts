@@ -16,20 +16,22 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** One tile per recipe. The inspector shows its full bill, including tools, circuit and fluid amounts. */
 record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<Cell> inputs, Cell output,
-                     boolean chance, Equipment equipment, RecipeStep recipe, WorldStation matched, RecipeStock.Bill bill) {
+                     boolean chance, Equipment equipment, RecipeStep recipe, WorldStation matched, RecipeStock.Bill bill,
+                     long ticks) {
     enum Equipment { HIDDEN, MATCHED, MISSING }
 
-    static String handLabel(RecipeStep.Kind kind) {
-        return kind == RecipeStep.Kind.CHISEL ? zhEn("随身雕刻", "By hand") : zhEn("随身合成", "By hand");
-    }
-
-    private String equipmentLabel() {
-        if (equipment == Equipment.MISSING) return zhEn("缺设备", "No match");
-        if (ProductionPlanner.canRunByHand(kind)) return handLabel(kind);
-        return zhEn("设备匹配", "Matched");
-    }
     record Cell(ItemKey key, String badge, String tooltip, RecipeStock.Material material) {
         Cell(ItemKey key, String badge, String tooltip) { this(key, badge, tooltip, null); }
+
+        String label() {
+            if (key == null || key.registryId.equals("gregtech:gt.integrated_circuit")) return tooltip;
+            return RecipeLabels.name(key);
+        }
+
+        static Cell circuit(int number) {
+            String name = zhEn("编程电路 ", "Programmed circuit ") + number;
+            return new Cell(ItemKey.of("gregtech:gt.integrated_circuit", number, name), "", name);
+        }
 
         static Cell item(ItemKey key, int count, boolean tool, String name) {
             boolean fluid = key != null && TerminalCatalog.fluid(key);
@@ -74,8 +76,7 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
                     String unit = key != null && key.isFluid() ? " L" : "";
                     if (in.alternatives.size() > 1) name += zhEn(" 等", " or equivalent");
                     if (in.nonConsumed) name += zhEn("（不消耗）", " (reusable)");
-                    String tip = name + zhEn(" · 现有 ", " · Have ") + amount.available() + unit
-                            + zhEn(" / 需要 ", " / Need ") + amount.needed() + unit;
+                    String tip = name + " " + amount.available() + "/" + amount.needed() + unit;
                     inputs.add(new Cell(key, in.nonConsumed ? "◇" : "", tip, amount));
                     continue;
                 }
@@ -87,54 +88,54 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
             stage.consumedInputs.forEach((key, count) -> inputs.add(Cell.item(key, count, false, RecipeLabels.name(key))));
             for (ItemKey key : stage.requiredTools) inputs.add(Cell.item(key, 1, true, RecipeLabels.name(key)));
         }
-        if (circuit >= 0) inputs.add(0, new Cell(null, "#" + circuit,
-                zhEn("编程电路 #", "Circuit #") + circuit));
+        if (circuit >= 0) inputs.add(0, Cell.circuit(circuit));
 
         String machine = matched != null && matched.displayName != null && !matched.displayName.isBlank()
                 ? matched.displayName : TreeProcess.of(step).name();
         if (matched == null && step.minTier > 0) machine += " T" + step.minTier;
+        var tool = step.isCraftingRecipe() && bill != null ? bill.tool() : null;
+        if (tool != null) machine += tool.spec().nonConsumed
+                ? zhEn(" · 可复用工具", " · Reusable tool") : zhEn(" · 一次性工具", " · Single-use tool");
         int count = stage == null ? step.primaryOutputCount : stage.expectedOutputCount;
         if (bill != null) count = RecipeStock.multiply(count, bill.batches());
         Cell output = Cell.item(step.primaryOutput, count, false, RecipeLabels.name(step.primaryOutput));
         boolean chance = step.outputChance < 10000;
         int runs = bill != null ? bill.batches() : stage == null ? 1 : stage.batches;
         long ticks = ProductionTimeline.duration(step, matched, runs, 1);
-        String details = machine + " · " + OrderTiming.duration(ticks)
-                + (chance ? " · " + step.outputChance / 100.0 + "%" : "");
-        if (QuestRecipeHints.current().score(step) > 0) details += zhEn(" · 任务材料吻合", " · Quest materials match");
-        if (equipment == Equipment.MISSING) details += zhEn(" · 工作区无匹配设备", " · No matching station in range");
-        return new RecipeMenuRow(step.kind, machine, details, List.copyOf(inputs), output, chance, equipment, step, matched, bill);
+        String details = machine + " · " + OrderTiming.duration(ticks);
+        if (equipment == Equipment.MISSING) details += zhEn(" · 缺少设备", " · Missing machine");
+        if (chance) output = new Cell(output.key, output.badge, output.tooltip + " (" + step.outputChance / 100.0 + "%)");
+        return new RecipeMenuRow(step.kind, machine, details, List.copyOf(inputs), output, chance, equipment, step, matched, bill, ticks);
     }
 
     static final int QUANTITY_HEIGHT = 14;
+    static final int TIME_HEIGHT = 12;
+
+    String duration() { return OrderTiming.duration(ticks); }
 
     private static int pitch() { return UiDensity.current().slot; }
-    private int rowHeight() { return pitch() + (bill == null ? 0 : QUANTITY_HEIGHT); }
+    static int detailPitch(int slot) { return Math.max(30, slot) + 3; }
 
-    static int columns(int width) {
-        return Math.max(1, (width - pitch() - 28) / pitch());
+    static int columns(int width, int slot) {
+        return Math.max(1, (width - slot - 28) / (slot + 82));
     }
 
     int height(int width) {
-        int cols = columns(width);
-        return 26 + rowHeight() * Math.max(1, (inputs.size() + cols - 1) / cols);
-    }
-
-    String stationLabel() {
-        String label = equipment == Equipment.HIDDEN ? station : station + " · " + equipmentLabel();
-        if (bill != null && !bill.inputs().isEmpty()) label += bill.supply() == RecipeStock.Supply.ENOUGH
-                ? zhEn(" · 材料齐全", " · Materials ready") : zhEn(" · 缺材料", " · Missing materials");
-        return label;
-    }
-
-    String explanation() {
-        return details;
+        int cols = columns(width, pitch());
+        return 26 + detailPitch(pitch()) * Math.max(1, (inputs.size() + cols - 1) / cols);
     }
 
     String inputSummary() {
-        var list = new java.util.StringJoiner("  +  ");
+        var list = new java.util.StringJoiner(" + ");
         for (Cell cell : inputs) list.add(cell.tooltip);
-        return list + "  →  " + output.tooltip;
+        String result = (inputs.isEmpty() ? "" : list + " → ") + output.tooltip;
+        if (!recipe.extraOutputs.isEmpty()) {
+            var first = recipe.extraOutputs.get(0);
+            result += "\n" + zhEn("单次副产物 ", "Byproduct/operation ")
+                    + Cell.item(first.item, first.count, false, RecipeLabels.name(first.item)).tooltip;
+            if (recipe.extraOutputs.size() > 1) result += " +" + (recipe.extraOutputs.size() - 1);
+        }
+        return result;
     }
 
     /** The recipe remains readable when many variants use the very same machine. */
@@ -143,20 +144,29 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
         var p = CommanderSkin.palette();
         boolean missing = equipment == Equipment.MISSING;
         int edge = missing ? p.trmWarn() : p.accent;
+        drawCaption(duration(), x, y + side + QUANTITY_HEIGHT, side, TIME_HEIGHT, p.muted);
         CommanderSkin.deviceTile(p, x, y, side, side, hover, selected, missing, 0);
         int art = side - 10;
         if (machine != null) CraftTerminal.drawStack(machine, x + 4, y + 4, art);
         else RtsIcons.draw(RecipeTreeCanvas.processIcon(kind), x + side / 2d, y + side / 2d,
                 Math.max(14, art - 3), missing ? p.muted : p.ink);
         if (!inputs.isEmpty()) {
-            var preview = bill == null ? null : bill.preview();
+            var tool = recipe.isCraftingRecipe() && bill != null ? bill.tool() : null;
+            var preview = tool != null ? tool : bill == null ? null : bill.preview();
             var first = inputs.get(0);
             if (preview != null) {
                 for (var cell : inputs) if (cell.material == preview) { first = cell; break; }
                 drawQuantity(preview, x, y + side, side);
             }
+            if (tool != null) {
+                boolean reuse = tool.spec().nonConsumed;
+                int tag = Math.min(side - Math.max(14, side * 2 / 5) - 1, 20);
+                CommanderSkin.tile(p, x, y + side - 13, tag, 13, false, false);
+                drawCaption(reuse ? zhEn("复用", "Re") : zhEn("消耗", "1x"), x, y + side - 13,
+                        tag, 13, reuse ? p.accent : p.trmWarn());
+            }
             int badge = Math.max(14, side * 2 / 5);
-            if (first.key == null) SlotBadge.draw(first.badge, x, y, side - 1, 0xFFFFFFFF);
+            if (first.key == null) SlotBadge.draw(first.badge, x, y, side - 1);
             else {
                 var item = icons.apply(first.key);
                 if (item != null) {
@@ -177,35 +187,49 @@ record RecipeMenuRow(RecipeStep.Kind kind, String station, String details, List<
     private static void drawQuantity(RecipeStock.Material item, int x, int y, int width) {
         var p = CommanderSkin.palette();
         int color = item.enough() ? p.trmOk() : item.available() > 0 ? p.trmWarn() : p.trmDanger();
+        drawCaption(item.quantity(), x, y, width, QUANTITY_HEIGHT, color);
+    }
+
+    private static void drawCaption(String label, int x, int y, int width, int height, int color) {
         var font = RtsTrueTypeFont.quantity(10);
-        String label = item.quantity();
         float size = font.width(label);
         if (size <= width) {
-            font.drawCentered(label, x + width / 2d, y + (QUANTITY_HEIGHT - font.height()) / 2, color);
+            font.drawCentered(label, x + width / 2d, y + (height - font.height()) / 2, color);
         } else {
             float scale = width / size;
-            var small = new RtsTrueTypeFont.Label(label, x, y + (QUANTITY_HEIGHT - font.height() * scale) / 2, scale, color);
+            var small = new RtsTrueTypeFont.Label(label, x, y + (height - font.height() * scale) / 2, scale, color);
             font.drawLabels(new RtsTrueTypeFont.Label[]{small}, 0);
         }
     }
 
     /** Always keep the output in view. Long bills can be paged from the detail strip. */
     String draw(int x, int y, int width, int rows, int page, int mx, int my, Function<ItemKey, ItemStack> icons) {
-        int pitch = pitch(), cols = columns(width);
+        int pitch = pitch(), cols = columns(width, pitch);
         int count = rows * cols, first = page * count;
+        int stride = (width - pitch - 28) / cols;
+        int rowPitch = detailPitch(pitch);
+        var pal = CommanderSkin.palette();
+        var font = RtsTrueTypeFont.regular(11);
+        var numbers = RtsTrueTypeFont.quantity(10);
         String hovered = null;
         for (int i = first; i < Math.min(inputs.size(), first + count); i++) {
             Cell cell = inputs.get(i);
-            int sx = x + (i - first) % cols * pitch, sy = y + (i - first) / cols * rowHeight();
+            int sx = x + (i - first) % cols * stride, sy = y + (i - first) / cols * rowPitch;
             if (drawCell(cell, sx, sy, mx, my, icons)) hovered = cell.tooltip;
-            if (cell.material != null) {
-                drawQuantity(cell.material, sx, sy + pitch, pitch - 2);
-                if (mx >= sx && mx < sx + pitch && my >= sy + pitch && my < sy + rowHeight()) hovered = cell.tooltip;
+            int left = sx + pitch + 4, space = Math.max(1, stride - pitch - 9);
+            var material = cell.material;
+            font.draw(font.trim(cell.label(), space), left, sy + (material == null ? (pitch - font.height()) / 2 : 1), pal.ink);
+            if (material != null) {
+                int color = material.enough() ? pal.trmOk() : material.available() > 0 ? pal.trmWarn() : pal.trmDanger();
+                String amount = material.quantity();
+                if (numbers.width(amount) > space) drawCaption(amount, left, sy + 15, space, QUANTITY_HEIGHT, color);
+                else numbers.draw(amount, left, sy + 15, color);
             }
+            if (mx >= sx && mx < sx + stride && my >= sy && my < sy + rowPitch) hovered = cell.tooltip;
         }
         int ox = x + width - pitch;
-        int center = y + ((rows - 1) * rowHeight() + pitch) / 2;
-        var pal = CommanderSkin.palette();
+        int usedRows = Math.max(1, Math.min(rows, (inputs.size() - first + cols - 1) / cols));
+        int center = y + ((usedRows - 1) * rowPitch + pitch) / 2;
         RtsIcons.draw(RtsIcons.Icon.CHEVRON_RIGHT, ox - 14, center, 14, pal.muted);
         if (drawCell(output, ox, center - pitch / 2, mx, my, icons)) hovered = output.tooltip;
         if (chance) RtsTrueTypeFont.bold(10).draw("%", ox + 1, center - pitch / 2, pal.trmDanger());

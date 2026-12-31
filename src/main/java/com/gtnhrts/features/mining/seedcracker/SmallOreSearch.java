@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongPredicate;
 
 /**
  * 主世界普通小矿。GT 在 Forge 区块起点加 8，故原点这一批分布在四个区块交界的 [8,23]²。
@@ -36,10 +37,12 @@ final class SmallOreSearch {
         this.layers = layers;
         Map<Integer, Patch> patches = new HashMap<>();
         Map<Integer, List<Grain>> byMaterial = new HashMap<>();
+        Map<Integer, Integer> limits = new HashMap<>();
         int min = 0, max = 0;
         for (var layer : layers) {
             if (layer.amount <= 0 || layer.amount > 128 || layer.maxY <= layer.minY || layer.material < 0) return;
             byMaterial.put(layer.material, new ArrayList<>());
+            limits.merge(layer.material, layer.most(), Integer::sum);
             max += 1 + layer.most() * 3;
             if (max > MAX_TURNS) return;
         }
@@ -48,13 +51,14 @@ final class SmallOreSearch {
             if (cx < -1 || cx > 1 || cz < -1 || cz > 1 || point.y < 1 || point.y >= 128
                     || !byMaterial.containsKey(point.material)) continue;
             if (cx == 0 && cz == 0) {
-                if (center.add(point)) byMaterial.get(point.material).add(point);
+                if (center.add(point, limits.get(point.material))) byMaterial.get(point.material).add(point);
             } else {
-                patches.computeIfAbsent((cx + 1) * 3 + cz + 1, ignored -> new Patch(cx, cz)).add(point);
+                patches.computeIfAbsent((cx + 1) * 3 + cz + 1, ignored -> new Patch(cx, cz))
+                        .add(point, limits.get(point.material));
             }
         }
-        patches.values().stream().filter(p -> p.total >= MIN_NEIGHBOR)
-                .sorted(Comparator.comparingInt((Patch p) -> -p.total)).limit(4).forEach(neighbors::add);
+        patches.values().stream().filter(p -> p.comparable >= MIN_NEIGHBOR)
+                .sorted(Comparator.comparingInt((Patch p) -> -p.comparable)).limit(4).forEach(neighbors::add);
         max = 0;
         for (var layer : layers) {
             var points = byMaterial.get(layer.material);
@@ -70,21 +74,34 @@ final class SmallOreSearch {
     }
 
     int originCount() { return center.total; }
-    boolean ready() { return center.total >= MIN_CENTER && !groups.isEmpty() && neighbors.size() >= 2; }
+    boolean ready() { return ready(OilSpringEvidence.EMPTY); }
+
+    boolean hasOrigin() { return center.comparable >= MIN_CENTER && !groups.isEmpty(); }
+
+    int oilNeeded() {
+        if (neighbors.size() >= 2) return 0;
+        return neighbors.isEmpty() ? OilSpringEvidence.WITHOUT_NEIGHBORS : 1;
+    }
+
+    boolean ready(OilSpringEvidence oil) { return hasOrigin() && oil.size() >= oilNeeded(); }
 
     private static final class Patch {
         final int x, z;
         // 扫描结果会随新区块刷新，按实测高度分配，避免每次为九片稀疏区域建九个完整体素表。
         private final int[][] at = new int[128][];
-        int total;
+        private final Map<Integer, Integer> counts = new HashMap<>();
+        int total, comparable;
         Patch(int x, int z) { this.x = x; this.z = z; }
 
-        boolean add(Grain g) {
+        boolean add(Grain g, int limit) {
             int i = (((g.x - 8) & 15) << 4) | ((g.z - 8) & 15);
             if (at[g.y] == null) at[g.y] = new int[256];
             if (at[g.y][i] != 0) return false;
             at[g.y][i] = g.material + 1;
             total++;
+            // 大矿脉附近可能额外出现同种小矿。保留每个坐标供重放命中，只有普通散布可能
+            // 生成的数量参与比例核验。按各区域、各矿种独立累计，不能按扫描顺序截掉后来的真矿。
+            if (counts.merge(g.material, 1, Integer::sum) <= limit) comparable++;
             return true;
         }
 
@@ -104,12 +121,13 @@ final class SmallOreSearch {
                     }
                 }
             }
-            return matches >= minimum && matches * 3 >= total * 2 && kinds >= 3;
+            return matches >= minimum && matches * 3 >= comparable * 2 && kinds >= 3;
         }
     }
 
     /** 使用 1.7.10 GameRegistry 的位移优先级和 nextLong 的有符号低半部。 */
-    private boolean confirms(long low, Random forge) {
+    private boolean confirms(long low, Random forge, int required) {
+        if (required == 0) return true;
         forge.setSeed(low);
         long xStep = forge.nextLong() >> 3, zStep = forge.nextLong() >> 3;
         int matches = 0;
@@ -117,15 +135,19 @@ final class SmallOreSearch {
             var patch = neighbors.get(i);
             forge.setSeed((xStep * patch.x + zStep * patch.z) ^ low);
             if (patch.matches(Math.abs(forge.nextInt()) + 1, layers, MIN_NEIGHBOR)) {
-                if (++matches == 2) return true;
+                if (++matches == required) return true;
             }
-            if (neighbors.size() - i - 1 + matches < 2) return false;
+            if (neighbors.size() - i - 1 + matches < required) return false;
         }
         return false;
     }
 
     List<Long> find(AtomicBoolean cancelled, AtomicLong checked, AtomicLong total) {
-        if (!ready() || cancelled.get()) return List.of();
+        return find(OilSpringEvidence.EMPTY, cancelled, checked, total);
+    }
+
+    List<Long> find(OilSpringEvidence oil, AtomicBoolean cancelled, AtomicLong checked, AtomicLong total) {
+        if (!ready(oil) || cancelled.get()) return List.of();
         var layout = new Scatter(layers, center);
         long attempts = 0;
         for (var group : groups) {
@@ -133,10 +155,30 @@ final class SmallOreSearch {
             attempts += (long) ((group.last - group.first) / 3 + 1) * n * (n-1) * (n-2);
         }
         checked.set(0);
-        total.set(attempts + 131072);
+        total.set(attempts + (ready() && oil.size() > 0 ? 262144 : 131072));
         int value = layout.find(groups, cancelled, checked);
         if (value == 0 || cancelled.get()) return List.of();
         checked.set(attempts);
+        if (ready()) {
+            // 保留原有的两邻区核验。仅当有多个结果时由油池区分，单个被改过的喷口不能抹去唯一解。
+            var filter = oil.size() > 0 ? oil.new Filter() : null;
+            var found = checkLowBits(value, 2, filter, cancelled, checked);
+            if (cancelled.get()) return List.of();
+            if (filter == null) return found;
+            var confirmed = filter.result(found);
+            if (!confirmed.isEmpty()) return confirmed;
+        }
+        // 原点能重放、邻区缺失或被开采。仍需独立核验高位或足够的大矿脉，绝不只凭油池发布。
+        if (oil.size() < OilSpringEvidence.WITHOUT_NEIGHBORS) {
+            return checkLowBits(value, 1, oil, cancelled, checked);
+        }
+        if (neighbors.isEmpty()) return checkLowBits(value, 0, oil, cancelled, checked);
+        var forge = new Random(0);
+        LongPredicate neighbor = low -> confirms(low, forge, 1);
+        return checkLowBits(value, 0, low -> oil.test(low, neighbor), cancelled, checked);
+    }
+
+    private List<Long> checkLowBits(int value, int required, LongPredicate oil, AtomicBoolean cancelled, AtomicLong checked) {
         // 在 (0,0) Forge 直接用世界种子初始化 java.util.Random。GT 只取第一次 nextInt 的绝对值。
         var result = new ArrayList<Long>();
         var forge = new Random(0);
@@ -148,9 +190,9 @@ final class SmallOreSearch {
                     checked.addAndGet(256);
                 }
                 long low = ((((top | lower) - 11) * 0xDFE05BCB1365L) ^ 0x5DEECE66DL) & ((1L << 48) - 1);
-                if (confirms(low, forge)) {
+                if (confirms(low, forge, required) && (oil == null || oil.test(low))) {
                     result.add(low);
-                    if (result.size() > 1) return result;
+                    if (result.size() > (oil == null ? 1 : SeedResolution.MAX_CANDIDATES)) return result;
                 }
             }
             if (top == 0 || (int) (top >> 16) == Integer.MIN_VALUE) break;

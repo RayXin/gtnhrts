@@ -3,7 +3,7 @@ package com.gtnhrts.features.mining.automation;
 import com.gtnhrts.features.survival.WorkSupplies;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;

@@ -172,7 +172,7 @@ final class LiquidCommanderPages {
     float bmMinSafeHealth = BloodMagicAutoController.DEFAULT_SAFE_HEALTH_FLOOR;
     boolean bmWaitForFullHealth = true;
 
-    // 路由 8：OreSim 矿脉模拟 + SeedCracker 种子反推
+    // 路由 8：世界探索
     private ExplorationPreferences savedSearch = MiningConfig.exploration();
     String oreTab = savedSearch.tab();
     private final ExplorationPage exploration = new ExplorationPage();
@@ -180,7 +180,7 @@ final class LiquidCommanderPages {
     int oreRadiusChunks = savedSearch.chunks();
     // 默认选中 GTNH 2.9.0 地表最易遇到的原生村庄结构（替代被 RWWG/模组接管的原版沙漠神殿）
     SeedObservations.StructureType crackerStructType = SeedObservations.StructureType.GTNH_VILLAGE;
-    String crackerObsTab = "structures"; // 观测记录子页签：structures | veins | biomes
+    String crackerObsTab = "structures"; // 观测记录子页签：structures | veins | biomes | springs
     private long lastOreStatusMs = 0L;
     private long oreSeedRevision = -1;
     private GtnhSeedCracker oreScope;
@@ -221,7 +221,7 @@ final class LiquidCommanderPages {
     private TinkersRecipeBridge.MaterialSpec cachedTicHeadMat;
     private TinkersRecipeBridge.MaterialSpec cachedTicHandleMat;
 
-    // 路由 10：世界导航与投影拆除
+    // 路由 10：投影建造、拆除与扳手连接
     String worldSubTab = "proj";
     ForgeDirection wrenchSide = ForgeDirection.NORTH;
     private long lastWorldSnapMs = 0L;
@@ -236,7 +236,8 @@ final class LiquidCommanderPages {
     LiquidWidgets.TextInput inBeeSearch;
     LiquidWidgets.TextInput inBeeCustom;
     LiquidWidgets.TextInput inOreSeed;
-    LiquidWidgets.TextInput inOreQuery, inOilQuery;
+    LiquidWidgets.TextInput inOreQuery, inOilQuery, inWalkCoords;
+    private final SurfaceOilPage surfaceOilPage = new SurfaceOilPage();
 
     void saveExploration() {
         if (inOreQuery != null && inOilQuery != null) {
@@ -251,7 +252,6 @@ final class LiquidCommanderPages {
     LiquidWidgets.TextInput inStructCz;
     LiquidWidgets.TextInput inTicToolSearch;
     LiquidWidgets.TextInput inTicMatSearch;
-    LiquidWidgets.TextInput inWalkCoords;
     LiquidWidgets.TextInput inDemoA;
     LiquidWidgets.TextInput inDemoB;
     LiquidWidgets.TextInput inTc4CrucibleSearch;
@@ -274,14 +274,14 @@ final class LiquidCommanderPages {
         exploration.register(ui, savedSearch);
         inOreQuery = ui.registerInput("ore_query", savedSearch.veins(), "", 32);
         inOilQuery = ui.registerInput("oil_query", savedSearch.oil(), "", 32);
+        inWalkCoords = ui.registerInput("walk_pos", "", "", 32);
+        inWalkCoords.imeEnabled = false;
         inStructCx = ui.registerInput("struct_cx", "", "cX", 12);
         inStructCx.imeEnabled = false;
         inStructCz = ui.registerInput("struct_cz", "", "cZ", 12);
         inStructCz.imeEnabled = false;
         inTicToolSearch = ui.registerInput("tic_tool_search", "", "", 32);
         inTicMatSearch = ui.registerInput("tic_mat_search", "", "", 32);
-        inWalkCoords = ui.registerInput("walk_pos", "", "", 32);
-        inWalkCoords.imeEnabled = false;
         inDemoA = ui.registerInput("demo_a", "", "", 24);
         inDemoA.imeEnabled = false;
         inDemoB = ui.registerInput("demo_b", "", "", 24);
@@ -304,9 +304,9 @@ final class LiquidCommanderPages {
         if (inOreSeed != null) inOreSeed.placeholder = RtsI18n.zhEn("完整种子或 S48=数值…", "World seed or S48=value…");
         if (inOreQuery != null) inOreQuery.placeholder = RtsI18n.zhEn("搜索矿脉", "Search veins");
         if (inOilQuery != null) inOilQuery.placeholder = RtsI18n.zhEn("搜索油田", "Search oilfields");
+        if (inWalkCoords != null) inWalkCoords.placeholder = RtsI18n.zhEn("目标坐标 x, y, z", "Destination x, y, z");
         if (inTicToolSearch != null) inTicToolSearch.placeholder = RtsI18n.zhEn("搜索工具", "Search tools");
         if (inTicMatSearch != null) inTicMatSearch.placeholder = RtsI18n.zhEn("搜索材质或特性", "Material or trait");
-        if (inWalkCoords != null) inWalkCoords.placeholder = RtsI18n.zhEn("目标坐标 x, y, z", "Destination x, y, z");
         if (inDemoA != null) inDemoA.placeholder = RtsI18n.zhEn("角点 A x,y,z (空=脚下)", "Corner A x,y,z (empty=feet)");
         if (inDemoB != null) inDemoB.placeholder = RtsI18n.zhEn("角点 B x,y,z（默认 A + 3,2,3）", "Corner B x,y,z (default A + 3,2,3)");
 
@@ -1165,7 +1165,7 @@ final class LiquidCommanderPages {
             fBold.drawCentered(RtsI18n.zhEn("研究笔记自动连线", "Research Table Solver"), x + w / 2d, middle - 28, pal.ink);
             String state = !ts.available ? RtsI18n.zhEn("未安装神秘时代 4", "Thaumcraft 4 is missing")
                     : ts.busy ? RtsI18n.zhEn("正在连线…", "Connecting aspects…")
-                    : ts.lastStatus.isEmpty() ? RtsI18n.zhEn("请打开研究台并放入研究笔记。", "Open the research table and insert a note.")
+                    : ts.lastStatus.isEmpty() ? RtsI18n.zhEn("打开研究台，放入笔墨与笔记，点击上方「RTS · 自动解题」。", "Insert ink and notes at the table, then click RTS · Auto Solve.")
                     : ts.lastStatus;
             int lineY = middle - 4;
             for (String ln : fReg.wrap(state, w - 32, 2)) {
@@ -1174,10 +1174,12 @@ final class LiquidCommanderPages {
             }
             if (ts.available && !ts.busy) {
                 int button = Math.min(w - 24, 186);
+                String key = net.minecraft.client.settings.GameSettings.getKeyDisplayString(
+                        com.gtnhrts.client.RtsKeyHandler.getOpenRtsKeyCode());
                 ui.drawIconTextButton(x + (w - button) / 2, lineY + 9, button, 32, RtsIcons.Icon.PLAY,
-                        RtsI18n.zhEn("自动连接研究要素", "Connect aspects"), "primary", mx, my, () -> {
-                            lastTc4CacheMs = 0L;
-                            toast.accept(tc4.solveOpenResearchTable().message);
+                        RtsI18n.zhEn("返回游戏", "Back to game"), "primary", mx, my, () -> {
+                            com.gtnhrts.production.execution.TaskManager.sendChat(RtsI18n.zhEn("在研究台查看解题提示，按 ", "Research table hints — press ") + key);
+                            Minecraft.getMinecraft().displayGuiScreen(null);
                         }, null);
             }
             return;
@@ -1890,12 +1892,79 @@ final class LiquidCommanderPages {
     }
 
     // =========================================================================
-    //  路由 8：OreSim 矿脉 + 油田勘探 + 完整 SeedCracker 种子反推 + ESP 透视配置
+    //  路由 8：世界探索
     // =========================================================================
+
+    private void drawExplorationTabs(LiquidWidgets ui, int x, int y, int w, int mx, int my) {
+        String[] labels = {
+                RtsI18n.zhEn("矿脉", "Veins"), RtsI18n.zhEn("油田", "Oil"),
+                RtsI18n.zhEn("坐标寻路", "Coordinates"), RtsI18n.zhEn("地表石油", "Oil pools"),
+                RtsI18n.zhEn("结构", "Structures"),
+                RtsI18n.zhEn("群系", "Biomes"), RtsI18n.zhEn("种子反推", "Seed"),
+                RtsI18n.zhEn("透视设置", "Highlights")
+        };
+        var keys = ExplorationPreferences.TABS;
+        int selected = Math.max(0, keys.indexOf(oreTab));
+        IntConsumer select = i -> {
+            oreTab = keys.get(i);
+            if (ExplorationPreferences.COORDINATES.equals(oreTab)) ui.setFocusedInputId(inWalkCoords.id);
+        };
+        ui.drawTabs("oresim_main_tabs", x, y, w, 32, labels, selected, mx, my, select, true);
+    }
+
+    private void drawCoordinateNavigation(LiquidWidgets ui, int x, int y, int w, int mx, int my, Consumer<String> toast) {
+        var nav = RtsUiApi.world();
+        var feet = nav.getPlayerFeet();
+        var destination = parsePos(inWalkCoords.value, null);
+        var looked = nav.getLookedBlockPos();
+        var pal = CommanderSkin.palette();
+        var title = RtsTrueTypeFont.bold(13.5f);
+        var small = RtsTrueTypeFont.regular(12);
+        ui.drawCard(x, y, w, 112, false);
+        String position = feet == null ? RtsI18n.zhEn("未进入世界", "Not in world")
+                : RtsI18n.zhEn("玩家坐标 ", "Position ") + feet + RtsI18n.zhEn(" · 维度 ", " · Dimension ") + nav.getCurrentDimensionId();
+        title.draw(title.trim(position, w - 32), x + 16, y + 13, pal.ink);
+        inWalkCoords.onEnter = () -> {
+            BlockPos3 target = parsePos(inWalkCoords.value, null);
+            if (target == null) {
+                toast.accept(RtsI18n.zhEn("请输入坐标 x, y, z", "Enter coordinates as x, y, z"));
+                ui.setFocusedInputId(inWalkCoords.id);
+                return;
+            }
+            ui.setFocusedInputId(null);
+            toast.accept(nav.walkTo(target, 1).message);
+        };
+        int button = w >= 340 ? 86 : 32;
+        ui.drawTextInputWithIcon(inWalkCoords, x + 16, y + 40, w - 40 - button, 32, RtsIcons.Icon.WORLD);
+        if (ui.drawIconTextButton(x + w - 16 - button, y + 40, button, 32, RtsIcons.Icon.NAVIGATE,
+                button > 32 ? RtsI18n.zhEn("前往", "Go") : "", "primary", mx, my, inWalkCoords.onEnter, null)) {
+            ui.deferTooltip(RtsI18n.zhEn("前往坐标 [Enter]", "Navigate [Enter]"), mx, my);
+        }
+        String distance = destination != null && feet != null
+                ? RtsI18n.zhEn("直线距离 ", "Distance ") + Math.round(destination.dist(feet)) + " m" : "";
+        String hint = looked != null ? RtsI18n.zhEn("准星所指 ", "Looking at ") + looked
+                : RtsI18n.zhEn("输入坐标后按回车前往", "Press Enter to navigate");
+        float width = small.width(distance);
+        small.draw(small.trim(hint, Math.max(0, w - 44 - width)), x + 16, y + 83, pal.muted);
+        if (!distance.isEmpty()) small.draw(distance, x + w - 16 - width, y + 83, pal.accent);
+    }
 
     void renderOreSim(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
                       int scroll, final Consumer<String> toast) {
         syncLanguageState();
+        int ty = y + 36;
+        int by = ty + 42;
+        drawExplorationTabs(ui, x, ty, w, mx, my);
+        if (ExplorationPreferences.SURFACE_OIL.equals(oreTab)) {
+            drawHeading(ui, RtsI18n.zhEn("世界探索", "Exploration"), x, y, w, mx, my);
+            surfaceOilPage.draw(ui, MiningManager.get().surfaceOil(), x, by, w, y + h - by, mx, my, toast);
+            return;
+        }
+        if (ExplorationPreferences.COORDINATES.equals(oreTab)) {
+            drawHeading(ui, RtsI18n.zhEn("世界探索", "Exploration"), x, y, w, mx, my);
+            drawCoordinateNavigation(ui, x, by, w, mx, my, toast);
+            return;
+        }
         final OreSimUiApi ore = RtsUiApi.oresim();
         long now = System.currentTimeMillis();
         MiningManager manager = MiningManager.get();
@@ -1958,25 +2027,6 @@ final class LiquidCommanderPages {
             ui.deferTooltip(source, terrainLabel(st), mx, my);
         }
 
-        int ty = y + 36;
-        final String[] oreKeys = { "veins", "oil", "structures", "biomes", "cracker", "esp" };
-        String[] oreLabels = {
-                RtsI18n.zhEn("矿脉", "Veins"),
-                RtsI18n.zhEn("油田", "Oil"),
-                RtsI18n.zhEn("结构", "Structures"),
-                RtsI18n.zhEn("群系", "Biomes"),
-                RtsI18n.zhEn("种子反推", "Seed"),
-                RtsI18n.zhEn("透视设置", "Highlights")
-        };
-        int activeTabIdx = Math.max(0, java.util.Arrays.asList(oreKeys).indexOf(oreTab));
-        IntConsumer switchTab = idx -> oreTab = oreKeys[idx];
-        int needed = 0;
-        for (String label : oreLabels) needed = Math.max(needed, (int) Math.ceil(RtsTrueTypeFont.bold(13).width(label)) + 28);
-        if (w < needed * oreLabels.length)
-            ui.drawDropdown("oresim_main_tabs", x, ty, w, 32, oreLabels[activeTabIdx], oreLabels, activeTabIdx, mx, my, switchTab);
-        else ui.drawTabs("oresim_main_tabs", x, ty, w, 32, oreLabels, activeTabIdx, mx, my, switchTab);
-
-        int by = ty + 42;
         int bh = Math.max(160, (y + h) - by);
         String effOreQuery = ("oil".equals(oreTab) ? inOilQuery : inOreQuery).value.trim();
         if (effOreQuery.isEmpty() && activeGlobalFilter != null && !activeGlobalFilter.trim().isEmpty()) {
@@ -2081,7 +2131,12 @@ final class LiquidCommanderPages {
                 for (String ln : eLines) { fReg.draw(ln, x + 16, ey, pal.muted); ey += 18; }
             }
         } else if ("oil".equals(oreTab)) {
-            ui.drawTextInputWithIcon(inOilQuery, x, by, w - 40, 32, RtsIcons.Icon.SEARCH);
+            int poolButton = w >= 300 ? 102 : 32;
+            ui.drawTextInputWithIcon(inOilQuery, x, by, w - 46 - poolButton, 32, RtsIcons.Icon.SEARCH);
+            if (ui.drawIconTextButton(x + w - 38 - poolButton, by, poolButton, 32, RtsIcons.Icon.FLUID,
+                    poolButton > 32 ? RtsI18n.zhEn("地表石油", "Oil pools") : "", "outline", mx, my,
+                    () -> oreTab = ExplorationPreferences.SURFACE_OIL, null))
+                ui.deferTooltip(RtsI18n.zhEn("直接寻找地表油池，无需种子", "Find surface oil without a seed"), mx, my);
             ui.icon(x + w - 32, by, 32, RtsIcons.Icon.ORESIM, "ghost",
                     RtsI18n.zhEn("种子反推", "Recover seed"), mx, my, () -> oreTab = "cracker");
 
@@ -2116,8 +2171,8 @@ final class LiquidCommanderPages {
                         "区块 (" + oil.chunkX + ", " + oil.chunkZ + ") · 坐标 (" + ox + ", " + oz + ")",
                         "Chunk (" + oil.chunkX + ", " + oil.chunkZ + ") · Pos (" + ox + ", " + oz + ")"), oilTxtMax), x + 14, ly + 21, pal.muted);
                 ui.icon(x + rowW - 34, ly + 5, 28, RtsIcons.Icon.WORLD, "text",
-                        RtsI18n.zhEn("前往此处", "Navigate"), mx, my, new Runnable() {
-                    @Override public void run() { toast.accept(RtsUiApi.world().walkTo(new BlockPos3(ox, 65, oz), 2).message); }
+                        RtsI18n.zhEn("前往油田附近的安全地面", "Navigate to safe ground near the oilfield"), mx, my, new Runnable() {
+                    @Override public void run() { toast.accept(RtsUiApi.world().walkToGround(ox, oz, 2).message); }
                 });
                 ly += rowStep;
             }
@@ -2259,8 +2314,9 @@ final class LiquidCommanderPages {
         int statY = asY + (compact ? 30 : 36);
         boolean geology = sc.originOres >= 0;
         String[][] stats = geology ? new String[][] {
-                { RtsI18n.zhEn("原点小矿", "Ores"), String.valueOf(sc.originOres) },
+                { RtsI18n.zhEn(leftW >= 270 ? "原点小矿" : "小矿", "Ores"), String.valueOf(sc.originOres) },
                 { RtsI18n.zhEn("岩石", "Rocks"), String.valueOf(sc.rockSamples) },
+                { RtsI18n.zhEn("油池", "Oil"), String.valueOf(sc.oilSprings.size()) },
                 { RtsI18n.zhEn("结构", "Sites"), String.valueOf(sc.structures.size()) },
                 { RtsI18n.zhEn("矿脉", "Veins"), String.valueOf(sc.usableVeins) }
         } : new String[][] {
@@ -2288,8 +2344,8 @@ final class LiquidCommanderPages {
                         ? pal.ink : pal.trmWarn());
         if (mx >= x + 14 && mx < x + leftW - 14 && my >= statY && my < hintY + hintH) {
             ui.deferTooltip(recoveryHint, geology ? RtsI18n.zhEnf(
-                    "主世界 X=16、Z=16 附近可自动采集，无需挖矿。\n也可扫描村庄或神殿。已记录 %d 个区块、%d 个群系样本。",
-                    "Visit Overworld X=16, Z=16. No digging needed.\nVillages or temples also work. Recorded %d chunks and %d biomes.",
+                    "在 X=16、Z=16 附近采集原点小矿，也可扫描村庄或神殿。\n路过天然石油喷口时可补充样本，无需钻探地下油田。\n已记录 %d 个区块、%d 个群系样本。",
+                    "Scan ores at X=16, Z=16 or survey villages and temples.\nSurface oil springs help check candidates. No drilling needed.\nRecorded %d chunks and %d biomes.",
                     sc.scannedChunks, sc.biomes.size()) : RtsI18n.zhEnf("已扫 %d 个区块。矿点只作核验，刷怪笼地牢不算有效结构。",
                     "Scanned %d chunks. Veins verify candidates. Spawner dungeons do not count.", sc.scannedChunks), mx, my);
         }
@@ -2340,6 +2396,7 @@ final class LiquidCommanderPages {
             String detail = idle || sc.status == GtnhSeedCracker.Status.CRACKED || sc.status == GtnhSeedCracker.Status.ORE_ONLY
                     ? RtsI18n.zhEn("已扫区块 ", "Chunks ") + sc.scannedChunks + RtsI18n.zhEn(" · 刷怪笼地牢 ", " · Spawners ") + sc.dungeonCount
                     : failed ? RtsI18n.zhEn("样本已保留，可核对后重新反推。", "Samples kept. Check them and retry.") : sc.guidance;
+            if (!sc.oilResult.isEmpty()) detail = sc.oilResult + " · " + detail;
             fSub.draw(fSub.trim(detail, leftW - 44), x + 22, progY + 3, idle ? pal.muted : pal.ink);
             if (sc.pendingOreSeed != null && progH >= 36)
                 fMono.draw(fMono.trim("S48=" + sc.pendingOreSeed, leftW - 44), x + 22, progY + 20, pal.trmAccentText());
@@ -2405,15 +2462,26 @@ final class LiquidCommanderPages {
         }
         fSub.draw(fSub.trim(valMsg, rightW - 28), rightX + 14, valY, valCol);
 
-        // 分段控制器（SegmentControl）：结构 | GTNH 矿脉 | 生物群系
+        // 地表油池只参与主世界反推。油田页仍使用完整种子预测地下资源。
         int segY = valY + 18;
-        final String[] obsKeys = { "structures", "veins", "biomes" };
-        String[] obsLabels = {
-                RtsI18n.zhEn("结构", "Structs") + " (" + sc.structures.size() + ")",
-                RtsI18n.zhEn("已扫矿点", "Scanned veins") + " (" + sc.gtnhVeins.size() + ")",
-                RtsI18n.zhEn("群系", "Biomes") + " (" + sc.biomes.size() + ")"
-        };
-        int obsIdx = "veins".equals(crackerObsTab) ? 1 : ("biomes".equals(crackerObsTab) ? 2 : 0);
+        final String[] obsKeys = st.dimensionId == 0 ? new String[]{"structures", "veins", "biomes", "springs"}
+                : new String[]{"structures", "veins", "biomes"};
+        String[] obsLabels = new String[obsKeys.length];
+        int[] counts = {sc.structures.size(), sc.gtnhVeins.size(), sc.biomes.size(), sc.oilSprings.size()};
+        int room = (rightW - 32) / obsKeys.length - 12;
+        int obsIdx = 0;
+        for (int i = 0; i < obsKeys.length; i++) {
+            if (obsKeys[i].equals(crackerObsTab)) obsIdx = i;
+            String label = switch (obsKeys[i]) {
+                case "veins" -> room >= 80 ? RtsI18n.zhEn("已扫矿点", "Veins") : RtsI18n.zhEn("矿点", "Veins");
+                case "biomes" -> RtsI18n.zhEn("群系", "Biomes");
+                case "springs" -> RtsI18n.zhEn("油池", "Oil");
+                default -> RtsI18n.zhEn("结构", "Sites");
+            };
+            String counted = label + " " + counts[i];
+            obsLabels[i] = fBold.width(counted) <= room ? counted : label;
+        }
+        crackerObsTab = obsKeys[obsIdx];
         ui.drawSegmentControl("cracker_obs_seg", rightX + 14, segY, rightW - 28, 28, obsLabels, null, obsIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { crackerObsTab = obsKeys[idx]; ui.setScrollOffset("cracker_obs", 0); }
         });
@@ -2486,6 +2554,38 @@ final class LiquidCommanderPages {
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
             if (total == 0) {
                 fSub.draw(fSub.trim(RtsI18n.zhEn("还没发现矿脉，请开启自动扫描或点“扫描 11×11 区块”", "No GTNH vein observations · Enable auto-scan or click Scan 11×11"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+            }
+        } else if ("springs".equals(crackerObsTab)) {
+            int total = sc.oilSprings.size();
+            int oScroll = ui.registerScrollRegion("cracker_obs", rightX + 10, listY, rightW - 20, listH, total, vis);
+            int rowW = total > vis ? rightW - 34 : rightW - 28;
+            int oy = listY;
+            for (int i = oScroll; i < total && oy + rowStep - 3 <= listY + listH; i++) {
+                var spring = sc.oilSprings.get(i);
+                String size = spring.large() ? RtsI18n.zhEn("大型天然油池", "Large oil spring")
+                        : RtsI18n.zhEn("中型天然油池", "Medium oil spring");
+                String pos = "X " + spring.x() + "   Y " + spring.y() + "   Z " + spring.z();
+                ui.drawRow(rightX + 14, oy, rowW, rowStep - 3, false, false);
+                fReg.draw(fReg.trim(size, rowW - 70), rightX + 22, oy + 3, pal.ink);
+                fSub.draw(fSub.trim(pos, rowW - 70), rightX + 22, oy + 17, pal.muted);
+                ui.icon(rightX + 14 + rowW - 54, oy + 3, 24, RtsIcons.Icon.NAVIGATE, "text",
+                        RtsI18n.zhEn("前往油池岸边", "Go to shore"), mx, my, () ->
+                                toast.accept(MiningManager.get().surfaceOil().visit(new BlockPos3(spring.x(), spring.y(), spring.z()))));
+                if (mx >= rightX + 14 && mx < rightX + rowW - 40 && my >= oy && my < oy + rowStep - 3)
+                    ui.deferTooltip(size + " · " + pos, RtsI18n.zhEn("喷口位置可核验小矿或结构候选。完整种子还要核对岩石或群系。",
+                            "Oil checks ore or structure candidates. Rocks or biomes verify the full seed."), mx, my);
+                if (!sc.running) ui.icon(rightX + 14 + rowW - 28, oy + 3, 24, RtsIcons.Icon.CLOSE, "text",
+                        RtsI18n.zhEn("移除样本", "Remove sample"), mx, my, () -> {
+                            if (ore.removeOilSpring(spring)) cachedSeedCrackerSnap = null;
+                        });
+                oy += rowStep;
+            }
+            ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
+            if (total == 0) {
+                fSub.draw(fSub.trim(RtsI18n.zhEn("靠近天然石油喷口，开启自动扫描或点放大镜。", "Scan near a surface oil spring."),
+                        rightW - 32), rightX + 16, listY + 12, pal.muted);
+                fSub.draw(fSub.trim(RtsI18n.zhEn("无需开采或钻探地下油田。", "No extraction or drilling needed."),
+                        rightW - 32), rightX + 16, listY + 29, pal.muted);
             }
         } else {
             int total = sc.biomes.size();
@@ -3066,7 +3166,7 @@ final class LiquidCommanderPages {
     }
 
     // =========================================================================
-    //  路由 10：世界寻路、全息投影与安全 1x1 拆除
+    //  路由 10：全息投影、逐格拆除与扳手连接
     // =========================================================================
 
     void renderWorld(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
@@ -3091,7 +3191,7 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        drawHeading(ui, RtsI18n.zhEn("建造与导航", "Build & Navigate"), x, y, w - 36, mx, my);
+        drawHeading(ui, RtsI18n.zhEn("建造与拆除", "Build & Demolish"), x, y, w - 36, mx, my);
         ui.icon(x + w - 32, y, 30, RtsIcons.Icon.SETTINGS, "text",
                 RtsI18n.zhEn("建造与寻路权限", "Building and navigation permissions"), mx, my, () -> {
             var settings = RtsUiApi.config();
@@ -3105,13 +3205,13 @@ final class LiquidCommanderPages {
                             current.useStructureLibAutoBuild, () -> proj.setUseStructureLibAutoBuild(!current.useStructureLibAutoBuild))));
         });
         int ty = y + 36;
-        final String[] wKeys = { "proj", "demo", "nav" };
+        final String[] wKeys = { "proj", "demo", "wrench" };
         String[] wLabels = {
                 RtsI18n.zhEn("投影建造", "Projections") + (cachedWorldProjStatus.totalCount > 0 ? " (" + cachedWorldProjStatus.totalCount + ")" : ""),
                 RtsI18n.zhEn("逐格拆除", "Demolition") + (cachedWorldDemoStatus.queueSize > 0 ? " (" + cachedWorldDemoStatus.queueSize + ")" : ""),
-                RtsI18n.zhEn("寻路与扳手", "Pathing & Wrench")
+                RtsI18n.zhEn("扳手连接", "Wrench")
         };
-        int wIdx = "demo".equals(worldSubTab) ? 1 : ("nav".equals(worldSubTab) ? 2 : 0);
+        int wIdx = "demo".equals(worldSubTab) ? 1 : ("wrench".equals(worldSubTab) ? 2 : 0);
         ui.drawTabs("world_tabs", x, ty, w, 32, wLabels, wIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { worldSubTab = wKeys[idx]; lastWorldSnapMs = 0L; }
         });
@@ -3279,35 +3379,13 @@ final class LiquidCommanderPages {
                 }
             }
         } else {
-            ui.drawCard(x, by, w, bh, false);
-            BlockPos3 feet = nav.getPlayerFeet();
-            fBold.draw(RtsI18n.zhEn("玩家坐标：", "Player Pos: ")
-                    + (feet != null ? feet : RtsI18n.zhEn("未进入世界", "Not in world"))
-                    + RtsI18n.zhEn(" · 维度 ", " · Dimension ") + nav.getCurrentDimensionId(), x + 16, by + 16, pal.ink);
-            ui.drawTextInputWithIcon(inWalkCoords, x + 16, by + 48, w - 72, 32, RtsIcons.Icon.WORLD);
-            ui.icon(x + w - 48, by + 48, 32, RtsIcons.Icon.PLAY, "primary",
-                    RtsI18n.zhEn("前往坐标", "Navigate"), mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    BlockPos3 p = parsePos(inWalkCoords.value, null);
-                    if (p == null) { toast.accept(RtsI18n.zhEn("请输入坐标格式 x,y,z", "Enter coordinates as x,y,z")); return; }
-                    toast.accept(nav.walkTo(p, 1).message);
-                }
-            });
-
-            int wy = by + bh - 76;
-            if (bh >= 256) {
-                var destination = parsePos(inWalkCoords.value, null);
-                var looked = nav.getLookedBlockPos();
-                String distance = destination != null && feet != null
-                        ? RtsI18n.zhEn("直线距离 ", "Distance ") + Math.round(Math.sqrt(destination.distSq(feet))) + " m" : "";
-                String detail = looked != null ? RtsI18n.zhEn("准星所指 ", "Looking at ") + looked
-                        : RtsI18n.zhEn("输入目标坐标 x, y, z", "Enter a destination as x, y, z");
-                toolSummary(x, by + 88, w, bh - 176, RtsIcons.Icon.NAVIGATE,
-                        distance.isEmpty() ? RtsI18n.zhEn("坐标导航", "Navigation") : distance, detail);
-            }
-            fReg.draw(fReg.trim(RtsI18n.zhEn("扳手连接方向（对准线缆或管道）", "Wrench side (aim at a cable or pipe)"),
-                    w - 32), x + 16, wy, pal.muted);
+            ui.drawCard(x, by, w, 100, false);
+            var target = nav.getLookedBlockPos();
+            String hint = target == null ? RtsI18n.zhEn("请对准线缆或管道", "Aim at a cable or pipe")
+                    : RtsI18n.zhEn("准星所指 ", "Looking at ") + target;
+            fBold.draw(fBold.trim(RtsI18n.zhEn("连接方向", "Connection side") + " · " + hint, w - 32),
+                    x + 16, by + 16, pal.ink);
+            int wy = by + 48;
             final ForgeDirection[] dirs = { ForgeDirection.NORTH, ForgeDirection.SOUTH, ForgeDirection.EAST, ForgeDirection.WEST, ForgeDirection.UP, ForgeDirection.DOWN };
             String[] dirLabels = {
                     RtsI18n.zhEn("北", "North"), RtsI18n.zhEn("南", "South"),
@@ -3318,10 +3396,10 @@ final class LiquidCommanderPages {
             for (int i = 0; i < dirs.length; i++) {
                 if (wrenchSide == dirs[i]) dirIdx = i;
             }
-            ui.drawSegmentControl("world_wrench_dir", x + 16, wy + 24, w - 74, 34, dirLabels, null, dirIdx, mx, my, new IntConsumer() {
+            ui.drawSegmentControl("world_wrench_dir", x + 16, wy, w - 74, 34, dirLabels, null, dirIdx, mx, my, new IntConsumer() {
                 @Override public void accept(int idx) { wrenchSide = dirs[idx]; }
             });
-            ui.icon(x + w - 50, wy + 24, 34, RtsIcons.Icon.TINKERS, "ghost",
+            ui.icon(x + w - 50, wy, 34, RtsIcons.Icon.WRENCH, "ghost",
                     RtsI18n.zhEn("连接准星指向的线缆或管道", "Connect targeted cable or pipe"), mx, my, new Runnable() {
                 @Override
                 public void run() {

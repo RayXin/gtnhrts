@@ -9,6 +9,7 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.pathing.FlightMotion;
 import com.gtnhrts.navigation.pathing.MobilityMath;
+import com.gtnhrts.navigation.world.GtnhMobilityInspector;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.world.BlockPos3;
@@ -43,7 +44,7 @@ public final class InputOverrideHandler {
     }
 
     private final Map<Input, Boolean> forcedInputs = new EnumMap<>(Input.class);
-    private float flightThrottle = 1;
+    private float moveThrottle = 1;
     private Rotation lookTarget;
     private Rotation visualWalkTarget;
     private Rotation savedRotation;
@@ -278,17 +279,26 @@ public final class InputOverrideHandler {
 
     public void clearAllKeys() {
         expectedBreakTarget = null;
-        flightThrottle = 1;
+        moveThrottle = 1;
         forcedInputs.clear();
         NavigationInputBridge.clearForcedKeys();
     }
 
+    public void setGroundMovement(float yaw, float forward, boolean sprint) {
+        moveThrottle = Math.min(1, Math.abs(forward));
+        setInput(Input.MOVE_FORWARD, forward > 0);
+        setInput(Input.MOVE_BACK, forward < 0);
+        setInput(Input.SPRINT, sprint && forward == 1);
+        var aim = new Rotation(yaw, 0);
+        setWalkLookTarget(aim, aim, RtsConfig.freeLook);
+    }
+
     public void setFlightMovement(FlightMotion.Horizontal motion) {
-        flightThrottle = Math.min(1, Math.abs(motion.forward()));
+        moveThrottle = Math.min(1, Math.abs(motion.forward()));
         setInput(Input.MOVE_FORWARD, motion.forward() > 0);
         setInput(Input.MOVE_BACK, motion.forward() < 0);
         setInput(Input.SPRINT, motion.sprint());
-        if (flightThrottle == 0) {
+        if (moveThrottle == 0) {
             clearLookTarget();
         } else {
             Rotation aim = new Rotation(motion.yaw(), 0);
@@ -371,6 +381,7 @@ public final class InputOverrideHandler {
     private static void restoreMovement(EntityPlayerSP player) {
         if (player.movementInput instanceof BotMovementInput bot) {
             bot.releaseSprint(player);
+            player.moveForward = player.moveStrafing = 0;
             player.movementInput = bot.previous;
         }
     }
@@ -391,6 +402,18 @@ public final class InputOverrideHandler {
                 MobilityMath.computeFeetBlockY(feetY, player.onGround),
                 (int) Math.floor(player.posZ)
         );
+    }
+
+    /** IC2 悬停背包会在双脚已接触地面时继续把 onGround 清掉。只认可实际有支撑的表面。 */
+    public static boolean grounded(EntityPlayerSP player) {
+        if (player.onGround) return true;
+        if (player.capabilities.isFlying || player.boundingBox == null || Math.abs(player.motionY) > .10
+                || !GtnhMobilityInspector.inspect(player).isHoverMode) return false;
+        double y = player.boundingBox.minY;
+        int x = (int) Math.floor(player.posX), z = (int) Math.floor(player.posZ);
+        int layer = MobilityMath.computeFeetBlockY(y,true);
+        return isStandableTile(player.worldObj,x,layer,z)
+                && Math.abs(y - resolveStandSurfaceY(player.worldObj,x,layer,z)) <= .04;
     }
 
     public static Vec3 getEyePosition(EntityPlayerSP player) {
@@ -463,6 +486,13 @@ public final class InputOverrideHandler {
                                                                ForgeDirection requiredSide,
                                                                boolean stopOnLiquid,
                                                                boolean excludeCurrentFeet) {
+        return findBestLineOfSightStandPosForSide(mc, target, requiredSide, stopOnLiquid, excludeCurrentFeet, null);
+    }
+
+    /** 多格抽屉等交互必须从候选眼位命中指定子格，仅能看到同一面上的其他点还不够。 */
+    public static BlockPos3 findBestLineOfSightStandPosForSide(Minecraft mc, BlockPos3 target,
+            ForgeDirection requiredSide, boolean stopOnLiquid, boolean excludeCurrentFeet,
+            java.util.function.Predicate<Vec3> exactHit) {
         if (requiredSide == null || requiredSide == ForgeDirection.UNKNOWN) {
             // 未限定目标朝向面且无需在液面停止射线时，直接复用通用最优视线站位搜索
             if (!stopOnLiquid) {
@@ -494,10 +524,11 @@ public final class InputOverrideHandler {
                     boolean supported = isStandableTile(world, sx, sy, sz);
                     if (!supported && (!useAir || !isFlightVantage(world, sx, sy, sz))) continue;
 
-                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy;
+                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy + FlightMotion.HEIGHT_OFFSET;
                     Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
                     // 验证从该候选站位眼部出发能否无遮挡且不误碰途经液体地直接命中 requiredSide
-                    if (findReachableBlockSideHitFrom(world, eye, target, reach, requiredSide, stopOnLiquid) == null) {
+                    if (exactHit != null ? !exactHit.test(eye)
+                            : findReachableBlockSideHitFrom(world, eye, target, reach, requiredSide, stopOnLiquid) == null) {
                         continue;
                     }
 
@@ -520,7 +551,8 @@ public final class InputOverrideHandler {
                     boolean hasHorizFace = prefX != 0 || prefZ != 0;
                     double score = MobilityMath.scoreVantageCandidate(
                             candPos, target, playerFeet, exits, prefX, prefZ, hasHorizFace, null, false);
-                    if (!supported) score += 6.0;
+                    score += MobilityMath.flightVantageAdjustment(candPos, target, playerFeet, supported,
+                            RtsConfig.movementStrategy == com.gtnhrts.navigation.MovementStrategy.FLIGHT);
                     if (score < bestScore) {
                         bestScore = score;
                         bestPos = candPos;
@@ -542,6 +574,11 @@ public final class InputOverrideHandler {
         return computeLineOfSightVantagePlan(mc, target, excludeCurrentFeet, nextTargetHint).allRankedVantages;
     }
 
+    public static double vantageReach(Minecraft mc) {
+        double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
+        return Math.max(3.3D, rawReach - 0.45D);
+    }
+
     /**
      * 计算 {@code target} 周围 {@code reach - 0.45} 范围内的无遮挡视线候选站位，
      * 并大幅奖励无需走动即可同时触及 {@code nextTargetHint} 的共享视线“甜点”格！
@@ -557,8 +594,20 @@ public final class InputOverrideHandler {
         if (!world.blockExists(target.x, target.y, target.z)) {
             return new VantagePlan(java.util.Collections.emptyList(), java.util.Collections.emptyList());
         }
-        double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
-        double reach = Math.max(3.3D, rawReach - 0.45D);
+        return vantagePlan(mc, target, excludeCurrentFeet, nextTargetHint, vantageReach(mc));
+    }
+
+    /** From a nearby stop, include the last fraction of reach reserved for motion.
+     * The actual interaction still uses a fresh ray from the player's eyes. */
+    public static java.util.List<BlockPos3> fullReachVantages(Minecraft mc, BlockPos3 target, BlockPos3 hint) {
+        if (!mc.theWorld.blockExists(target.x, target.y, target.z)) return java.util.List.of();
+        double reach = mc.playerController == null ? 4.5 : mc.playerController.getBlockReachDistance();
+        return vantagePlan(mc, target, true, hint, reach).allRankedVantages;
+    }
+
+    private static VantagePlan vantagePlan(Minecraft mc, BlockPos3 target, boolean excludeCurrentFeet,
+                                           BlockPos3 nextTargetHint, double reach) {
+        net.minecraft.world.World world = mc.theWorld;
         BlockPos3 playerFeet = getPlayerFeet(mc.thePlayer);
         boolean useAir = NavigationEngine.get().canUseFlightVantages(mc);
         ForgeDirection termFace = null;
@@ -584,7 +633,7 @@ public final class InputOverrideHandler {
                     boolean supported = isStandableTile(world, sx, sy, sz);
                     if (!supported && (!useAir || !isFlightVantage(world, sx, sy, sz))) continue;
 
-                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy;
+                    double standFeetY = supported ? resolveStandSurfaceY(world, sx, sy, sz) : sy + FlightMotion.HEIGHT_OFFSET;
                     Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
                     if (findReachableBlockHitFrom(world, eye, target, reach) == null) continue;
 
@@ -618,7 +667,8 @@ public final class InputOverrideHandler {
                             nextTargetHint,
                             sharedLosToNext
                     );
-                    if (!supported) score += 6.0;
+                    score += MobilityMath.flightVantageAdjustment(candPos, target, playerFeet, supported,
+                            RtsConfig.movementStrategy == com.gtnhrts.navigation.MovementStrategy.FLIGHT);
                     scored.add(new Object[]{score, candPos});
                 }
             }
@@ -653,8 +703,12 @@ public final class InputOverrideHandler {
 
     /** 仅用于可飞行的交互候选。不得把无底板的格子当作步行、种田或游泳的着陆点。 */
     public static boolean isFlightVantage(net.minecraft.world.World world, int x, int y, int z) {
-        if (world == null || y < 2 || y > 253 || !world.blockExists(x, y, z)) return false;
-        if (!world.isAirBlock(x, y, z) || !world.isAirBlock(x, y + 1, z)) return false;
+        return safeFlightFloor(world, x, y, z) && world.isAirBlock(x, y, z) && world.isAirBlock(x, y + 1, z);
+    }
+
+    public static boolean safeFlightFloor(net.minecraft.world.World world, int x, int y, int z) {
+        if (world == null || y < 1 || y > 253 || !world.blockExists(x, y, z)
+                || !NavigationEngine.get().permitsFlight(x,y,z)) return false;
         var floor = world.getBlock(x, y - 1, z);
         if (GtMachineInspector.isUnsafePipe(world, x, y - 1, z) || isDangerousStandBlock(floor)
                 || floor instanceof net.minecraft.block.BlockFence
@@ -668,6 +722,8 @@ public final class InputOverrideHandler {
         if (world == null || y < 1 || y > 253 || !world.blockExists(x, y, z)) return false;
         net.minecraft.block.Block floor = world.getBlock(x, y - 1, z);
         if (floor == null || floor == net.minecraft.init.Blocks.air) return false;
+        if (com.gtnhrts.navigation.world.MinecraftWorldView.etherealGlass(floor)
+                && world.getBlockMetadata(x, y - 1, z) < 3) return false;
         if (isDangerousStandBlock(floor) || GtMachineInspector.isUnsafePipe(world, x, y - 1, z)) return false;
         if (floor instanceof net.minecraft.block.BlockFence
                 || floor instanceof net.minecraft.block.BlockWall
@@ -1050,6 +1106,13 @@ public final class InputOverrideHandler {
                 mc.thePlayer.movementInput = new BotMovementInput(this, mc.thePlayer.movementInput);
             }
             BotMovementInput bot = (BotMovementInput) mc.thePlayer.movementInput;
+            // 有的装备在 PlayerTick.START 就按上一刻 moveForward 的正负追加整次推力。
+            // 松键、换向或短按微调时先释放旧轴，实际位移和速度始终交给游戏计算。
+            if (moveThrottle < 1 || !isForced(mc.thePlayer.moveForward > 0 ? Input.MOVE_FORWARD : Input.MOVE_BACK))
+                mc.thePlayer.moveForward = 0;
+            if (!isForced(mc.thePlayer.moveStrafing > 0 ? Input.MOVE_LEFT : Input.MOVE_RIGHT))
+                mc.thePlayer.moveStrafing = 0;
+            if (smoothWalkMode && lookTarget != null) NavigationInputBridge.setOverrideMoveYaw(lookTarget.yaw);
             boolean sprintForced = publishMovementKeys(isForced(Input.SPRINT)
                     && !mc.thePlayer.isCollidedHorizontally && !mc.thePlayer.isUsingItem()
                     && !mc.thePlayer.isPotionActive(net.minecraft.potion.Potion.blindness)
@@ -1280,7 +1343,7 @@ public final class InputOverrideHandler {
             // 原版快速两次前进也能开启疾跑。步行任务把前进量保持在 0.8 触发线以下。
             if (handler.isForced(Input.MOVE_FORWARD)) this.moveForward += handler.walkOnly ? 0.79F : 1.0F;
             if (handler.isForced(Input.MOVE_BACK)) this.moveForward -= 1.0F;
-            this.moveForward *= handler.flightThrottle;
+            this.moveForward *= handler.moveThrottle;
             if (handler.isForced(Input.MOVE_LEFT)) this.moveStrafe += 1.0F;
             if (handler.isForced(Input.MOVE_RIGHT)) this.moveStrafe -= 1.0F;
 

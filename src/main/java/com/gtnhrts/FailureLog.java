@@ -1,7 +1,10 @@
 package com.gtnhrts;
 
 import net.minecraft.client.Minecraft;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.execution.ProductionRecorder;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -21,15 +24,34 @@ import java.util.function.Supplier;
 public final class FailureLog {
     private static volatile BlackBox sink;
     private static boolean warned;
+    private static final FaultReports reports = new FaultReports(FaultReports::submit,
+            () -> java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
+    private static boolean announced;
+    private static long displayedReport;
+    private static String gregtech = "";
 
     private FailureLog() {}
 
     static void configure(Path gameDirectory) {
         if (sink != null) return;
-        var box = new BlackBox(gameDirectory.resolve("logs").resolve("gtnhrts"), 4096,
+        var box = new BlackBox(LogFolder.path(gameDirectory), 4096,
                 message -> GtnhRtsMod.LOG.warn(message));
         Runtime.getRuntime().addShutdownHook(new Thread(box::close, "GTNH-RTS diagnostics shutdown"));
         sink = box;
+    }
+
+    public static boolean productionEnabled() {
+        return sink != null && recorderConfigured();
+    }
+
+    static boolean recorderConfigured() {
+        return RtsConfig.productionRecorderEnabled
+                && !Boolean.getBoolean("gtnhrts.disableProductionRecorder");
+    }
+
+    public static boolean production(ProductionRecorder.Event event) {
+        BlackBox box = sink;
+        return box != null && box.production(event);
     }
 
     public record Action(long time, String message) {}
@@ -40,22 +62,62 @@ public final class FailureLog {
     }
 
     public static synchronized void event(String message) {
-        if (recent.size()==256) recent.removeFirst();
+        if (recent.size() == 256) recent.removeFirst();
         recent.addLast(new Action(System.currentTimeMillis(), message));
-        if (sink != null) sink.event(message);
+        if (sink == null) return;
+        sink.event(message);
+        reports.event(message);
     }
 
     public static synchronized void resetSession() {
         recent.clear();
+        reports.reset();
         if (sink != null) sink.endWorld();
     }
 
     public static synchronized void startSession(int dimension) {
         recent.clear();
+        reports.reset();
         if (sink != null) sink.startWorld(dimension);
     }
 
+    public static boolean available() { return !FaultReports.ENDPOINT.isBlank(); }
+    public static long lastReport() { return reports.lastReport(); }
+
+    public static void setReporting(boolean on) {
+        RtsConfig.autoReportFailures = on;
+        RtsConfig.save();
+        reports.enable(on && available() && sink != null);
+        displayedReport = 0;
+    }
+
+    public static void announceReporting(Minecraft mc) {
+        if (announced || sink == null || !available() || mc.thePlayer == null) return;
+        announced = true;
+        var gt = cpw.mods.fml.common.Loader.instance().getIndexedModList().get("gregtech");
+        if (gt != null) gregtech = gt.getVersion();
+        if (!RtsConfig.autoReportFailures) return;
+        mc.thePlayer.addChatMessage(new net.minecraft.util.ChatComponentText(RtsI18n.zhEn(
+                "[GTNH RTS] 自动报错已开启。故障时向模组维护者发送本单操作、游戏坐标、背包和机器槽位。生产故障还会附上脱敏后的本次生产计划与调度记录。点主面板底栏纸飞机可关闭。",
+                "[GTNH RTS] Automatic error reports are on. Failures send task actions, game coordinates, inventory and machine slots to the maintainer. Production failures also include the current plan and scheduling history with identifiers redacted. Click the paper plane in the footer to turn this off.")));
+        reports.enable(true);
+    }
+
+    /** Local chat history keeps the receipt readable after the overlay closes. */
+    public static void showReceipt(Minecraft mc) {
+        long id = lastReport();
+        if (id == 0 || id == displayedReport || !RtsConfig.autoReportFailures || mc.thePlayer == null) return;
+        displayedReport = id;
+        String message = id > 0
+                ? RtsI18n.zhEn("故障报告 #" + id + " 已发送，反馈时提供这个编号即可。",
+                        "Error report #" + id + " sent. Include this number in your feedback.")
+                : RtsI18n.zhEn("故障报告未送达，已保留本地日志。", "Error report not delivered. Local log retained.");
+        mc.thePlayer.addChatMessage(new net.minecraft.util.ChatComponentText("[GTNH RTS] " + message));
+    }
+
     public static void task(String label) {
+        reports.reset();
+        reports.event(label);
         if (sink != null) sink.task(label);
     }
 
@@ -77,7 +139,16 @@ public final class FailureLog {
         if (stack == null || stack.getItem() == null) return;
         out.append(group).append('[').append(index).append("]=")
             .append(net.minecraft.item.Item.itemRegistry.getNameForObject(stack.getItem())).append('@')
-            .append(stack.getItemDamage()).append('x').append(stack.stackSize).append(' ');
+            .append(stack.getItemDamage()).append('x').append(stack.stackSize);
+        try {
+            var fluid = ItemKeyAdapter.getContainedFluid(stack.copy());
+            if (fluid != null && fluid.getFluid() != null && fluid.amount > 0) {
+                out.append('(').append(fluid.getFluid().getName()).append('=').append(fluid.amount).append("L)");
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            // A broken container implementation must not discard the rest of the inventory.
+        }
+        out.append(' ');
     }
 
     public static String describe(Supplier<String> details) {
@@ -114,8 +185,12 @@ public final class FailureLog {
                 error.printStackTrace(new PrintWriter(buffer));
                 trace = buffer.toString();
             }
-            sink.fault(new BlackBox.Fault(type, location, context, reason, trace,
-                    describe(details), describe(() -> snapshot(mc))));
+            var fault = new BlackBox.Fault(type, location, context, reason, trace,
+                    describe(details), describe(() -> snapshot(mc)));
+            sink.fault(fault);
+            if (player != null && RtsConfig.autoReportFailures)
+                reports.fault(fault, player.getCommandSenderName(), gregtech,
+                        () -> productionEnabled() ? TaskManager.get().productionArchive(type) : null);
         } catch (RuntimeException | LinkageError failure) {
             if (!warned) {
                 warned = true;

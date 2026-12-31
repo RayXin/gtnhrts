@@ -4,7 +4,7 @@ import com.gtnhrts.features.survival.WorkSupplies;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.recipe.InGameRecipeSource.WaterContainer;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;

@@ -8,21 +8,22 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ExactRecipeTagsTest {
-    @Test void namedStockIsNotConsumedAsAnOrdinaryIngredient() {
-        var raw = new ItemStack(new Item(), 3, 1);
-        var saved = raw.copy();
-        saved.setStackDisplayName("纪念品@1");
-        var other = raw.copy();
-        other.setStackDisplayName("纪念品@2");
-        var named = ItemKeyAdapter.fromStack(saved);
-        var regular = ItemKey.of(ItemKeyAdapter.getCachedRegistryId(raw.getItem()), 1);
-        assertNotEquals(regular, named);
-        assertFalse(named.matches(regular));
-        assertFalse(ItemKeyAdapter.stackMatches(saved, regular));
-        assertFalse(ItemKeyAdapter.stackMatchesRecipeOutput(saved, regular));
-        assertFalse(ItemKeyAdapter.stackMatches(other, named));
-        assertFalse(ItemKeyAdapter.stackMatches(raw, named));
-        assertTrue(ItemKeyAdapter.stackMatches(saved.copy(), named));
+    @Test void controllerAlternativesKeepDifferentImprintsAndIgnoreRegistrationOrder() {
+        var first = new ItemStack(new Item(), 1, 5);
+        first.setTagCompound(new NBTTagCompound());
+        first.getTagCompound().setInteger("imprint", 1);
+        var second = first.copy();
+        second.getTagCompound().setInteger("imprint", 2);
+        var out = ItemKey.of("test:circuit");
+        java.util.function.Function<ItemStack, RecipeStep> recipe = stack ->
+                new RecipeStep("gt:bw.recipe.cal:0", RecipeStep.Kind.GT_MACHINE, "bw.recipe.cal", 2, -1, 20,
+                        List.of(IngredientSpec.consumed(ItemKey.of("test:board"), 1)), List.of(), false,
+                        out, 1, List.of()).withControllerItems(List.of(stack));
+        var a = recipe.apply(first);
+        var b = recipe.apply(second);
+        var choices = ProductionPlanner.diagnosticRecipeChoices(out, key -> List.of(a, recipe.apply(first.copy()), b));
+        assertEquals(List.of(a, b), choices);
+        assertFalse(PinnedRecipeSpec.matchesExactRecipe(a, PinnedRecipeSpec.encodeIndexedChoice(b)));
     }
 
     @Test void differentNbtNeverCountsAsTheRequestedVariant() {

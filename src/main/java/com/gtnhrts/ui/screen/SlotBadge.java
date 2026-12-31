@@ -2,27 +2,27 @@ package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 
-/** White stack text with a single dark shadow, anchored inside the lower right corner of the slot. */
+/** Draw only glyphs and their one-pixel shadow so the underlying sprite stays visible. */
 public final class SlotBadge {
     static final int INK = 0xFFFFFFFF, SHADOW = 0xFF242424;
     private static final RtsTrueTypeFont.Label[] SINGLE = new RtsTrueTypeFont.Label[1];
 
     private SlotBadge() {}
 
-    static int fontSize(int size) { return Math.max(9, Math.min(18, Math.round(size * .42f))); }
+    static int fontSize(int size) { return Math.max(7, Math.min(11, Math.round(size * .29f))); }
 
     /** Reserve one pixel each for the shadow and the outside rim, independent of glyph scale. */
-    static RtsTrueTypeFont.Label measure(RtsTrueTypeFont font, String text, int x, int y, int size, int color) {
+    static RtsTrueTypeFont.Label measure(RtsTrueTypeFont font, String text, int x, int y, int size) {
         float width = font.width(text);
         float height = Math.min(font.height(), fontSize(size));
         float maxWidth = Math.max(1, size - 3);
-        float maxHeight = Math.max(1, (size + 1) / 2 - 2);
+        float maxHeight = Math.max(1, Math.round(size * .34f));
         float scale = Math.min(1f, Math.min(maxWidth / Math.max(1, width), maxHeight / Math.max(1, height)));
         if (width * scale > maxWidth || height * scale > maxHeight) scale = Math.nextDown(scale);
 
         double left = x + size - 2 - Math.ceil(width * scale);
         double top = y + size - 2 - Math.ceil(height * scale) - (font.height() - height) * scale / 2;
-        return new RtsTrueTypeFont.Label(text, left, top, scale, color);
+        return new RtsTrueTypeFont.Label(text, left, top, scale, INK);
     }
 
     /** Retain measured labels for the whole visible pool, including partially clipped rows. */
@@ -45,7 +45,7 @@ public final class SlotBadge {
             }
             var old = labels[cell];
             if (old != null && text.equals(old.text())) return;
-            labels[cell] = measure(font, text, cell % columns * size, cell / columns * size, size, INK);
+            labels[cell] = measure(font, text, cell % columns * size, cell / columns * size, size);
         }
 
         void draw() {
@@ -54,10 +54,10 @@ public final class SlotBadge {
     }
 
     /** The render thread uses the same one-pass batch path for backpack, machine and pattern slots. */
-    public static void draw(String text, int x, int y, int size, int color) {
+    public static void draw(String text, int x, int y, int size) {
         if (size < 6 || text == null || text.isEmpty()) return;
         var font = RtsTrueTypeFont.quantity(fontSize(size));
-        SINGLE[0] = measure(font, text, x, y, size, color);
+        SINGLE[0] = measure(font, text, x, y, size);
         try {
             font.drawLabels(SINGLE, SHADOW);
         } finally {

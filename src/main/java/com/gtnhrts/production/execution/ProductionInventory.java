@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.click.ClickPrediction;
+import com.gtnhrts.production.execution.actions.MachineInputLoans;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
@@ -15,6 +17,27 @@ import java.util.Map;
  */
 public final class ProductionInventory {
     private ProductionInventory() {}
+
+    // 仅在客户端当前生产步内生效。回执仍读完整背包，选料时才扣除保管数量。
+    private static MachineInputLoans held;
+    private static ItemStack[] bag;
+
+    static void protect(MachineInputLoans loans, ItemStack[] inventory) {
+        held = loans;
+        bag = inventory;
+    }
+
+    public static int usable(ItemStack stack) {
+        if (stack == null || stack.stackSize <= 0) return 0;
+        int locked = held == null ? 0 : held.held(stack);
+        if (locked == 0) return stack.stackSize;
+        // 同 NBT 的分散堆叠按固定格序扣减一次。不能把同一份余量同时分给多格。
+        for (int i = 0; i < limit(bag); i++) {
+            if (bag[i] == stack) return Math.max(0, stack.stackSize - locked);
+            if (ClickPrediction.sameKind(bag[i], stack)) locked = Math.max(0, locked - bag[i].stackSize);
+        }
+        return 0;
+    }
 
     public static int limit(ItemStack[] inventory) {
         return inventory == null ? 0 : GtnhToolMatchLogic.sanitizeMainInventoryScanLength(inventory.length);
@@ -45,14 +68,21 @@ public final class ProductionInventory {
     /** 逐栈分摊同一份预留量。每次扫描传入新的、可写的预留副本。 */
     public static int availableInStack(ItemStack stack, Map<ItemKey, Integer> pendingReservations) {
         if (stack == null || stack.stackSize <= 0) return 0;
-        if (pendingReservations == null || pendingReservations.isEmpty()) return stack.stackSize;
-        return stack.stackSize - ProductionJob.FluidContainerReservationPolicy.consumeMatchingReservation(
-                pendingReservations, ItemKeyAdapter.fromStack(stack), stack.stackSize);
+        int available = usable(stack);
+        if (available == 0 || pendingReservations == null || pendingReservations.isEmpty()) return available;
+        return available - ProductionJob.FluidContainerReservationPolicy.consumeMatchingReservation(
+                pendingReservations, ItemKeyAdapter.fromStack(stack), available);
     }
 
     public static int freeSlots(Minecraft mc) {
+        return freeSlots(mc, false);
+    }
+
+    /** 调度和开箱后都按玩家实际可用的背包格计数，排除保留格和副手。 */
+    public static int freeSlots(Minecraft mc, boolean backpackOnly) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
-        return countFree(mc.thePlayer.inventory.mainInventory, 0);
+        var inventory = mc.thePlayer.inventory.mainInventory;
+        return backpackOnly ? freeBackpackSlots(inventory) : countFree(inventory, 0);
     }
 
     /** 蓄水仓拆分空单元时不能借用快捷栏。 */
@@ -63,7 +93,7 @@ public final class ProductionInventory {
     static int countFree(ItemStack[] inventory, int first) {
         int free = 0;
         for (int i = first, end = limit(inventory); i < end; i++) {
-            if (inventory[i] == null || inventory[i].stackSize <= 0) free++;
+            if (!ProductionHotbar.isReserved(i) && (inventory[i] == null || inventory[i].stackSize <= 0)) free++;
         }
         return free;
     }

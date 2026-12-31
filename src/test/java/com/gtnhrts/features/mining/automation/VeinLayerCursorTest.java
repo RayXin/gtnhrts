@@ -11,6 +11,24 @@ import static org.junit.jupiter.api.Assertions.*;
 class VeinLayerCursorTest {
     private final BlockPos3 start = new BlockPos3(-4, 42, 0);
 
+    @Test void unreachableOreStaysSkippedDuringGravelCheckAndNextBandStillOpens() {
+        var bounds = new MiningArea(-4, -3, 0, 1, 37, 42);
+        var route = new VeinLayerCursor(new VeinOutline(bounds, List.of()), start);
+        BlockPos3 skipped = route.current();
+        route.skip();
+        BlockPos3 mined = route.current();
+        route.advance(true);
+        BlockPos3 last = route.current();
+        route.advance(false);
+        assertEquals(last, route.current());
+        route.advance(false);
+        assertEquals(mined, route.current());
+        route.advance(false);
+        assertNotEquals(skipped, route.current());
+        assertEquals(37, route.face().bottom());
+        assertNull(route.blocked());
+    }
+
     @Test void probesAllFourSidesAndOnlyStopsAfterThreeEntireStoneFaces() {
         var nextOre = start.offset(0, -2, 4);
         var outline = VeinOutline.measure(Set.of(start), start, p -> {

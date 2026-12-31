@@ -1,6 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
@@ -57,7 +57,9 @@ class InventoryToolCraftTest {
         };
         player.inventoryContainer = grid;
         player.openContainer = new RtsDummyContainer();
-        var saw = new ItemStack(new CraftStationReceiptTest.HammerItem(), 1, 10);
+        var saw = new ItemStack(new CraftStationReceiptTest.HammerItem() {
+            @Override public boolean doesContainerItemLeaveCraftingGrid(ItemStack stack) { return false; }
+        }, 1, 10);
         var stats = new NBTTagCompound();
         stats.setString("PrimaryMaterial", "Iron");
         stats.setLong("MaxDamage", 64000);

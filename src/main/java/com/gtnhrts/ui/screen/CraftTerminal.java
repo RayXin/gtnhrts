@@ -5,7 +5,7 @@ import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.nei.NeiBridge;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.ui.planner.RtsDummyContainer;
 import com.gtnhrts.production.recipe.*;
@@ -200,8 +200,8 @@ final class CraftTerminal {
                     k.root.getContext().getAbsMouseX(), k.root.getContext().getAbsMouseY());
         }, mouse -> search.cycle(mouse == 1 ? -1 : 1, ui));
         var filters = layout.filters();
-        k.icon(filters.right(unit), RtsIcons.Icon.SCAN_STORAGE, zhEn("检查库存 · 已同步的抽屉无需开箱",
-                "Check stock · Synced drawers need no visit"), host::checkStock);
+        k.icon(filters.right(unit), RtsIcons.Icon.SCAN_STORAGE, zhEn("检查全部库存 · 已同步的抽屉无需开箱",
+                "Check all stock · Synced drawers need no visit"), host::checkStock);
         var bar = filters.before(unit + 4);
         boolean compact = bar.w() < 405;
         int menuWidth = Math.min(92, Math.max(56, bar.w() / 5));
@@ -276,7 +276,7 @@ final class CraftTerminal {
             if (nei) k.button(action.cell(1, 2, 6), zhEn("在 NEI 中查找", "Find in NEI"),
                     Style.OUTLINE, () -> NeiBridge.inventoryQuery(query));
         } else {
-            k.button(action, zhEn("检查库存", "Check stock"), Style.OUTLINE, host::checkStock);
+            k.button(action, zhEn("检查全部库存", "Check all stock"), Style.OUTLINE, host::checkStock);
         }
     }
 
@@ -487,7 +487,7 @@ final class CraftTerminal {
     static void slotContents(int x, int y, int n, ItemStack icon, String count, boolean marked) {
         int art = Math.max(10, n - 2 * InventoryLayout.iconInset(n));
         drawStack(icon, x + (n - art) / 2, y + (count.isEmpty() ? (n - art) / 2 : 1), art);
-        SlotBadge.draw(count, x, y, n, 0xFFFFFFFF);
+        SlotBadge.draw(count, x, y, n);
     }
 
     static void drawStack(ItemStack icon, int x, int y, int size) {

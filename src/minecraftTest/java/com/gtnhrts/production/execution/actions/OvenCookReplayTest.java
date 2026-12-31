@@ -1,9 +1,9 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.compat.Kitchen;
-import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.window.NativeGuiOpenAttempt;
+import com.gtnhrts.interaction.window.ChestWindowSync;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;

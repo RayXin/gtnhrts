@@ -17,6 +17,19 @@ public interface IWorldView extends com.gtnhrts.navigation.api.Goal.StopView {
 
     boolean isLoaded(int x, int z);
 
+    /** 已加载区块的高度图只用来选巡航高度，实际能否通过仍由碰撞与禁飞区决定。 */
+    default int surfaceHeight(int x, int z) { return 0; }
+
+    @Override
+    default boolean isSafeGround(int x, int y, int z) {
+        return y >= 1 && y <= 253 && isLoaded(x,z) && canWalkOn(x,y-1,z)
+                && !isFarmland(x,y-1,z) && !isClimbable(x,y-1,z) && !isWater(x,y-1,z)
+                && !isFlightHazard(x,y-1,z) && FlightPlan.clearBody(this,x,y,z);
+    }
+
+    /** 能确认是普通整块地面时，允许沿任意角度直跑。 */
+    default boolean isPlainFloor(int x, int y, int z) { return false; }
+
     default boolean isStair(int x, int y, int z) { return false; }
 
     default boolean isBottomSlab(int x, int y, int z) {
@@ -32,6 +45,9 @@ public interface IWorldView extends com.gtnhrts.navigation.api.Goal.StopView {
 
     /** 若玩家身体无需破坏即可占据该方块空间（空气、火把、草、敞开的门、水、梯子），返回 true。 */
     boolean canWalkThrough(int x, int y, int z);
+
+    /** 可穿行，但按下降键潜行便会恢复碰撞的方块。 */
+    default boolean requiresUpright(int x, int y, int z) { return false; }
 
     /** 若该方块是水（可安全游泳或缓冲摔落），返回 true。 */
     boolean isWater(int x, int y, int z);
@@ -54,6 +70,14 @@ public interface IWorldView extends com.gtnhrts.navigation.api.Goal.StopView {
 
     /** 若触碰或站立在该方块内/上会造成伤害或困住玩家（岩浆、火焰、仙人掌、蜘蛛网），返回 true。 */
     boolean isDangerous(int x, int y, int z);
+
+    /** 需要在空中额外留出横向余量的危险源。 */
+    default boolean isFlightHazard(int x, int y, int z) { return isDangerous(x, y, z); }
+
+    /** 可按整格边界判断接触的管线。蒸汽喷口、岩浆等不能当成窄道。 */
+    default boolean isFlightConduit(int x, int y, int z) { return false; }
+    default double bodyHeight() { return 1.8; }
+    default boolean holdsAltitude() { return false; }
 
     /** 若该方块是可能砸落到玩家身上的重力方块（沙子、沙砾），返回 true。 */
     boolean isFallingBlock(int x, int y, int z);
@@ -104,6 +128,8 @@ public interface IWorldView extends com.gtnhrts.navigation.api.Goal.StopView {
     default boolean hasStepAssist() {
         return false;
     }
+
+    default double flightSpeedMultiplier() { return 1; }
 
     /** 来自量子护腿或加速效果的移动速度倍率（1.0 为正常速度）。 */
     default double movementSpeedMultiplier() {

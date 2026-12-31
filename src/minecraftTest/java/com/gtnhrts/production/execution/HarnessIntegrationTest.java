@@ -7,7 +7,7 @@ import com.gtnhrts.ai.AiLocalApiServer;
 import com.gtnhrts.ai.AiToolExecutor;
 import com.gtnhrts.ai.GoalRunner;
 import com.gtnhrts.ai.Harness;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.StationRegistry;
 import cpw.mods.fml.common.gameevent.TickEvent;

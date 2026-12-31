@@ -3,16 +3,18 @@ package com.gtnhrts.compat;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.building.projection.StructureLibBridge;
 import com.gtnhrts.navigation.world.ToolSet1710;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.click.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.window.InventoryReturnSync;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
@@ -424,35 +426,30 @@ public final class UnifiedStorageBridge {
     /** 显式指定的进料罐允许首次注入空罐，仍核对容量、同种液体和虚空模式。 */
     public static boolean canReturnFluid(TileEntity tile, FluidStack contents, boolean acceptEmpty) {
         if (contents == null || contents.getFluid() == null || contents.amount <= 0) return false;
-        if (tile == null || tile.isInvalid()) return false;
+        var reading = readTank(tile);
+        if (!reading.known()) return false;
+        var current = reading.contents();
+        if (current == null ? !acceptEmpty : !current.isFluidEqual(contents)) return false;
+        int capacity = safeTankCapacity(tile);
+        return current == null ? capacity >= contents.amount
+                : StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, capacity, contents.amount);
+    }
+
+    /** 0 表示不能核实物理容量或已开启销毁，不代表储罐已满。 */
+    public static int safeTankCapacity(TileEntity tile) {
+        if (tile == null || tile.isInvalid()) return 0;
         try {
-            if (isGtDigitalTank(tile)) {
-                var reading = readTank(tile);
-                if (!reading.known()) return false;
-                FluidStack current = reading.contents();
-                if (current == null ? !acceptEmpty : !current.isFluidEqual(contents)) return false;
-                Object machine = mGetMetaTe.invoke(tile);
-                Class<?> type = machine.getClass();
-                if (GtStorageTank.isDigital(type)
-                        && ((boolean) type.getMethod("isVoidFluidFull").invoke(machine)
-                        || (boolean) type.getMethod("isVoidFluidPart").invoke(machine))) return false;
-                int capacity = (int) type.getMethod("getCapacity").invoke(machine);
-                return current == null ? capacity >= contents.amount
-                        : StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, capacity, contents.amount);
-            }
-            if (!isStandaloneFluidTank(tile)) return false;
+            if (isGtDigitalTank(tile)) return GtStorageTank.storageCapacity(tile);
+            if (!isStandaloneFluidTank(tile)) return 0;
             if (StandaloneFluidTankPolicy.isEnderIoTankClass(tile.getClass().getName())) {
                 Object mode = tile.getClass().getMethod("getVoidMode").invoke(tile);
-                if (!(mode instanceof Enum<?> value) || !"NEVER".equals(value.name())) return false;
+                if (!(mode instanceof Enum<?> value) || !"NEVER".equals(value.name())) return 0;
             }
             Field field = findFieldInHierarchy(tile.getClass(), "tank");
-            if (field == null || !(field.get(tile) instanceof net.minecraftforge.fluids.IFluidTank tank)) return false;
-            FluidStack current = tank.getFluid();
-            if (current == null) return acceptEmpty && tank.getCapacity() >= contents.amount;
-            return current.isFluidEqual(contents)
-                    && StandaloneFluidTankPolicy.fitsExistingFluid(current.amount, tank.getCapacity(), contents.amount);
+            return field != null && field.get(tile) instanceof net.minecraftforge.fluids.IFluidTank tank
+                    ? Math.max(0, tank.getCapacity()) : 0;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
-            return false;
+            return 0;
         }
     }
 
@@ -566,7 +563,8 @@ public final class UnifiedStorageBridge {
                     clsInventoryAction = Class.forName("appeng.helpers.InventoryAction");
                     for (Constructor<?> c : clsPacketInventoryAction.getConstructors()) {
                         Class<?>[] pt = c.getParameterTypes();
-                        if (pt.length == 3 && pt[0] == clsInventoryAction && (pt[2] == long.class || pt[2] == int.class)) {
+                        if (pt.length == 3 && pt[0] == clsInventoryAction && pt[1] == int.class
+                                && (pt[2] == long.class || pt[2] == int.class)) {
                             ctorPacketInventoryAction = c;
                             packetInvActionThirdLong = (pt[2] == long.class);
                             break;
@@ -852,9 +850,12 @@ public final class UnifiedStorageBridge {
         return screen.getClass().getName().contains("GuiCraftAmount");
     }
 
+    /** Still waiting for inventory synchronization. No open attempt was made. */
+    public static final int WIRELESS_WAIT_SYNC = -2;
+
     /**
      * 使用 100% 合规的原版 {@code sendUseItem} 右键（或在穿戴于 Baubles 时调用 WCT 官方 {@code PacketOpenGui}）打开玩家已绑定的 AE2 无线终端。
-     * 若已发送打开请求则返回 {@code 1}；若刚交换到快捷栏（需等待 2 tick 后再使用）则返回 {@code 0}；若未找到终端则返回 {@code -1}。
+     * 若已发送打开请求则返回 {@code 1}；若刚交换到快捷栏（需等待 2 tick 后再使用）则返回 {@code 0}；若未找到终端则返回 {@code -1}。等待同步时返回 {@link #WIRELESS_WAIT_SYNC}。
      */
     public static int tryOpenPlayerWirelessTerminal(Minecraft mc) {
         return tryOpenPlayerWirelessTerminal(mc, -1);
@@ -862,12 +863,15 @@ public final class UnifiedStorageBridge {
 
     public static int tryOpenPlayerWirelessTerminal(Minecraft mc, int reservedSlot) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return -1;
+        if (ClickReceipts.live().unsettled() || InventoryReturnSync.waitingToOpen(mc.thePlayer)
+                || mc.thePlayer.inventory.getItemStack() != null) return WIRELESS_WAIT_SYNC;
         ItemStack worn = findLinkedWirelessTerminalInBaubles(mc.thePlayer);
         if (isWirelessCraftingTerminal(worn)
                 && (isWct(worn) ? trySendWctOpenGuiPacket() : openWornUltraTerminal())) return 1;
         int slot = findLinkedWirelessTerminalSlot(mc.thePlayer);
         if (slot < 0 || slot == reservedSlot) return -1;
         if (slot >= 9) {
+            if (InventoryReturnSync.waiting(mc.thePlayer)) return WIRELESS_WAIT_SYNC;
             int targetHotbar = reservedSlot == 8 ? 7 : 8;
             for (int i = 8; i >= 0; i--) {
                 if (i != reservedSlot && mc.thePlayer.inventory.mainInventory[i] == null) {
@@ -959,10 +963,58 @@ public final class UnifiedStorageBridge {
         }
     }
 
+    /**
+     * AEBaseContainer.doAction selects every slot of the same concrete class as getSlot(slot).
+     * Match the terminal's clear button, never a matrix index, result slot or ME list entry.
+     */
+    static int craftingRegionSlot(Container open, java.util.function.Predicate<ItemStack> canStore) {
+        int matrix = 0, source = -1;
+        for (int i = 0; i < open.inventorySlots.size(); i++) {
+            Slot slot = open.inventorySlots.get(i);
+            if (!"appeng.container.slot.SlotCraftingMatrix".equals(slot.getClass().getName())) continue;
+            if (slot.slotNumber != i || ++matrix > 9) return -1;
+            if (!slot.getHasStack()) continue;
+            // MOVE_REGION uses shift transfer. Reject the entire region if even one item could
+            // go into an auxiliary slot (e.g. a view cell or a wireless upgrade) instead of ME.
+            if (!canStore.test(slot.getStack())) return -1;
+            if (source < 0) source = i;
+        }
+        return matrix == 9 ? source : -1;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static boolean clearAe2CraftingGrid(Container open) {
+        if (!isAe2MonitorableContainer(open) || clsInventoryAction == null || open.windowId <= 0) return false;
+        try {
+            int source = craftingRegionSlot(open, stack -> canShiftToMeNetwork(open, stack));
+            if (source < 0) return false;
+            Object action = Enum.valueOf((Class<Enum>) clsInventoryAction, "MOVE_REGION");
+            String type = open.getClass().getName();
+            if ("net.p455w0rd.wirelesscraftingterminal.common.container.ContainerWirelessCraftingTerminal".equals(type)) {
+                initWct();
+                if (wctNetworkInstance == null || mWctSendToServer == null) return false;
+                Object packet = Class.forName("net.p455w0rd.wirelesscraftingterminal.core.sync.packets.PacketInventoryAction")
+                        .getConstructor(clsInventoryAction, int.class, long.class).newInstance(action, source, 0L);
+                mWctSendToServer.invoke(wctNetworkInstance, packet);
+            } else {
+                if (!"appeng.container.implementations.ContainerCraftingTerm".equals(type)
+                        || ctorPacketInventoryAction == null || aeNetworkInstance == null || mAeSendToServer == null)
+                    return false;
+                Object packet = packetInvActionThirdLong ? ctorPacketInventoryAction.newInstance(action, source, 0L)
+                        : ctorPacketInventoryAction.newInstance(action, source, 0);
+                mAeSendToServer.invoke(aeNetworkInstance, packet);
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError incompatible) {
+            GtnhRtsMod.LOG.warn("[UnifiedStorage] AE2 grid clear unavailable: {}", incompatible.toString());
+            return false;
+        }
+    }
+
     /** AE2 native Shift goes straight into inventory. For a tail use bounded CRAFT_ITEM
      * requests, which AE2 merges on the hand before the player puts the stack away. */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    public static boolean craftBatch(Container open, net.minecraft.inventory.Slot result, int batches, boolean shift) {
+    public static boolean craftBatch(Container open, Slot result, int batches, boolean shift) {
         if (batches <= 0 || batches > 64 || !isAe2MonitorableContainer(open) || result == null
                 || !"appeng.container.slot.SlotCraftingTerm".equals(result.getClass().getName())
                 || result.slotNumber < 0 || result.slotNumber >= open.inventorySlots.size()
@@ -1061,8 +1113,10 @@ public final class UnifiedStorageBridge {
                     || output == null || output.getItem() == null || output.stackSize != 1
                     || !ItemKeyAdapter.canSupplyMachineFluid(output.copy())) return null;
             FluidStack after = ItemKeyAdapter.getContainedFluid(output.copy());
+            FluidStack prior = ItemKeyAdapter.getContainedFluid(input.copy());
             if (deposit ? amount != fluid.amount || after != null
-                    : after == null || !fluid.isFluidEqual(after) || after.amount != amount) return null;
+                    : after == null || !fluid.isFluidEqual(after) || prior != null && !prior.isFluidEqual(fluid)
+                    || after.amount != amount + (prior == null ? 0 : prior.amount)) return null;
             ItemKey key = ItemKeyAdapter.fromFluid(fluid);
             return key == null ? null : new FluidExchange(key, (int) amount, input, output, deposit);
         }
@@ -1073,14 +1127,20 @@ public final class UnifiedStorageBridge {
                     || !(input.getItem() instanceof IFluidContainerItem cell)) return null;
             try {
                 FluidStack contents = cell.getFluid(returned.copy());
-                if (contents == null || contents.tag != null || contents.amount <= 0 || contents.amount >= amount
+                if (contents == null || contents.tag != null || contents.amount <= 0
                         || !fluid.equals(ItemKeyAdapter.fromFluid(contents))) return null;
-                int moved = deposit ? amount - contents.amount : contents.amount;
+                FluidStack prior = cell.getFluid(input.copy());
+                int moved = deposit ? amount - contents.amount : contents.amount - (prior == null ? 0 : prior.amount);
+                if (moved <= 0 || moved >= amount) return null;
                 ItemStack copy = input.copy();
                 if (deposit) {
                     FluidStack drained = cell.drain(copy, moved, true);
                     if (drained == null || drained.amount != moved || !contents.isFluidEqual(drained)) return null;
-                } else if (cell.fill(copy, contents.copy(), true) != moved) return null;
+                } else {
+                    var addition = contents.copy();
+                    addition.amount = moved;
+                    if (cell.fill(copy, addition, true) != moved) return null;
+                }
                 return ClickPrediction.same(copy, returned) ? new FluidExchange(fluid, moved, input, copy, deposit) : null;
             } catch (RuntimeException | LinkageError incompatible) {
                 return null;
@@ -1146,9 +1206,12 @@ public final class UnifiedStorageBridge {
     /** A confirmed cursor stack is independent of any unrelated gains in the inventory. */
     public record Ae2Transfer(ItemStack sample, int packets, int maxItems, boolean cursor) {
         public boolean cursorReady(ItemStack held) {
-            if (!cursor || held == null || held.stackSize <= 0 || held.stackSize > maxItems
-                    || !sample.isItemEqual(held) || !ItemStack.areItemStackTagsEqual(sample, held))
-                throw new ClickReceipts.Hold("AE2 取料时光标物品或数量不符，请核对背包和终端");
+            // IC2 读取空单元时会生成 {}，AE 原型和实际光标可能只差这个空标签。
+            // 与窗口回执共用相同的比对，装液、命名、充电等有效标签仍须完全一致。
+            if (!cursor || held == null || !ClickPrediction.sameKind(sample, held))
+                throw new ClickReceipts.Hold("AE2 取料时光标物品与请求不符，请核对背包和终端");
+            if (held.stackSize <= 0 || held.stackSize > maxItems)
+                throw new ClickReceipts.Hold("AE2 取料时光标有 " + held.stackSize + " 个，预计最多 " + maxItems + " 个");
             // SPLIT is one action and can legitimately return less than half a stack.
             // Several queued singles produce intermediate cursor updates. Wait for the last.
             return packets == 1 || held.stackSize == maxItems;

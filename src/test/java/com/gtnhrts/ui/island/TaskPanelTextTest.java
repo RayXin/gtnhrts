@@ -9,6 +9,27 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TaskPanelTextTest {
+    @Test void heldAndFailedHintsUseTheBoundRetryKeyOnlyWhenAvailable() {
+        try {
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest("zh_CN");
+            for (var state : List.of(TaskReport.State.HELD, TaskReport.State.FAILED)) {
+                for (boolean active : List.of(true, false)) for (boolean recoverable : List.of(true, false))
+                    for (boolean queued : List.of(true, false)) {
+                        var action = TaskHudDetails.retryHint(state, active, recoverable, queued, "P", "[O] 主面板");
+                        assertTrue(action.contains("[O] 主面板"));
+                        assertEquals(active || recoverable || queued, action.contains("[P]"));
+                        if (active || recoverable || queued)
+                            assertTrue(action.startsWith(state == TaskReport.State.HELD && active ? "[P] 处理后重试" : "[P] 重试"));
+                    }
+            }
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest("en_US");
+            assertEquals("[R] Retry   [K] Main panel",
+                    TaskHudDetails.retryHint(TaskReport.State.FAILED, false, true, false, "R", "[K] Main panel"));
+        } finally {
+            com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest(null);
+        }
+    }
+
     @Test
     void longFailureDoesNotPushGuidanceOffTheSummaryAndRemainsReadableInFull() {
         String reason = "没有找到有效路径 " + "X".repeat(180) + " 📦";
@@ -65,6 +86,33 @@ class TaskPanelTextTest {
                 new TaskHudDetails.Inspection("箱子", "(1, 2, 4)", "J", "X"));
         assertEquals(74, panel.prepare(summary, other, slot, "", "info"));
         assertEquals(38, panel.prepare(summary, other, new IslandLayout.Slot(12, 110, 210, 50), "", "info"));
+    }
+
+    @Test
+    void inventoryFitsTheFreeAreaAndFollowsTheActualPlayerSlotOrder() {
+        var grid = new TaskInventory();
+        for (int i = 0; i < 36; i++) assertEquals((i + 9) % 36, TaskInventory.inventoryIndex(i));
+        assertEquals(0, grid.fit(374, 42));
+        assertEquals(0, grid.fit(148, 170));
+        for (int room = 0; room <= 200; room++) assertTrue(grid.fit(374, room) <= room);
+        var panel = new TaskIslandPanel();
+        var summary = new MuoniumIslandBridge.RtsSummarySnapshot("Steel", "Smelting", "", "",
+                MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING, true, 0.5);
+        var info = new TaskHudDetails("[P] Pause", List.of(new TaskPanelText.Line(TaskPanelText.Field.RUN, "Furnace"),
+                new TaskPanelText.Line(TaskPanelText.Field.QUEUE, "Press")));
+        var slot = new IslandLayout.Slot(12, 20, 374, 240);
+        double base = panel.prepare(summary, info, slot, "", "info");
+        double expanded = panel.prepare(summary, info, slot, "", "info", true, "Y");
+        assertTrue(expanded >= base + TaskInventory.MIN_HEIGHT);
+        assertTrue(expanded <= slot.availableHeight());
+        assertTrue(panel.click(367, (int) base + 8, 0));
+        assertEquals(1, panel.pageIndex());
+        assertTrue(panel.click(311, (int) base + 8, 0));
+        assertEquals(0, panel.pageIndex());
+        assertTrue(panel.click(200, (int) base + 40, 0));
+        assertEquals(0, panel.pageIndex());
+        assertTrue(panel.click(370, 35, 0));
+        assertEquals(38, panel.prepare(summary, info, slot, "", "info", true, "Y"));
     }
 
     @Test

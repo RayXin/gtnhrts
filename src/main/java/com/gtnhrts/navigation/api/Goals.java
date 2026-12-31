@@ -13,20 +13,6 @@ import java.util.Set;
 public final class Goals {
     private Goals() {}
 
-    public static boolean targets(Goal goal, java.util.function.Predicate<BlockPos3> inside, int currentY) {
-        if (goal instanceof VisibleStand g) return inside.test(g.target);
-        if (goal instanceof GoalBlock g) return inside.test(new BlockPos3(g.x, g.y, g.z));
-        if (goal instanceof GoalNear g) return inside.test(new BlockPos3(g.x, g.y, g.z));
-        if (goal instanceof GoalGetToBlock g) return inside.test(new BlockPos3(g.x, g.y, g.z));
-        if (goal instanceof GoalAdjacentBlock g) return inside.test(new BlockPos3(g.x, g.y, g.z));
-        if (goal instanceof GoalPlaceBlock g) return inside.test(new BlockPos3(g.x, g.y, g.z));
-        if (goal instanceof GoalXZ g) return inside.test(new BlockPos3(g.x, currentY, g.z));
-        if (goal instanceof GoalComposite group) {
-            for (var part : group.goals) if (targets(part, inside, currentY)) return true;
-        }
-        return false;
-    }
-
     public static Goal block(BlockPos3 pos) {
         return new GoalBlock(pos);
     }
@@ -39,8 +25,51 @@ public final class Goals {
         return new GoalNear(new BlockPos3(x, y, z), range);
     }
 
+    /** 提供试飞方向。候选点仍须通过完整的目标、视线和停靠判定。 */
+    public static BlockPos3 approach(Goal goal, BlockPos3 start) {
+        if (goal instanceof GoalBlock g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof GoalXZ g) return new BlockPos3(g.x,start.y,g.z);
+        if (goal instanceof GroundNear g) return new BlockPos3(g.x,start.y,g.z);
+        if (goal instanceof GoalNear g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof GoalGetToBlock g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof GoalAdjacentBlock g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof GoalPlaceBlock g) return new BlockPos3(g.x,g.y,g.z);
+        if (goal instanceof VisibleStand g) {
+            return g.positions().stream().min(java.util.Comparator.comparingDouble(p -> p.distSq(start))).orElse(null);
+        }
+        if (goal instanceof GoalComposite g) {
+            BlockPos3 best = null;
+            for (Goal member : g.goals) {
+                BlockPos3 p = approach(member, start);
+                if (p != null && (best == null || p.distSq(start) < best.distSq(start))) best = p;
+            }
+            return best;
+        }
+        return goal.approachFrom(start);
+    }
+
     public static Goal xz(int x, int z) {
         return new GoalXZ(x, z);
+    }
+
+    /** 油田只提供水平坐标。未加载目标区块时先向中心靠近，每段路线都按实际地形检查落点。 */
+    public record GroundNear(int x, int z, int radius) implements Goal {
+        @Override public boolean requiresGround() { return true; }
+
+        @Override public boolean isInGoal(int px, int py, int pz) {
+            long dx = (long) px - x, dz = (long) pz - z;
+            return dx * dx + dz * dz <= (long) radius * radius;
+        }
+
+        @Override public boolean canStopAt(StopView world, int px, int py, int pz) {
+            return world != null && Goal.super.canStopAt(world, px, py, pz) && world.isSafeGround(px, py, pz);
+        }
+
+        @Override public double heuristic(int px, int py, int pz) {
+            return Math.max(0, blockHeuristic(x - px, 0, z - pz) - radius * ActionCosts.SPRINT_ONE_BLOCK_COST);
+        }
+
+        @Override public String toString() { return "(X=" + x + ", Z=" + z + ", r=" + radius + ")"; }
     }
 
     public static Goal composite(List<Goal> goals) {
@@ -51,14 +80,35 @@ public final class Goals {
         return new GoalGetToBlock(pos);
     }
 
+    /** 在客户端标记有稳定支撑的格子。异步寻路仍可选其余能交互的位置。 */
+    public record WalkExit(BlockPos3 next, Set<BlockPos3> supported) {
+        public WalkExit {
+            supported = Set.copyOf(supported);
+        }
+    }
+
     /** 候选均已在客户端验证视线。一次搜索全部站位，避免为同个密室逐批重算。 */
-    public record VisibleStand(BlockPos3 target, Set<BlockPos3> positions) implements Goal {
-        public VisibleStand {
-            positions = Set.copyOf(positions);
-            if (positions.isEmpty()) throw new IllegalArgumentException("No visible stand position");
+    public record VisibleStand(BlockPos3 target, Set<BlockPos3> positions, boolean requiresCompletePath,
+                               WalkExit walkExit, List<BlockPos3> sharedStands) implements Goal {
+        public VisibleStand(BlockPos3 target, Set<BlockPos3> positions, boolean requiresCompletePath, WalkExit walkExit) {
+            this(target, positions, requiresCompletePath, walkExit, List.of());
         }
 
-        @Override public boolean requiresCompletePath() { return true; }
+        public boolean preferDestination() { return walkExit != null || !sharedStands.isEmpty(); }
+
+        public VisibleStand(BlockPos3 target, Set<BlockPos3> positions) {
+            this(target, positions, true);
+        }
+
+        public VisibleStand(BlockPos3 target, Set<BlockPos3> positions, boolean requiresCompletePath) {
+            this(target, positions, requiresCompletePath, null);
+        }
+
+        public VisibleStand {
+            positions = Set.copyOf(positions);
+            if (!sharedStands.isEmpty()) sharedStands = sharedStands.stream().filter(positions::contains).toList();
+            if (positions.isEmpty()) throw new IllegalArgumentException("No visible stand position");
+        }
 
         @Override public boolean isInGoal(int x, int y, int z) {
             return positions.contains(new BlockPos3(x, y, z));
@@ -68,7 +118,7 @@ public final class Goals {
             return blockHeuristic(target.x - x, target.y - y, target.z - z);
         }
 
-        @Override public String toString() { return "VisibleStand" + target; }
+        @Override public String toString() { return "VisibleStand" + target + " (" + positions.size() + ")"; }
     }
 
     public static Goal placeBlock(BlockPos3 targetPos, net.minecraftforge.common.util.ForgeDirection preferredSide) {

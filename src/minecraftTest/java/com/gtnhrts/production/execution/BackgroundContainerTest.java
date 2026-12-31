@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.InteractionHost;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.inventory.GuiContainer;
@@ -16,6 +18,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class BackgroundContainerTest {
+    @org.junit.jupiter.api.BeforeEach
+    void bindHost() { InteractionHost.bind(CommanderInteractionHost.INSTANCE); }
+
+    @org.junit.jupiter.api.AfterEach
+    void resetHost() { InteractionHost.reset(); }
+
     @Test void fieldWorkCanUseTheOverlayButNeverAnOccupiedInventory() {
         var mc = mock(Minecraft.class);
         mc.thePlayer = mock(EntityClientPlayerMP.class);
@@ -68,6 +76,10 @@ class BackgroundContainerTest {
             assertTrue(open.isCanceled());
             var held = new ItemStack(new Item());
             mc.thePlayer.inventory.setItemStack(held);
+            assertTrue(HeadlessContainerHelper.transferringOnClose(mc));
+            when(jobs.isContainerAutomationActive()).thenReturn(false);
+            assertFalse(HeadlessContainerHelper.transferringOnClose(mc));
+            when(jobs.isContainerAutomationActive()).thenReturn(true);
             HeadlessContainerHelper.onBuilderScreenClosed(mc);
             assertSame(real, mc.thePlayer.openContainer);
             assertSame(held, mc.thePlayer.inventory.getItemStack());
@@ -80,6 +92,7 @@ class BackgroundContainerTest {
             HeadlessContainerHelper.get().onGuiOpen(request);
             assertTrue(request.isCanceled());
             mc.thePlayer.inventory.setItemStack(null);
+            assertFalse(HeadlessContainerHelper.transferringOnClose(mc));
             HeadlessContainerHelper.onBuilderScreenClosed(mc);
             HeadlessContainerHelper.tickInventoryRequest(mc);
             verify(mc, never()).displayGuiScreen(inventory);

@@ -2,7 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -80,7 +80,10 @@ final class InspectionVisit {
 
     boolean valid(World world, StorageAccessConfig access, BlockPos3 feet) {
         TileEntity live = loaded(world, pos);
-        if (openingInventory != null && openingInventory.matches(live)) tile = live;
+        if (openingInventory != null) {
+            if (!openingInventory.matches(live)) return false;
+            tile = live;
+        }
         if (live != tile || !Objects.equals(access.chestPartner(pos), partner)
                 || !access.isStorageReadable(pos, feet)) return false;
         if (partner != null && (loaded(world, partner) != other || !pos.equals(access.chestPartner(partner))

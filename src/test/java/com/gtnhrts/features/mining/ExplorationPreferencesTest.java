@@ -13,6 +13,23 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ExplorationPreferencesTest {
+    @Test void surfacePoolsAndUndergroundOilAreSeparateSavedPages() {
+        var prefs = new Properties();
+        var selection = new ExplorationPreferences(ExplorationPreferences.SURFACE_OIL, "", "light oil",
+                32, "", "", 2048, Filter.ALL, Filter.ALL);
+        selection.store(prefs);
+        assertEquals(selection, ExplorationPreferences.read(prefs));
+        assertNotEquals("oil", selection.tab());
+    }
+
+    @Test void coordinateTabReopensWithoutChangingTheVeinOrOilSearch() {
+        Properties properties = new Properties();
+        var saved = new ExplorationPreferences("coordinates", "铁", "石油", 24, "", "", 2048, Filter.ALL, Filter.ALL);
+        saved.store(properties);
+        assertEquals(saved, ExplorationPreferences.read(properties));
+        assertEquals(java.util.List.of("veins", "oil", "coordinates"), ExplorationPreferences.TABS.subList(0, 3));
+    }
+
     @Test void restoresIndependentSearchesMultiSelectAndRadiusAfterPropertiesReload() throws Exception {
         var saved = new ExplorationPreferences("structures", "铁", "oil", 48, "LootGames", "#12", 8192,
                 new Filter(Set.of(LootGame.SUDOKU.filterKey(), ExplorationIndex.SPAWNER), Source.OBSERVED),

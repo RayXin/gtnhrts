@@ -2,7 +2,7 @@ package com.gtnhrts.world;
 
 import com.gtnhrts.building.projection.BlueprintCover;
 import com.gtnhrts.building.projection.BlueprintSetup;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;

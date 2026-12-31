@@ -1,5 +1,9 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
+import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Status;
+import com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry;
+
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.StationRegistry;
 import java.util.LinkedHashMap;
@@ -17,11 +21,55 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StorageTransferBalanceTest {
+    @Test void ae2ReturnToleratesOnlyAnEmptyTagAndWaitsForTheNewCount() {
+        var cell = new ItemStack(new net.minecraftforge.fluids.ItemFluidContainer(0, 1000));
+        var before = new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(new StoredEntry(cell, 8)), 41);
+        var receipt = new Ae2WindowCache.ExpectedStock(before);
+        var rendered = cell.copy();
+        rendered.setTagCompound(new NBTTagCompound());
+        receipt.change(rendered, 1);
+        assertFalse(receipt.matches(before));
+        assertTrue(receipt.matches(new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(new StoredEntry(cell, 9)), 42)));
+        rendered.getTagCompound().setString("Fluid", "tin");
+        assertFalse(receipt.matches(new Ae2Snapshot(Ae2Status.AVAILABLE, List.of(new StoredEntry(rendered, 9)), 43)));
+        assertEquals(0, MachineTransfer.count(rendered, cell));
+    }
+
     private final InventoryPlayer player = new InventoryPlayer(null);
     private final InventoryBasic chest = new InventoryBasic("storage", false, 27);
     private final ContainerChest window = new ContainerChest(player, chest);
     private final List<Slot> contents = List.of(window.getSlot(0), window.getSlot(1));
     private final List<Slot> inventory = List.of(window.getSlot(27), window.getSlot(28));
+
+    @Test void fullHotbarBorrowsUnselectedNonTargetWithoutTreatingToolsAsClickSafe() {
+        var stack = new ItemStack(new Item(), 61);
+        for (int i = 0; i < 9; ++i) player.mainInventory[i] = new ItemStack(new Item().setMaxStackSize(1));
+        player.mainInventory[3] = stack;
+        player.mainInventory[7] = new ItemStack(new Item(), 8);
+        assertEquals(7, DrawerHand.spare(player.mainInventory, 0, stack));
+        assertNotEquals(3, DrawerHand.spare(player.mainInventory, 7, stack));
+        var fetch = new StorageFetchAction(new com.gtnhrts.world.BlockPos3(1, 2, 3),
+                java.util.Map.of(ItemKey.of("test:salt"), 61));
+        fetch.drawerSkipped(com.gtnhrts.compat.StorageDrawerBridge.TakeResult.NO_HAND);
+        assertTrue(fetch.canTryOtherStorage());
+        assertTrue(fetch.getStorageExhaustedKeys().isEmpty());
+        assertEquals(java.util.Set.of(ItemKey.of("test:salt")), fetch.blockedDrawerKeys());
+    }
+
+    @Test void waitForNewOutputAndRecheckToolReplacement() {
+        assertTrue(OutputPickup.waitForStack(4, 64, 64, 1));
+        assertFalse(OutputPickup.waitForStack(4, 4, 64, 1));
+        assertFalse(OutputPickup.waitForStack(4, 64, 64, 40));
+        assertTrue(MachineProcessAction.waitCircuitSlot(2));
+        assertFalse(MachineProcessAction.waitCircuitSlot(41));
+        var mortar = new ItemStack(new Item().setMaxStackSize(1));
+        assertTrue(PutItemAction.possibleToolRefill(mortar, mortar.copy(), 0, 1, true));
+        assertFalse(PutItemAction.possibleToolRefill(mortar, mortar.copy(), 0, 1, false));
+        var other = mortar.copy();
+        other.setTagCompound(new NBTTagCompound());
+        other.getTagCompound().setInteger("Damage", 9);
+        assertFalse(PutItemAction.possibleToolRefill(mortar, other, 0, 1, true));
+    }
 
     @Test void indexedToolUsesMatchTheLastPermittedGridCraft() {
         var counts = new LinkedHashMap<ItemKey, Integer>();

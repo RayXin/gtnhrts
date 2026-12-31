@@ -1,9 +1,11 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.NativeGuiOpenAttempt;
 import com.gtnhrts.production.execution.actions.CraftStationAction;
 import com.gtnhrts.production.execution.actions.WalkAndOpenAction;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.window.ChestWindowSync;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;

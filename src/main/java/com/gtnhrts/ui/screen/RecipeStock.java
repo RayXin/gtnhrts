@@ -1,6 +1,8 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.GtCraftTools;
+import com.gtnhrts.production.recipe.SingleUseTools;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.RecipeStep;
@@ -26,6 +28,23 @@ final class RecipeStock {
     }
 
     record Bill(List<Material> inputs, int batches, Supply supply) {
+        /** 按满足当前需求的完整批数累计，借用的模具、工具和编程电路不消耗。 */
+        long consumption() {
+            long total = 0;
+            for (var item : inputs) if (!item.spec.nonConsumed) total += item.needed;
+            return total;
+        }
+
+        // 同一个工作台图标下的两种工具做法，不能只让缺货的一次性工具有图标。
+        Material tool() {
+            Material reusable = null;
+            for (var input : inputs) {
+                if (SingleUseTools.isSingleUse(input.key)) return input;
+                if (reusable == null && GtCraftTools.roleOf(input.spec) != null) reusable = input;
+            }
+            return reusable;
+        }
+
         /** 优先展示缺少的消耗品，模具、电路不能挤掉要找的矿石或流体。 */
         Material preview() {
             Material fallback = null;
@@ -81,7 +100,7 @@ final class RecipeStock {
             var input = recipe.inputs.get(index);
             int need = input.nonConsumed ? Math.max(1, input.count) : multiply(input.count, batches);
             var keys = new LinkedHashSet<ItemKey>();
-            for (var alt : input.alternatives) {
+            for (var alt : input.stockAlternatives(stock.keySet())) {
                 if (alt == null) continue;
                 if (alt.meta != ItemKey.WILDCARD_META && alt.meta != 0) {
                     if (stock.containsKey(alt)) keys.add(alt);
@@ -94,7 +113,10 @@ final class RecipeStock {
             ItemKey preferred = input.displayAlternative();
             ItemKey shown = preferred;
             int available = 0, largest = 0, remaining = need;
-            for (var key : keys) {
+            var ordered = new ArrayList<>(keys);
+            ordered.sort(Comparator.comparingInt((ItemKey key) -> stock.get(key) - used.getOrDefault(key, 0))
+                    .reversed().thenComparing(key -> !key.equals(preferred)));
+            for (var key : ordered) {
                 int count = stock.get(key) - used.getOrDefault(key, 0);
                 if (count <= 0) continue;
                 if (count > largest || count == largest && key.equals(preferred)) {

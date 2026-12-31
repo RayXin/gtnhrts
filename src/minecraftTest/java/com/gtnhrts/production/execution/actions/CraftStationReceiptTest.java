@@ -1,7 +1,7 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.recipe.GtCraftToolsTest;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -57,6 +57,25 @@ class CraftStationReceiptTest {
         return new CraftStationAction(new ProductionPlan.PlannedStage(0, recipe, station, batches, batches * 2, Map.of(), List.of()));
     }
 
+    @Test void onlyOrdinaryBackupGridsMustAlreadyBeEmpty() {
+        var ae = WorldStation.aeTerminal(WorldStation.AE2_WIRELESS_POS, "ME", true).craftingView();
+        var action = stage(ae, 1, 1);
+        assertFalse(action.occupiedBackup(slots.craftGridSlots));
+        assertFalse(action.canTryAnotherGrid());
+        assertTrue(action.mayTryGrid(table));
+        var step = new ProductionPlan.PlannedStage(0, new RecipeStep("table", RecipeStep.Kind.CRAFTING_3X3,
+                "vanilla:crafting_table", 0, 0, 1, List.of(left, right), List.of(left, right), true,
+                ItemKeyAdapter.fromStack(output), 2, List.of()), table, 1, 2, Map.of(), List.of());
+        var retry = action.retryAt(step);
+        assertTrue(retry.occupiedBackup(slots.craftGridSlots));
+        assertFalse(retry.mayTryGrid(table));
+        assertTrue(retry.mayTryGrid(com.gtnhrts.world.PortableGrid.HALO.station(5, "halo")));
+        assertTrue(retry.mayTryGrid(com.gtnhrts.world.PortableGrid.WORN.station(0, "bag")));
+        assertTrue(slots.craftGridSlots.get(0).getHasStack());
+        fill(0);
+        assertFalse(retry.occupiedBackup(slots.craftGridSlots));
+    }
+
     private CraftResultPickup begin(CraftStationAction action) {
         return action.beginPickup(slots, CraftGridBatch.inspect(slots.craftGridSlots, pattern, true), output);
     }
@@ -78,6 +97,21 @@ class CraftStationReceiptTest {
         fill(0);
         assertEquals(1, move.received(null, false));
         assertNull(move.nextDestination(null));
+    }
+
+    @Test void correctedCursorAndBagAreReconciledBeforePlacingTheLastItem() {
+        stage(null, 1, 1);
+        first.putStack(input(63, 3));
+        var batch = CraftGridBatch.inspect(slots.craftGridSlots, pattern, true);
+        var move = new CraftResultPickup(List.of(first, second), output, slots.craftGridSlots, batch, 1, true, false);
+        assertNull(move.nextDestination(input(1, 3)));
+        first.putStack(input(64, 3));
+        assertSame(second, move.nextDestination(input(1, 3)));
+        second.putStack(input(1, 3));
+        assertTrue(move.returnedBalance(2));
+        assertEquals(0, move.received(null, false));
+        fill(0);
+        assertEquals(1, move.received(null, false));
     }
 
     @Test void aChangedResultAfterReturnCannotAuthorizeAnotherCraft() {
@@ -296,7 +330,7 @@ class CraftStationReceiptTest {
         source.putStack(output.copy());
         slots.playerSlots.addAll(List.of(first,second));
         slots.craftGridSlots.add(source);
-        var pickup=CraftResultPickup.reclaim(slots,source);
+        var pickup=CraftResultPickup.reclaim(slots.playerSlots, source, slots.craftGridSlots);
         first.putStack(output.copy());
         assertFalse(pickup.returnedDirectly(null));
         source.putStack(null);
@@ -315,7 +349,7 @@ class CraftStationReceiptTest {
         source.putStack(worn(hammer, 40));
         slots.playerSlots.addAll(List.of(first, second));
         slots.craftGridSlots.add(source);
-        var pickup = CraftResultPickup.reclaim(slots, source);
+        var pickup = CraftResultPickup.reclaim(slots.playerSlots, source, slots.craftGridSlots);
         var cursor = source.decrStackSize(1);
         assertSame(first, pickup.nextDestination(cursor));
         first.putStack(worn(hammer, 39));
@@ -351,6 +385,65 @@ class CraftStationReceiptTest {
         fill(32);
         cell.putStack(worn(hammer, 0));
         assertThrows(ClickReceipts.Hold.class, () -> begin(action));
+    }
+
+    @Test void useWarehouseToolThenAttachedChestBeforeThePlayersToolAndReturnToOrigin() {
+        var action = stage(table, 1, 0);
+        action.withPersonalTools(slot -> slot == first);
+        var hammer = new HammerItem();
+        first.putStack(worn(hammer, 1));
+        var spec = IngredientSpec.tool(List.of(ItemKeyAdapter.fromStack(first.getStack())), "hammer");
+        assertSame(first, action.findPlayerSlotForSpec(slots, spec));
+        var chest = new Slot(inventory, 11, 0, 0);
+        chest.putStack(worn(hammer, 3));
+        slots.storageSlots.add(chest);
+        assertSame(chest, action.findPlayerSlotForSpec(slots, spec));
+        second.putStack(worn(hammer, 100));
+        assertSame(second, action.findPlayerSlotForSpec(slots, spec));
+        var used = worn(hammer, 99);
+        second.putStack(null);
+        assertEquals(List.of(second), CraftStationAction.returnSlots(slots, second, used));
+        first.putStack(null);
+        assertEquals(List.of(first), CraftStationAction.returnSlots(slots, first, used));
+        first.putStack(output);
+        assertEquals(slots.playerSlots, CraftStationAction.returnSlots(slots, first, used));
+        chest.putStack(null);
+        assertEquals(List.of(chest), CraftStationAction.returnSlots(slots, chest, used));
+        chest.putStack(output);
+        slots.storageSlots.add(new Slot(new InventoryBasic("other", false, 1), 0, 0, 0));
+        assertEquals(slots.playerSlots, CraftStationAction.returnSlots(slots, chest, used));
+        var spare = new Slot(inventory, 12, 0, 0);
+        slots.storageSlots.add(spare);
+        assertEquals(List.of(spare), CraftStationAction.returnSlots(slots, chest, used));
+    }
+
+    @Test void toolWearDescriptionUsesRealWearInsteadOfGregTechMetadata() {
+        var tool = worn(new HammerItem(), 54);
+        assertEquals(64000L - 400L * 54, CraftResultPickup.damage(tool));
+        var ordinary = new ItemStack(new Item() {{ setMaxDamage(100); }}, 1, 54);
+        assertEquals(54, CraftResultPickup.damage(ordinary));
+        var tags = new net.minecraft.nbt.NBTTagCompound();
+        var stats = new net.minecraft.nbt.NBTTagCompound();
+        stats.setLong("Damage", 3030099999L);
+        tags.setTag("GT.ToolStats", stats);
+        tool.setTagCompound(tags);
+        assertEquals(3030099999L, CraftResultPickup.damage(tool));
+    }
+
+    @Test void storageReturnUsesInventoryIndexAndLeavesOccupiedOrRejectedSlotsAlone() {
+        var hammer = worn(new HammerItem(), 54);
+        var spare = new Slot(inventory, 8, 0, 0);
+        var origin = new Slot(inventory, 11, 0, 0);
+        spare.slotNumber = 11;
+        origin.slotNumber = 3;
+        var dest = List.of(spare, origin);
+        assertSame(origin, PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(), 11));
+        assertSame(spare, PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(3), 11));
+        assertSame(spare, PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(), -1));
+        origin.putStack(output);
+        assertSame(spare, PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(), 11));
+        spare.putStack(output);
+        assertNull(PutItemAction.pickBestDestSlot(dest, hammer, null, java.util.Set.of(), 11));
     }
 
     @Test void finishWornToolBeforeFreshOneAndRejectInsufficientCharge() {
@@ -396,13 +489,27 @@ class CraftStationReceiptTest {
         source.putStack(output.copy());
         slots.playerSlots.addAll(List.of(hotbar, first));
         slots.craftGridSlots.add(source);
-        var reclaim = CraftResultPickup.reclaim(slots, source);
+        var reclaim = CraftResultPickup.reclaim(slots.playerSlots, source, slots.craftGridSlots);
         assertSame(first, reclaim.nextDestination(output.copy()));
         first.putStack(output.copy());
         assertEquals(0, reclaim.received(null, true));
         source.putStack(null);
         assertEquals(1, reclaim.received(null, true));
         assertEquals(32, hotbar.getStack().stackSize);
+    }
+
+    @Test void acceptedPersonalToolEchoNeedsTheExactToolInItsDestination() {
+        var tool = worn(new HammerItem(), 32);
+        Slot source = new Slot(inventory, 1, 0, 0);
+        source.putStack(tool.copy());
+        var pickup = CraftResultPickup.reclaim(List.of(first), source, List.of(source));
+        assertSame(first, pickup.nextDestination(tool.copy()));
+        assertNull(pickup.returnedToolEcho(null));
+        first.putStack(tool.copy());
+        assertNull(pickup.returnedToolEcho(tool));
+        assertSame(source, pickup.returnedToolEcho(null));
+        source.putStack(output.copy());
+        assertNull(pickup.returnedToolEcho(null));
     }
 
     @Test void refilledCellsAreReclaimedTogetherOnlyAfterBothSidesMatch() {

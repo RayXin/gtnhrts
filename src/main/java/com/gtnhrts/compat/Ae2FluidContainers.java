@@ -9,7 +9,7 @@ import appeng.util.item.AEFluidStack;
 import appeng.util.item.AEFluidStackType;
 import com.gtnhrts.compat.UnifiedStorageBridge.FluidExchange;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
@@ -30,7 +30,15 @@ final class Ae2FluidContainers {
         FluidStack contained = ItemKeyAdapter.getContainedFluid(input.copy());
         FluidStack fluid = deposit ? contained : request;
         if (fluid == null || fluid.getFluid() == null || fluid.amount <= 0 || fluid.tag != null
-                || !deposit && contained != null) return null;
+                || !deposit && contained != null && (!contained.isFluidEqual(request)
+                || !ItemKeyAdapter.isBulkFluidCarrier(input))) return null;
+        // The ME target is the net addition, independent of the volume already in the carrier.
+        if (!deposit && contained != null) {
+            int room = ItemKeyAdapter.getContainerCapacity(input) - contained.amount;
+            if (room <= 0) return null;
+            fluid = request.copy();
+            fluid.amount = Math.min(room, request.amount);
+        }
         IAEFluidStack stack = deposit ? type.getStackFromContainerItem(input.copy()) : AEFluidStack.create(fluid.copy());
         if (stack == null || stack.getStackSize() != fluid.amount || !fluid.isFluidEqual(stack.getFluidStack())) return null;
         var result = deposit ? type.drainStackFromContainer(input.copy(), stack) : type.fillContainer(input.copy(), stack);

@@ -8,15 +8,14 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.GtnhToolMatcher;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.actions.BlockPlaceAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.MineBlockAction;
 import com.gtnhrts.production.execution.actions.StorageDepositAction;
 import com.gtnhrts.production.execution.actions.StorageFetchAction;
-import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -1506,7 +1505,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : sortedStorages) {
             BlockPos3 pos = e.getKey();
             if (WorldStation.AE2_WIRELESS_POS.equals(pos)) continue;
-            if (ProductionLineStore.get().isBlockedFromPublicDeposit(pos)) continue;
+            if (!StationRegistry.get().acceptsTerminalDeposit(pos, InputOverrideHandler.getPlayerFeet(mc.thePlayer))) continue;
             return pos;
         }
         return null;

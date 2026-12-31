@@ -1,20 +1,28 @@
 package com.gtnhrts.production.execution.actions;
 
+import com.gtnhrts.interaction.open.ApproachCandidates;
+import com.gtnhrts.interaction.open.StorageOpenPolicy;
 import com.gtnhrts.building.projection.BlueprintMachineConfig;
 import com.gtnhrts.compat.BackpackStorageBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.WorldStation;
+import com.gtnhrts.world.PortableGrid;
+import com.gtnhrts.navigation.api.Rotation;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.pathing.FlightMotion;
+import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.navigation.api.Goal;
 import com.gtnhrts.navigation.api.Goals;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.navigation.world.MinecraftWorldView;
 import java.util.List;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.NativeGuiOpenAttempt;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.InventoryReturnSync;
+import com.gtnhrts.interaction.window.NativeGuiOpenAttempt;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
@@ -49,6 +57,44 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private final NativeGuiOpenAttempt<net.minecraft.inventory.Container> exactOpen;
     private ForgeDirection coverSide;
     private BlueprintMachineConfig.InitialSync machineSync;
+    private boolean partialSync, nearbyOnly;
+
+    static WalkAndOpenAction powerMachine(BlockPos3 pos, String label, BlockPos3 hint, boolean nearby) {
+        var sync = nearby ? new BlueprintMachineConfig.InitialSync(pos, "powerSwitch")
+                : new BlueprintMachineConfig.InitialSync(pos, "powerSwitch", "powerfail", "hasError");
+        var step = new WalkAndOpenAction(pos, label, hint, sync.attempt);
+        step.machineSync = sync;
+        step.partialSync = true;
+        step.nearbyOnly = nearby;
+        return step;
+    }
+
+    static WalkAndOpenAction inspectOutput(BlockPos3 pos, String label) {
+        var step = blueprintMachine(pos, label, "itemAutoOutput", "powerSwitch", "powerfail", "hasError");
+        step.partialSync = true;
+        return step;
+    }
+
+    static WalkAndOpenAction controller(BlockPos3 pos, String label, BlockPos3 hint) {
+        var sync = new BlueprintMachineConfig.InitialSync(pos, "powerSwitch", "machine", "errorID",
+                "structureErrors", "machineActive", "progressTime", "maxProgressTime", "wasShutdown",
+                "shutdownReason", "checkRecipeResult", "wrench", "screwdriver", "softMallet",
+                "hardHammer", "solderingTool", "crowbar");
+        var step = new WalkAndOpenAction(pos, label, hint, sync.attempt);
+        step.machineSync = sync;
+        step.partialSync = true; // 控制器检查按可用字段判断，不等所有控件
+        return step;
+    }
+
+    BlueprintMachineConfig.InitialSync readings() { return machineSync; }
+
+    boolean ownsMachineWindow(net.minecraft.inventory.Container open) {
+        return machineSync != null && machineSync.attempt.accepted(open);
+    }
+
+    boolean powerSynced(net.minecraft.inventory.Container open) {
+        return machineSync != null && machineSync.powerSynced(open);
+    }
     private int borrowedSlot = -1, parkedSlot = -1;
     private int handSettle;
     private ItemStack parkedStack, borrowedStack;
@@ -61,9 +107,14 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private StorageOpenPolicy storage;
     private NativeGuiOpenAttempt<net.minecraft.inventory.Container> trackedOpen;
     private net.minecraft.inventory.Container receivedWindow;
+    private boolean interruptedStorageSync;
+
+    boolean interruptedStorageSync() { return interruptedStorageSync; }
+    boolean receivedStorageWindow() { return receivedWindow != null; }
     private TileEntity requestedTile;
     private OpeningInventory openingInventory;
     private int tileSyncTicks;
+    private boolean retriedWrongWindow;
     private int reservedSlot = -1;
 
     void reservePlayerSlot(int slot) {
@@ -75,18 +126,46 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private BlockPos3 lastOpenFeet;
     private boolean startedWithUnloadedTarget;
     private boolean triedAdjacentFallback;
+    private boolean checkedFullReach;
     private int vantageIndex = 0;
     private String lastTileName = "";
     private String lastOpenContainer = "";
+    private String lastUse = "";
+    private boolean windowTimedOut;
     private ApproachCandidates approaches;
     private String failureReason = "";
     private boolean approachFailed;
     private boolean inspection;
+    private boolean preferWalkExit;
+    private List<BlockPos3> furnacePorts = List.of();
+    private List<BlockPos3> furnaceInputs = List.of();
+    private boolean sessionManagesWindow;
     private boolean checkTeamClaim;
 
     /** 盘点不会为了靠近未知容器而掘进、搭桥或执行未到终点的半段路线。 */
     void requireReachableStand() {
         inspection = true;
+    }
+
+    /** 高炉检查后还要去下一口，步行时让寻路器选有出路的落脚点。 */
+    void preferWalkExit() {
+        preferWalkExit = true;
+    }
+
+    void preferFurnaceStand(ActiveMachineRun run) {
+        if (!run.assignedStation.isBlastFurnace() || targetPos.y != run.assignedStation.pos.y) return;
+        furnaceInputs = run.parallel == null ? run.assignedStation.inputBuses : run.parallel.buses;
+        if (furnaceInputs.isEmpty()) return;
+        var ports = new java.util.LinkedHashSet<BlockPos3>();
+        var members = run.parallel == null ? List.of(run.assignedStation) : run.parallel.members;
+        for (var member : members) {
+            ports.add(member.pos);
+            ports.addAll(member.inputBuses);
+            ports.addAll(member.inputHatches);
+            ports.addAll(member.outputBuses);
+            ports.addAll(member.outputHatches);
+        }
+        furnacePorts = List.copyOf(ports);
     }
 
     boolean approachingStorage() {
@@ -112,8 +191,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
     }
 
     /** 采集和校验机器时不要触发覆盖板的右键操作。普通合成沿用原来的选面逻辑。 */
-    public static WalkAndOpenAction blueprintMachine(BlockPos3 pos, String label) {
-        BlueprintMachineConfig.InitialSync sync = new BlueprintMachineConfig.InitialSync(pos);
+    public static WalkAndOpenAction blueprintMachine(BlockPos3 pos, String label, String... controls) {
+        BlueprintMachineConfig.InitialSync sync = new BlueprintMachineConfig.InitialSync(pos, controls);
         WalkAndOpenAction step = new WalkAndOpenAction(pos, label, null, sync.attempt);
         step.machineSync = sync;
         return step;
@@ -124,9 +203,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (MinecraftWorldView.liveStops(mc.theWorld).isDoorway(feet.x,feet.y,feet.z)) return null;
         if (coverSide != null) return UseItemOnBlockAction.resolveGtCoverAim(mc, targetPos, coverSide);
         InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
-        if (machineSync == null || hit == null) return hit;
+        if (machineSync == null) return hit;
         TileEntity te = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
-        if (!GtMachineInspector.hasGregTechCoverAtSide(te, ForgeDirection.getOrientation(hit.hit.sideHit))) {
+        if (hit != null && !GtMachineInspector.hasGregTechCoverAtSide(te, ForgeDirection.getOrientation(hit.hit.sideHit))) {
             return hit;
         }
         for (ForgeDirection side : ForgeDirection.VALID_DIRECTIONS) {
@@ -173,6 +252,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (requestedTile instanceof TileEntityChest) {
             return window instanceof net.minecraft.inventory.ContainerChest;
         }
+        if (requestedTile.getClass() == net.minecraft.tileentity.TileEntityHopper.class)
+            return window instanceof net.minecraft.inventory.ContainerHopper;
         if (CompartmentProxyHelper.isCraftingStationTile(requestedTile)
                 || CompartmentProxyHelper.isCraftingStationContainer(window)) {
             return CompartmentProxyHelper.matchesCraftingStationTile(window, requestedTile);
@@ -216,6 +297,23 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return nextTargetHint;
     }
 
+    private final CoverSpace coverSpace = new CoverSpace();
+
+    @Override public boolean needsEmptySlotForCover() { return coverSpace.requested; }
+
+    static final class CoverSpace {
+        static final String FULL = "打开覆盖板需要一个空背包格，请腾出一格";
+        private boolean requested;
+
+        Status blocked(boolean cover, boolean full, boolean safe) {
+            if (!cover || !full || !safe || requested) return Status.FAILED;
+            requested = true;
+            return Status.RUNNING;
+        }
+
+        void ready() { requested = false; }
+    }
+
     public BlockPos3 getTargetPos() {
         return targetPos;
     }
@@ -238,6 +336,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        PortableGrid grid = PortableGrid.at(targetPos);
+        if (grid != null) return openPortable(mc, grid);
         if (WorldStation.AE2_WIRELESS_POS.equals(targetPos)) return openWireless(mc);
         if (!hasTeamAccess()) {
             failureReason = RtsI18n.zhEn("目标不在已同步的本队领地内，已停止访问",
@@ -257,10 +357,24 @@ public final class WalkAndOpenAction implements IExecutionStep {
             tileSyncTicks = 0;
             var window = HeadlessContainerHelper.getOpenServerContainer(mc);
             if (window != null && phase != Phase.INIT && !trackedOpen.accepted(window)) {
+                var hidden = HeadlessContainerHelper.getActiveHeadlessGui();
+                // No slot has been touched. Discard only a window owned by automation.
+                if (!retriedWrongWindow && phase == Phase.WAITING_GUI && receivedWindow == null
+                        && hidden != null && hidden.inventorySlots == window
+                        && mc.thePlayer.inventory.getItemStack() == null && !ClickReceipts.live().unsettled()) {
+                    retriedWrongWindow = true;
+                    HeadlessContainerHelper.retireStorageOpen(trackedOpen);
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    phase = Phase.INIT;
+                    com.gtnhrts.FailureLog.event("旧窗口迟到，重新定位 " + label + "@" + targetPos);
+                    return Status.RUNNING;
+                }
                 failureReason = RtsI18n.zhEn("收到与本次请求不符的容器窗口 ", "Unexpected container window ") + targetPos;
                 return Status.FAILED;
             }
             if (receivedWindow != null && window != receivedWindow) {
+                interruptedStorageSync = storage != null && window == null
+                        && !UnifiedStorageBridge.isAe2MonitorableContainer(receivedWindow);
                 failureReason = "Container closed or replaced while synchronizing @" + targetPos;
                 return Status.FAILED;
             }
@@ -301,8 +415,16 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 NavigationEngine nav = NavigationEngine.get();
                 NavigationEngine.State st = nav.getState();
                 boolean arrived = st == NavigationEngine.State.ARRIVED;
+                // 路过高处或正在下台阶时也可能短暂看见目标。不要在选定的落脚点之前撤掉路线。
+                if (walkingGoal instanceof Goals.VisibleStand stand && stand.preferDestination() && nav.isBusy())
+                    return Status.RUNNING;
                 // 右键超时后必须先走到新站位，否则原地仍有视线会立即取消新路线。
-                if ((openRetries == 0 || arrived) && !nav.settlingFlight(mc)) {
+                boolean stableReach = !nav.settlingFlight(mc) || !inspection && mc.thePlayer.capabilities.isFlying
+                        && com.gtnhrts.navigation.pathing.FlightMotion.settled(
+                        Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ), mc.thePlayer.motionY)
+                        && walkingGoal.canStopAt(MinecraftWorldView.liveStops(mc.theWorld),
+                        InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+                if ((openRetries == 0 || arrived) && stableReach) {
                     InputOverrideHandler.AimHit hit = findAim(mc);
                     if (hit != null && (arrived || isWithinSafeEarlyCancelMargin(mc, hit))) {
                         if (!arrived) nav.cancel();
@@ -318,6 +440,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 if (!noPath && (endpoint == null || !walkingGoal.isInGoal(endpoint))) {
                     // 导航被取消或分段执行中断，尚不能判定这批站位不可达。
                     if (++interruptedRetries > 2) {
+                        if (tryAnotherApproach(mc, endpoint, false)) return Status.RUNNING;
+                        approachFailed = true;
                         failureReason = "导航多次中断 " + label + " @" + targetPos + " " + nav.getLastFailureReason();
                         return Status.FAILED;
                     }
@@ -325,6 +449,22 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (tryAnotherApproach(mc, endpoint, noPath)) return Status.RUNNING;
+                if (storage != null && !checkedFullReach && !(walkingGoal instanceof Goals.VisibleStand)) {
+                    checkedFullReach = true;
+                    if (mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)
+                            && mc.theWorld.isAirBlock(targetPos.x, targetPos.y, targetPos.z)) {
+                        approachFailed = true;
+                        failureReason = label + " @" + targetPos + RtsI18n.zhEn(" 原位置是空气，请检查绑定位置",
+                                " is missing. Check the binding");
+                        return Status.FAILED;
+                    }
+                    var newStands = fullReachStands(mc);
+                    if (!newStands.isEmpty()) {
+                        approaches = new ApproachCandidates(newStands, newStands);
+                        walkTo(approachGoal(mc, newStands));
+                        return Status.RUNNING;
+                    }
+                }
                 if (!inspection && !triedAdjacentFallback) {
                     triedAdjacentFallback = true;
                     walkTo(new Goals.GoalAdjacentBlock(targetPos));
@@ -333,7 +473,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 approachFailed = true;
                 if (arrived) {
                     failureReason = machineSync != null ? "无法点击机器，请留出一个未贴覆盖板的可见面 " + targetPos
-                            : "Arrived near " + label + " @" + targetPos + " but block face is obstructed";
+                            : label + " @" + targetPos + RtsI18n.zhEn(" 没有能碰到的露出面，请检查位置和遮挡",
+                                    " has no reachable face. Check its position and obstructions");
                 } else {
                     failureReason = "Cannot path to " + label + " @" + targetPos + ": " + nav.getLastFailureReason();
                 }
@@ -345,6 +486,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     handSettle--;
                     return Status.RUNNING;
                 }
+                if (ClickReceipts.live().unsettled() || InventoryReturnSync.waitingToOpen(mc.thePlayer)
+                        || mc.thePlayer.inventory.getItemStack() != null) return Status.RUNNING;
                 InputOverrideHandler.AimHit aim = findAim(mc);
                 if (aim == null) {
                     // 因惯性滑出触及范围；限制最大重试次数，严防动量来回震荡导致死循环
@@ -364,12 +507,24 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     // 刚从箱子取出的物品可能在换位同一帧又同步到手上。等换位确认后再看实际选中格。
                     if (handSettle > 0) return Status.RUNNING;
                     if (!ready) {
-                        failureReason = coverSide != null ? "打开覆盖板需要一个空背包格，请腾出一格"
+                        if (InventoryReturnSync.waiting(mc.thePlayer)) return Status.RUNNING;
+                        failureReason = coverSide != null ? RtsI18n.zhEn(CoverSpace.FULL, "Free one inventory slot to open the cover")
                                 : RtsI18n.zhEn("请腾出一个可安全开机的快捷栏位置", "Free a safe hotbar slot to open")
                                         + " " + label + " @" + targetPos;
-                        return Status.FAILED;
+                        Status blocked = coverSpace.blocked(coverSide != null,
+                                mc.thePlayer.inventory.getFirstEmptyStack() < 0,
+                                borrowedSlot < 0 && openRetries == 0 && mc.thePlayer.inventory.getItemStack() == null);
+                        if (blocked == Status.RUNNING) phase = Phase.INIT;
+                        return blocked;
                     }
+                    if (coverSpace.requested) failureReason = "";
+                    coverSpace.ready();
                     TileEntity openingTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
+                if (storage != null && openingTe != null
+                        && com.gtnhrts.world.StationRegistry.StorageTilePolicy.excluded(openingTe.getClass().getName())) {
+                    failureReason = RtsI18n.zhEn("此方块不是可存取的仓库 ", "Not a storage inventory ") + targetPos;
+                    return Status.FAILED;
+                }
                     if (storage != null && GtMachineInspector.usesSeparatePorts(openingTe)) {
                         failureReason = RtsI18n.zhEn("主控制器不是仓储，请选择进出料口 ", "Select an I/O port, not the controller ") + targetPos;
                         return Status.FAILED;
@@ -389,7 +544,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     lastOpenFeet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                     Runnable open = () -> {
                         if (coverSide == null) {
-                            NavigationEngine.get().input().rightClickBlockNow(mc, aim);
+                            ItemStack held = mc.thePlayer.getCurrentEquippedItem();
+                            boolean handled = NavigationEngine.get().input().rightClickBlockNow(mc, aim);
+                            lastUse = " hand=" + (held == null ? "empty" : net.minecraft.item.Item.getIdFromItem(held.getItem())
+                                    + "@" + held.getItemDamage()) + " side=" + aim.hit.sideHit
+                                    + " sneak=" + mc.thePlayer.isSneaking() + " clientHandled=" + handled;
                         } else {
                             NavigationEngine.get().input().faceInteraction(mc.thePlayer, aim.rotation);
                             InputOverrideHandler.syncPlayerPosAndLookPacket(mc, aim.rotation);
@@ -430,17 +589,22 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     if (trackedOpen != null) receivedWindow = open;
                     if (machineSync != null) {
                         if (!machineSync.attempt.accepted(open)) {
-                            failureReason = "未打开本次请求的 GT 机器界面 " + targetPos;
+                            failureReason = RtsI18n.zhEn("未打开本次请求的 GT 机器界面 ",
+                                    "Requested GT machine window not received ") + targetPos;
                             return Status.FAILED;
                         }
-                        if (!machineSync.ready()) {
+                        if ((!partialSync || nearbyOnly) && !machineSync.ready()
+                                || partialSync && machineSync.recognizes(open, "itemAutoOutput")
+                                && machineSync.received(open, "itemAutoOutput") == null) {
                             if (++waitTicks <= 80) return Status.RUNNING;
-                            failureReason = "等待服务端同步机器配置超时 " + targetPos;
+                            failureReason = RtsI18n.zhEn("等待服务端同步机器配置超时 ",
+                                    "Timed out waiting for machine controls ") + targetPos;
                             return Status.FAILED;
                         }
                     }
-                    if (openingInventory != null && !com.gtnhrts.production.execution.gui.ChestWindowSync.received(open)) {
+                    if (openingInventory != null && !com.gtnhrts.interaction.window.ChestWindowSync.received(open)) {
                         if (++waitTicks <= waitBudget()) return Status.RUNNING;
+                        interruptedStorageSync = storage != null;
                         failureReason = RtsI18n.zhEn("等待容器库存同步超时 ", "Inventory sync timed out ") + targetPos;
                         return Status.FAILED;
                     }
@@ -451,8 +615,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     }
                     // 在收到 S2DPacketOpenWindow / SLOT_REG 后短暂等待，让 S30PacketWindowItems / MUI 同步包填满容器槽位
                     openSettleTicks++;
-                    if (openSettleTicks >= 3 || machineSync != null
-                            || com.gtnhrts.production.execution.gui.ChestWindowSync.received(open)) {
+                    if (openSettleTicks >= 3 || machineSync != null && !partialSync
+                            || com.gtnhrts.interaction.window.ChestWindowSync.received(open)) {
                         lastOpenContainer = open.getClass().getSimpleName() + "#" + open.windowId
                                 + "(" + open.inventorySlots.size() + "格)";
                         com.gtnhrts.FailureLog.event("已打开 " + label + "@" + targetPos
@@ -468,12 +632,13 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     openRetries++;
                     String curContainer = mc.thePlayer.openContainer == null ? "null"
                             : mc.thePlayer.openContainer.getClass().getSimpleName() + "#" + mc.thePlayer.openContainer.windowId;
-                    boolean retry = storage == null ? openRetries < 3 : storage.retry(openRetries, receivedWindow != null);
+                    boolean retry = storage == null ? !nearbyOnly && openRetries < 3 : storage.retry(openRetries, receivedWindow != null);
                     boolean waitForFirst = retry && trackedOpen != null && !trackedOpen.canRepeatBlockUse(mc.getNetHandler());
                     com.gtnhrts.FailureLog.event((waitForFirst ? "继续等待原开窗 #" : retry ? "打开超时重试 #" : "打开超时停止 #")
                             + openRetries + " " + label + "@" + targetPos
-                            + " wait=" + waitTicks + " tile=" + lastTileName + " curContainer=" + curContainer);
+                            + " wait=" + waitTicks + " tile=" + lastTileName + " curContainer=" + curContainer + lastUse);
                     if (!retry) {
+                        windowTimedOut = true;
                         failureReason = "Timed out opening GUI of " + label + " @" + targetPos
                                 + (storage == null ? "" : " (" + openRetries + RtsI18n.zhEn(" 次尝试)", " attempts)"));
                         return Status.FAILED;
@@ -516,6 +681,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     }
 
     private Status startApproach(Minecraft mc) {
+        if (nearbyOnly) return noApproach();
         if (!mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)) {
             if (inspection) return noApproach();
             startedWithUnloadedTarget = true;
@@ -525,28 +691,74 @@ public final class WalkAndOpenAction implements IExecutionStep {
         startedWithUnloadedTarget = false;
         approaches = standPositions(mc, false);
         if (inspection && approaches.current().isEmpty()) return noApproach();
-        walkTo(approaches.current().isEmpty() ? new Goals.GoalGetToBlock(targetPos) : approachGoal(approaches.current()));
+        walkTo(approaches.current().isEmpty() ? new Goals.GoalGetToBlock(targetPos) : approachGoal(mc, approaches.current()));
         return Status.RUNNING;
     }
 
-    private ApproachCandidates standPositions(Minecraft mc, boolean excludeFeet) {
-        var plan = InputOverrideHandler.computeLineOfSightVantagePlan(mc,targetPos,excludeFeet,nextTargetHint);
+    private static List<BlockPos3> visibleStands(Minecraft mc, BlockPos3 target, boolean excludeFeet, BlockPos3 hint) {
+        var plan = InputOverrideHandler.computeLineOfSightVantagePlan(mc, target, excludeFeet, hint);
         var stops = MinecraftWorldView.liveStops(mc.theWorld);
-        var ranked = plan.allRankedVantages.stream().filter(p -> !stops.isDoorway(p.x,p.y,p.z)).toList();
-        return new ApproachCandidates(ranked, inspection ? ranked : plan.primaryCompositeVantages);
+        return plan.allRankedVantages.stream().filter(p -> !stops.isDoorway(p.x, p.y, p.z)).toList();
     }
 
-    private Goal approachGoal(List<BlockPos3> positions) {
-        if (inspection) return new Goals.VisibleStand(targetPos, java.util.Set.copyOf(positions));
-        if (positions.size() == 1) return Goals.block(positions.get(0));
-        return Goals.composite(positions.stream().<Goal>map(Goals::block).toList());
+    /** 无界面容器需要实际命中方块，不能仅凭走到附近就交互。 */
+    static boolean walkToVisibleStand(Minecraft mc, BlockPos3 target, BlockPos3 hint) {
+        var positions = visibleStands(mc, target, true, hint);
+        if (positions.isEmpty()) return false;
+        NavigationEngine.get().approach(new Goals.VisibleStand(target, java.util.Set.copyOf(positions), false),
+                RtsConfig.allowPathBreakBlocks, RtsConfig.allowPathPlaceBlocks);
+        return true;
+    }
+
+    private List<BlockPos3> fullReachStands(Minecraft mc) {
+        var stops = MinecraftWorldView.liveStops(mc.theWorld);
+        return InputOverrideHandler.fullReachVantages(mc, targetPos, nextTargetHint)
+                .stream().filter(p -> !stops.isDoorway(p.x, p.y, p.z)).toList();
+    }
+
+    private ApproachCandidates standPositions(Minecraft mc, boolean excludeFeet) {
+        var ranked = visibleStands(mc, targetPos, excludeFeet, nextTargetHint);
+        if (storage != null && ranked.isEmpty()) ranked = fullReachStands(mc);
+        // 八个高分站位可能全在楼下。将所有能点到机器的站位同时交给寻路器，由可达路线决定在哪层停。
+        return new ApproachCandidates(ranked, ranked);
+    }
+
+    private Goal approachGoal(Minecraft mc, List<BlockPos3> positions) {
+        Goals.WalkExit exit = null;
+        if (preferWalkExit && nextTargetHint != null && !inspection && !NavigationEngine.get().canUseFlightVantages(mc)) {
+            var stops = MinecraftWorldView.liveStops(mc.theWorld);
+            var supported = new java.util.HashSet<BlockPos3>();
+            for (var p : positions) if (stops.isSafeGround(p.x, p.y, p.z)) supported.add(p);
+            exit = new Goals.WalkExit(nextTargetHint, supported);
+        }
+        List<BlockPos3> shared = List.of();
+        if (!furnacePorts.isEmpty()) {
+            var nav = NavigationEngine.get();
+            boolean canFly = nav.canUseFlightVantages(mc);
+            var stops = MinecraftWorldView.liveStops(mc.theWorld);
+            double reach = InputOverrideHandler.vantageReach(mc);
+            shared = BlastFurnaceStand.shared(targetPos, positions, furnacePorts, furnaceInputs, stand -> {
+                boolean hover = canFly && nav.permitsFlight(stand.x, stand.y, stand.z);
+                if (!hover && !stops.isSafeGround(stand.x, stand.y, stand.z)) return null;
+                double y = hover ? stand.y + FlightMotion.HEIGHT_OFFSET
+                        : InputOverrideHandler.resolveStandSurfaceY(mc.theWorld, stand.x, stand.y, stand.z);
+                var eye = net.minecraft.util.Vec3.createVectorHelper(stand.x + .5, y + 1.62, stand.z + .5);
+                return port -> mc.theWorld.blockExists(port.x, port.y, port.z)
+                        && InputOverrideHandler.findReachableBlockHitFrom(mc.theWorld, eye, port, reach) != null;
+            });
+        }
+        return new Goals.VisibleStand(targetPos, java.util.Set.copyOf(positions), inspection, exit, shared);
     }
 
     private void walkTo(Goal goal) {
         walkingGoal = goal;
         phase = Phase.WALKING;
-        if (inspection) NavigationEngine.get().setGoalAndPath(goal, false, false, false);
-        else NavigationEngine.get().setGoalAndPath(goal);
+        boolean hover = com.gtnhrts.RtsConfig.movementStrategy == com.gtnhrts.navigation.MovementStrategy.FLIGHT;
+        var nav = NavigationEngine.get();
+        nav.setGoalAndPath(goal, !inspection && com.gtnhrts.RtsConfig.allowPathBreakBlocks,
+                !inspection && com.gtnhrts.RtsConfig.allowPathPlaceBlocks, true, !hover
+                        && com.gtnhrts.RtsConfig.movementStrategy.canTakeOff());
+        nav.ownApproach(goal);
     }
 
     private boolean tryAnotherApproach(Minecraft mc, BlockPos3 attempted, boolean noPath) {
@@ -560,7 +772,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         if (next.isEmpty()) return false;
         vantageIndex++;
-        walkTo(approachGoal(next));
+        walkTo(approachGoal(mc, next));
         return true;
     }
 
@@ -592,6 +804,17 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return failureReason;
     }
 
+    String recoveryProblem() {
+        if (!windowTimedOut) return failureReason;
+        return label + RtsI18n.zhEn(" · 已到达，未收到机器界面", " · In reach, no machine window received")
+                + " @" + targetPos;
+    }
+
+    /** 作为会话开窗器时只撤销导航、请求和临时借位。由持有原窗口的会话决定是否关窗。 */
+    void delegateWindowClosingToSession() {
+        sessionManagesWindow = true;
+    }
+
     @Override
     public void cancel(Minecraft mc) {
         NavigationEngine.get().cancel();
@@ -600,8 +823,148 @@ public final class WalkAndOpenAction implements IExecutionStep {
         } else if (phase == Phase.WAITING_GUI || phase == Phase.OPENING) {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         }
-        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (!sessionManagesWindow) HeadlessContainerHelper.closeServerContainerSafely(mc);
         restoreBorrowedHand(mc);
+    }
+
+    private int previousHand = -1, gridHand = -1;
+    private int restoreTick = -1;
+
+    static int portableWaitTicks(PortableGrid grid) {
+        return HeadlessContainerHelper.MACHINE_OPEN_TICKS * (grid.backpack() ? 2 : 1);
+    }
+
+    private Status openPortable(Minecraft mc, PortableGrid grid) {
+        var player = mc.thePlayer;
+        var inventory = player.inventory;
+        if (HeadlessContainerHelper.isPlayerOwnedWindow(mc) || inventory.getItemStack() != null)
+            return portableFailure("请先核对手持物和当前窗口");
+        if (phase == Phase.WAITING_GUI) {
+            var window = HeadlessContainerHelper.getOpenServerContainer(mc);
+            if (window != null && window.windowId > 0 && trackedOpen.accepted(window)
+                    && grid.matchesWindow(window.getClass().getName()))
+                return Status.DONE;
+            if (window != null) return portableFailure("随身工作台窗口不符 · " + window.getClass().getSimpleName());
+            if (--waitTicks <= 0) return portableFailure("服务器尚未打开随身工作台");
+            if (waitTicks == HeadlessContainerHelper.MACHINE_OPEN_TICKS)
+                com.gtnhrts.FailureLog.event("仍在等同一次随身工作台请求 " + grid);
+            return Status.RUNNING;
+        }
+        if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            return Status.RUNNING;
+        }
+        if (InventoryReturnSync.waiting(player) || ClickReceipts.live().unsettled()) return Status.RUNNING;
+        boolean worn = grid == PortableGrid.WORN;
+        if (!worn && gridHand < 0) {
+            if (BackpackStorageBridge.grid(inventory.mainInventory[targetPos.x], false) != grid)
+                return portableFailure("随身工作台已换位，请重新规划");
+            previousHand = inventory.currentItem;
+            if (targetPos.x >= 9) {
+                if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, targetPos.x, 8))
+                    return portableFailure("无法借用快捷栏打开随身工作台");
+                parkedSlot = targetPos.x;
+                parkedStack = ItemStack.copyItemStack(inventory.mainInventory[parkedSlot]);
+            } else {
+                inventory.currentItem = targetPos.x;
+                mc.playerController.updateController();
+            }
+            gridHand = inventory.currentItem;
+            handSettle = 3;
+            return Status.RUNNING;
+        }
+        if (handSettle-- > 0) return Status.RUNNING;
+        ItemStack stack = worn ? BackpackStorageBridge.wornAdventure(player) : inventory.getCurrentItem();
+        if ((!worn && inventory.currentItem != gridHand) || BackpackStorageBridge.grid(stack, worn) != grid)
+            return portableFailure("随身工作台已变化");
+        trackedOpen = new NativeGuiOpenAttempt<>((gui, window) -> window != null
+                && grid.matchesWindow(window.getClass().getName()));
+        // Keep the hand and the same request until a delayed server GUI arrives.
+        waitTicks = portableWaitTicks(grid);
+        if (grid.backpack()) {
+            // ItemAdventureBackpack ignores right-clicks aimed at blocks (including liquids).
+            // In that case send its held-item GUI request without interacting with the block.
+            if (!worn && InputOverrideHandler.rayTraceFromEye(mc.theWorld, InputOverrideHandler.getEyePosition(player),
+                    new Rotation(player.rotationYaw, player.rotationPitch), 5.0, true) == null) {
+                HeadlessContainerHelper.runStorageOpen(trackedOpen, waitTicks,
+                        () -> mc.playerController.sendUseItem(player, mc.theWorld, stack));
+            } else {
+                boolean[] sent = {false};
+                HeadlessContainerHelper.runStorageOpen(trackedOpen, waitTicks,
+                        () -> sent[0] = BackpackStorageBridge.openAdventure(worn));
+                if (!sent[0]) return portableFailure("探险背包未响应");
+            }
+        } else {
+            Rotation aim = haloAim(mc, stack);
+            if (aim == null) return portableFailure("无法确认合成环的工作台扇区，已取消右键");
+            HeadlessContainerHelper.runAutoContainerOpen(trackedOpen,
+                    () -> InputOverrideHandler.sendUseItemFacing(mc, stack, aim));
+        }
+        phase = Phase.WAITING_GUI;
+        return Status.RUNNING;
+    }
+
+    private static Rotation haloAim(Minecraft mc, ItemStack stack) {
+        var player = mc.thePlayer;
+        var tag = stack.getTagCompound();
+        if (tag == null || !tag.getBoolean("equipped") || !tag.hasKey("rotationBase", 5)) return null;
+        float yaw = PortableGrid.haloYaw(tag.getFloat("rotationBase"));
+        if (!Float.isFinite(yaw)) return null;
+        // Verify against the mod itself. Other segments assign or execute stored recipes.
+        float old = player.rotationYaw;
+        try {
+            var halo = Class.forName("vazkii.botania.common.item.ItemCraftingHalo");
+            var segment = halo.getDeclaredMethod("getSegmentLookedAt", ItemStack.class,
+                    net.minecraft.entity.EntityLivingBase.class);
+            segment.setAccessible(true);
+            player.rotationYaw = yaw;
+            return Integer.valueOf(0).equals(segment.invoke(null, stack, player))
+                    ? new Rotation(yaw, player.rotationPitch) : null;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        } finally {
+            player.rotationYaw = old;
+        }
+    }
+
+    private Status portableFailure(String reason) {
+        failureReason = reason;
+        if (phase == Phase.WAITING_GUI) HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+        return Status.FAILED;
+    }
+
+    boolean reservedForGrid(int index) {
+        return index == gridHand || parkedSlot >= 0 && index == parkedSlot;
+    }
+
+    boolean portableStillHeld(Minecraft mc) {
+        var grid = PortableGrid.at(targetPos);
+        if (grid == null) return true;
+        if (grid == PortableGrid.WORN) return BackpackStorageBridge.wornAdventure(mc.thePlayer) != null;
+        var inv = mc.thePlayer.inventory;
+        return inv.currentItem == gridHand && BackpackStorageBridge.grid(inv.getCurrentItem(), false) == grid;
+    }
+
+    /** Wait for final window-zero corrections. Never swap a changed slot or an unconfirmed cursor. */
+    boolean restorePortable(Minecraft mc) {
+        if (gridHand < 0 || mc == null || mc.thePlayer == null || HeadlessContainerHelper.isPlayerOwnedWindow(mc)
+                || HeadlessContainerHelper.isServerContainerOpen(mc)) return true;
+        var inv = mc.thePlayer.inventory;
+        if (inv.getItemStack() != null || ClickReceipts.live().unsettled() || InventoryReturnSync.waiting(mc.thePlayer))
+            return false;
+        if (restoreTick < 0) restoreTick = mc.thePlayer.ticksExisted + 4;
+        if (mc.thePlayer.ticksExisted < restoreTick) return false;
+        if (parkedSlot >= 0 && BackpackStorageBridge.grid(inv.mainInventory[gridHand], false) == PortableGrid.at(targetPos)
+                && ItemStack.areItemStacksEqual(inv.mainInventory[parkedSlot], parkedStack)) {
+            int source = HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, parkedSlot);
+            if (source >= 0) HeadlessContainerHelper.playerInventoryWindowClick(mc, source, gridHand, 2);
+        }
+        if (inv.currentItem == gridHand) {
+            inv.currentItem = previousHand;
+            mc.playerController.updateController();
+        }
+        gridHand = -1;
+        return true;
     }
 
     private Status openWireless(Minecraft mc) {
@@ -620,6 +983,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         if (waitTicks-- > 0) return Status.RUNNING;
         int result = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc, reservedSlot);
+        if (result == UnifiedStorageBridge.WIRELESS_WAIT_SYNC) return Status.RUNNING;
         if (result < 0) {
             failureReason = "Missing linked AE2 wireless terminal";
             return Status.FAILED;
@@ -651,7 +1015,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (borrowedSlot >= 0) return false;
         for (int i = 9; i < 36; i++) {
             if (slots[i] != null) continue;
-            if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
+            if (InventoryReturnSync.waiting(mc.thePlayer) || !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
             borrowedSlot = mc.thePlayer.inventory.currentItem;
             parkedSlot = i;
             parkedStack = ItemStack.copyItemStack(slots[i]);
@@ -664,6 +1028,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     /** 只还原本次借位，玩家期间动过任一格就不再碰它。 */
     private void restoreBorrowedHand(Minecraft mc) {
         if (borrowedSlot < 0 || parkedStack == null || mc == null || mc.thePlayer == null
+                || ClickReceipts.live().unsettled() || InventoryReturnSync.waiting(mc.thePlayer)
                 || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isServerContainerOpen(mc)) return;
         ItemStack[] slots = mc.thePlayer.inventory.mainInventory;
         if (ItemStack.areItemStacksEqual(borrowedStack, slots[borrowedSlot])
@@ -701,9 +1066,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
     private boolean selectSafeInteractionHotbarSlot(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
-        // GT 主控会解释手持物的配置。检查时优先空手，不额外要求腾出背包格。
-        if (mc.theWorld != null && mc.thePlayer.inventory.getCurrentItem() != null && GtMachineInspector.usesSeparatePorts(
-                mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z))) {
+        // 重试开窗时也优先用现有空手，避免手持物截走右键，不要求额外腾格。
+        if (mc.thePlayer.inventory.getCurrentItem() != null && (openRetries > 0 || mc.theWorld != null && GtMachineInspector.usesSeparatePorts(
+                mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z)))) {
             for (int i = 0; i < 9; i++) {
                 if (mc.thePlayer.inventory.mainInventory[i] == null) {
                     mc.thePlayer.inventory.currentItem = i;
@@ -723,11 +1088,11 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         // Bug #100：若快捷栏全部 9 个槽位都拿着高风险工具/方块，从主背包（9..35）把安全物品或空槽交换到 8 号槽！
         if (bestSlot < 0) {
-            if (borrowedSlot >= 0) return false;
+            if (nearbyOnly || borrowedSlot >= 0) return false;
             for (int i = 9; i < 36; i++) {
                 ItemStack st = mc.thePlayer.inventory.mainInventory[i];
                 if (st == null || !isRiskyRightClickItem(st)) {
-                    if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
+                    if (InventoryReturnSync.waiting(mc.thePlayer) || !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
                     if (checkTeamClaim && StorageAccessConfig.get().workChunks().usesClaims()
                             && ItemStack.areItemStacksEqual(st, mc.thePlayer.inventory.getCurrentItem())) {
                         borrowedSlot = mc.thePlayer.inventory.currentItem;

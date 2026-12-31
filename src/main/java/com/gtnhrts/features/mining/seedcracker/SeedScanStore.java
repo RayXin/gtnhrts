@@ -87,7 +87,7 @@ final class SeedScanStore {
         List<RadarChunk> radar;
         List<BlockPos3> tables;
         // 旧版没有地质样本，继续读取原来的扫描记录。
-        List<int[]> grains, rocks;
+        List<int[]> grains, rocks, oilSprings, surfacePools;
 
         void validate(int expectedDimension) {
             if (version != 1 || dimension != expectedDimension || structures == null || veins == null
@@ -180,7 +180,7 @@ final class SeedScanStore {
             if (data.chunks.isEmpty() && data.structures.isEmpty() && data.veins.isEmpty() && data.mapPeaks.isEmpty()
                     && data.biomes.isEmpty() && data.dungeons.isEmpty() && data.rwg.isEmpty() && data.rwg2.isEmpty()
                     && data.radar.isEmpty() && data.tables.isEmpty()
-                    && data.grains.isEmpty() && data.rocks.isEmpty()) {
+                    && data.grains.isEmpty() && data.rocks.isEmpty() && data.oilSprings.isEmpty()) {
                 Files.deleteIfExists(path);
                 return revision;
             }

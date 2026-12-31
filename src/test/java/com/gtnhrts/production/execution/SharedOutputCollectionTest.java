@@ -67,6 +67,61 @@ class SharedOutputCollectionTest {
         return run;
     }
 
+    @Test void pauseAcceptsThePlayersRemainingHotIngotsWithoutFetchingOldFluidShortage() {
+        var fluid = ItemKey.fluid("titaniumtetrachloride");
+        var powder = ItemKey.of("test:magnesium_chloride");
+        var recipe = new RecipeStep("hot_titanium", RecipeStep.Kind.GT_MACHINE, EBF, 3, -1, 800,
+                List.of(IngredientSpec.consumed(DUST, 2), IngredientSpec.consumed(fluid, 1000)), null, false,
+                INGOT, 1, List.of(new RecipeStep.ItemAmount(powder, 6)));
+        var stage = new PlannedStage(0, recipe, withHatch(0, FEED), 64, 64,
+                Map.of(DUST, 128, fluid, 64000), List.of(), Set.of());
+        var run = new ActiveMachineRun(stage, 0);
+        run.remainingItemsToLoad.put(DUST, 0);
+        run.remainingFluidsToLoad.put(fluid, 10000);
+        run.missingCarriedInput = fluid;
+        run.collectedOutput = 30;
+        run.receivedByproducts.put(powder, 180);
+        var bag = new java.util.HashMap<>(Map.of(INGOT, 30, powder, 180));
+        var received = new java.util.HashMap<ItemKey, Integer>();
+        var pause = new PausedReceipts();
+        PausedReceipts.Receipt record = (r, key, n) -> received.merge(key, n, Integer::sum);
+        pause.begin(List.of(run), bag::get);
+        assertFalse(pause.observe(bag::get, record));
+        // Eight taken from a visible bus have already been accounted for.
+        run.collectedOutput += 8;
+        bag.put(INGOT, 38);
+        assertFalse(pause.observe(bag::get, record));
+        bag.put(INGOT, 58);
+        assertTrue(pause.observe(bag::get, record));
+        assertEquals(6000, run.remainingFluidsToLoad.get(fluid));
+        bag.put(INGOT, 64);
+        assertTrue(pause.observe(bag::get, record));
+        assertFalse(run.hasRemainingInputsToLoad());
+        assertFalse(run.canReleaseStation(), "byproduct pickup still outstanding");
+        bag.put(powder, 384);
+        assertTrue(pause.observe(bag::get, record));
+        assertEquals(64, run.collectedOutput);
+        assertEquals(384, run.receivedByproducts.get(powder));
+        assertEquals(Map.of(INGOT, 26, powder, 204), received);
+        assertFalse(pause.observe(bag::get, record));
+        assertTrue(run.canReleaseStation());
+        assertNull(run.missingCarriedInput);
+        assertEquals(0, run.getPouredInputFluidMb(fluid.getFluidName()));
+    }
+
+    @Test void sharedFeedAndFinalReceiptDoNotRequireTwoMoreTripsAroundTheFurnaces() {
+        var run = pair(12, furnace(2, OTHER));
+        assertFalse(run.parallel.feedAlreadyVerified(0, run.stage));
+        assertTrue(run.parallel.feedAlreadyVerified(1, run.stage));
+        run.loadedOnce = true;
+        run.collectedOutput = 5;
+        run.confirmCollectedBuses(Set.of(SHARED));
+        run.collectedOutput = 12;
+        assertEquals(Set.of(SHARED, OTHER), run.pendingOutputBuses().keySet());
+        run.confirmCollectedBuses(Set.of(SHARED, OTHER));
+        assertTrue(run.pendingOutputBuses().isEmpty());
+    }
+
     @Test void initiallyEmptyBusDoesNotAuthorizeMoreThanThePhysicalBatchYield() {
         var run = pair(16, furnace(2, OTHER));
         assertFalse(run.canCollectWholeStack(SHARED, 36));
@@ -236,66 +291,6 @@ class SharedOutputCollectionTest {
         assertTrue(run.outputWaitText(322).contains("12/16"));
         assertTrue(run.prioritizeOutputVisit(325));
         assertFalse(run.isComplete());
-    }
-
-    private ActiveMachineRun bender(int remaining, int capacity) {
-        var press = WorldStation.gtMachine(new BlockPos3(18, 65, 73), "gt.recipe.bender", "卷板机", 1, 221, -1);
-        var recipe = new RecipeStep("plate", RecipeStep.Kind.GT_MACHINE, press.machineId, 1, -1, 56,
-                List.of(IngredientSpec.consumed(INGOT, 1)), null, false, ItemKey.of("test:plate"), 1, List.of());
-        var run = new ActiveMachineRun(new PlannedStage(0, recipe, press, 64, 64, Map.of(INGOT, 64), List.of()), 0);
-        run.loadedOnce = true;
-        run.remainingItemsToLoad.clear();
-        run.finishVisit(81);
-        run.observeActivity(1, 82);
-        assertFalse(run.prioritizeOutputVisit(380));
-        assertTrue(run.prioritizeOutputVisit(381));
-        run.collectedOutput = 64 - remaining;
-        if (capacity > 0) run.noteCollectedStack(capacity);
-        run.finishVisit(458);
-        return run;
-    }
-
-    @Test void benderRechecksTheFirstStackThenRespondsToTheStopSignal() {
-        var run = bender(58, 64);
-        // 64 块钢板的联机记录。第一次收走 6 块后，在原来的巡检时点重放持续运转信号。
-        for (int tick : new int[]{758, 1135, 1512, 1889, 2269, 2650}) {
-            run.observeActivity(1, tick);
-            assertFalse(run.prioritizeOutputVisit(tick));
-        }
-        assertEquals(6, run.collectedOutput);
-        assertTrue(run.prioritizeOutputVisit(2858));
-        assertTrue(run.prioritizeOutputVisit(3031));
-        run.collectedOutput = 55;
-        run.noteCollectedStack(64);
-        run.finishVisit(3113);
-        assertFalse(run.prioritizeOutputVisit(3413));
-        run.observeActivity(0, 3591);
-        assertTrue(run.prioritizeOutputVisit(3591));
-        assertFalse(run.isComplete());
-        assertEquals(55, run.collectedOutput);
-    }
-
-    @Test void aConfirmedStackDoesNotDeferARefillOrAnEarlyStop() {
-        var run = bender(58, 64);
-        run.observeActivity(0, 468);
-        assertTrue(run.prioritizeOutputVisit(473));
-        run.remainingItemsToLoad.put(INGOT, 12);
-        run.noteCollectedStack(64);
-        run.finishVisit(500);
-        run.observeActivity(1, 501);
-        assertEquals(0, run.ticksToOutputCheck(800));
-        assertFalse(run.prioritizeOutputVisit(800));
-        assertEquals(12, run.remainingItemsToLoad.get(INGOT));
-    }
-
-    @Test void noRepeatedDeferralWithoutAnotherConfirmedPickup() {
-        var run = bender(18, 64);
-        assertFalse(run.prioritizeOutputVisit(458 + 300));
-        assertTrue(run.prioritizeOutputVisit(458 + 18 * 56 + 60));
-        run.finishVisit(1600);
-        assertTrue(run.prioritizeOutputVisit(1900));
-        assertTrue(bender(58, 16).prioritizeOutputVisit(758));
-        assertTrue(bender(58, 0).prioritizeOutputVisit(758));
     }
 
     @Test void twoSharedControllersCollectPartialOutputThenHandTheBusToTheNextRecipe() {

@@ -4,7 +4,7 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.NavigationInputBridge;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
@@ -397,7 +397,7 @@ public final class AutoInputGuard {
     }
 
     private void syncMouseHelper(Minecraft mc) {
-        if (mc == null) return;
+        if (mc == null || UnattendedMouse.active(mc)) return;
         if (lockedMouseHelper == null) {
             lockedMouseHelper = new LockedMouseHelper();
         }

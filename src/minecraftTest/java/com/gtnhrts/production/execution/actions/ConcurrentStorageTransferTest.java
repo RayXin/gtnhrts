@@ -1,8 +1,18 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
@@ -25,7 +35,10 @@ class ConcurrentStorageTransferTest {
     private final NetHandlerPlayClient link = mock(NetHandlerPlayClient.class);
     private final EntityClientPlayerMP player = mock(EntityClientPlayerMP.class);
     private final InventoryPlayer bag = new InventoryPlayer(player);
-    private final InventoryBasic chest = new InventoryBasic("output", false, 27);
+    private int slotCapacity = 64;
+    private final InventoryBasic chest = new InventoryBasic("output", false, 27) {
+        @Override public int getInventoryStackLimit() { return slotCapacity; }
+    };
     private final ContainerChest window = new ContainerChest(bag, chest);
     private final List<Slot> storage = IntStream.range(0, 27).mapToObj(window::getSlot).toList();
     private final List<Slot> players = IntStream.range(27, 63).mapToObj(window::getSlot).toList();
@@ -33,6 +46,235 @@ class ConcurrentStorageTransferTest {
     private final GuiClickDriver clicks = new GuiClickDriver();
     private final ClickReceipts receipts = ClickReceipts.live();
     private short id;
+
+    @Test void infinityChestRefillsTargetWhilePreviousOreStackLeaves() {
+        var src = players.get(0);
+        var dst = storage.get(1);
+        src.putStack(new ItemStack(item, 64));
+        storage.get(0).putStack(new ItemStack(item, 32));
+        var move = new StorageTransferBalance(window, chest, src.getStack(), 64, players, storage);
+        move.trackSplit(src, dst);
+        doAnswer(call -> {
+            bag.setItemStack(null);
+            receipts.sent(link, 7, 1, 0, 0, ++id);
+            return null;
+        }).when(mc.playerController).windowClick(eq(7), eq(1), eq(0), eq(0), same(player));
+        clicks.enqueueDeposit(window, src, dst, 64);
+        for (int i = 0; i < 12 && id < 2; i++) {
+            move.dispatch(mc, clicks, true);
+            move.allowLineDeposit(bag);
+            if (id == 1) {
+                receipts.confirmed(link, 7, id, true);
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+                receipts.reset();
+            }
+        }
+        assertEquals(2, id);
+        receipts.confirmed(link, 7, id, false);
+        storage.get(0).putStack(null);
+        dst.putStack(new ItemStack(item, 64));
+        receipts.windowApplied(link, window, 7);
+        assertEquals(ClickReceipts.Outcome.PENDING, receipts.poll(link, window, 7));
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.RESYNCED, receipts.poll(link, window, 7));
+        assertEquals(64, move.moved(window, chest, players, storage, false));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void partialShiftNeedsAcceptedBatchAndRealInventoryAfterClose(boolean deposit) {
+        var from = deposit ? players : storage;
+        var to = deposit ? storage : players;
+        var sample = new ItemStack(item, 12);
+        from.get(0).putStack(sample);
+        for (var slot : to) slot.putStack(new ItemStack(item, 64));
+        to.get(0).putStack(new ItemStack(item, 60));
+        var balance = new StorageTransferBalance(window, chest, sample, 12, from, to);
+        clicks.enqueueStorageShift(window, from.get(0).slotNumber);
+        balance.dispatch(mc, clicks, deposit);
+        assertEquals(1, id);
+        assertEquals(-1, balance.afterClose(mc, deposit), "client prediction");
+        receipts.confirmed(link, 7, id, true);
+        assertEquals(ClickReceipts.Outcome.UNKNOWN, receipts.poll(link, null, 0));
+        chest.setInventorySlotContents(0, null);
+        assertEquals(4, balance.afterClose(mc, deposit));
+        bag.setInventorySlotContents(9, null);
+        assertEquals(-1, balance.afterClose(mc, deposit));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {4, 64})
+    void rejectedInfinityPickupRequiresReplacementWindowAndCursorBeforeCreditingBag(int remaining) {
+        slotCapacity = 4096;
+        cappedPickup(1732, 64);
+        bag.mainInventory[9] = new ItemStack(item, 64);
+        bag.mainInventory[10] = new ItemStack(item, 64);
+        var src = storage.get(0);
+        var dst = players.get(2);
+        var move = new StorageTransferBalance(window, chest, src.getStack(), 4, storage, players);
+        move.trackSplit(src, dst);
+        OutputPickup.enqueue(clicks, window, src, dst, 4, false);
+        move.dispatch(mc, clicks, false);
+        assertEquals(1668, src.getStack().stackSize);
+        receipts.confirmed(link, 7, id, false);
+        src.getStack().stackSize = 1728;
+        receipts.windowApplied(link, window, 7);
+        var held = bag.getItemStack();
+        assertEquals(64, held.stackSize);
+        assertEquals(-1, move.resyncedQuota(window, chest, link, held, 1728, remaining));
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 7));
+        assertEquals(-1, move.resyncedQuota(window, chest, new Object(), held, 1728, remaining));
+        assertEquals(-1, move.resyncedQuota(new ContainerChest(bag, chest), chest, link, held, 1728, remaining));
+        assertEquals(-1, move.resyncedQuota(window, chest, link, new ItemStack(new Item(), 64), 1728, remaining));
+        assertEquals(-1, move.resyncedQuota(window, chest, link, held, 1728, 0));
+        assertEquals(remaining, move.resyncedQuota(window, chest, link, held, 1728, remaining));
+        int[] credit = {0};
+        if (remaining < 64) assertNull(move.recoverOutput(mc, window, chest, clicks, remaining, 1728,
+                false, () -> true, n -> fail()));
+        var repair = move.recoverOutput(mc, window, chest, clicks, remaining, 1728, true, () -> true, n -> credit[0] += n);
+        assertNotNull(repair);
+        receipts.reset();
+        assertEquals(0, credit[0]);
+        boolean done = false;
+        for (int i = 0; i < 80 && !done; i++) {
+            short before = id;
+            done = repair.tick(mc);
+            if (id != before) {
+                assertEquals(0, credit[0]);
+                receipts.confirmed(link, 7, id, true);
+                assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+                receipts.reset();
+            }
+        }
+        assertTrue(done);
+        assertNull(bag.getItemStack());
+        assertEquals(remaining, credit[0]);
+        assertEquals(128 + remaining, MachineTransfer.carried(bag, new ItemStack(item)));
+        assertEquals(1792 - remaining, src.getStack().stackSize);
+    }
+
+    @Test void barrelGrewBetweenDisplayAndPickup() {
+        chest.setInventorySlotContents(0, new ItemStack(item, 2));
+        var src = storage.get(0);
+        var dst = players.get(2);
+        var move = new StorageTransferBalance(window, chest, src.getStack(), 2, storage, players);
+        move.trackSplit(src, dst);
+        OutputPickup.enqueue(clicks, window, src, dst, 2, false);
+        move.dispatch(mc, clicks, false);
+        receipts.confirmed(link, 7, id, false);
+        bag.setItemStack(new ItemStack(item, 4));
+        receipts.windowApplied(link, window, 7);
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 7));
+        assertEquals(4, move.resyncedQuota(window, chest, link, bag.getItemStack(), 0, 6));
+        assertEquals(2, move.resyncedQuota(window, chest, link, bag.getItemStack(), 0, 2));
+        assertEquals(1, move.resyncedQuota(window, chest, link, bag.getItemStack(), 3, 6));
+        int[] credit = {0};
+        var repair = move.recoverOutput(mc, window, chest, clicks, 4, 0, false, () -> true, n -> credit[0] += n);
+        assertNotNull(repair);
+        receipts.reset();
+        assertFalse(repair.tick(mc));
+        assertEquals(0, credit[0]);
+        receipts.confirmed(link, 7, id, true);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+        receipts.reset();
+        assertTrue(repair.tick(mc));
+        assertEquals(4, credit[0]);
+        assertNull(bag.getItemStack());
+        assertEquals(4, MachineTransfer.carried(bag, new ItemStack(item)));
+    }
+
+    @Test void rejectedOutputWithEmptyCursorNeedsAFullResyncAndNoBagChange() {
+        chest.setInventorySlotContents(0, new ItemStack(item, 2));
+        var src = storage.get(0);
+        var dst = players.get(2);
+        var move = new StorageTransferBalance(window, chest, src.getStack(), 2, storage, players);
+        move.trackSplit(src, dst);
+        OutputPickup.enqueue(clicks, window, src, dst, 2, false);
+        move.dispatch(mc, clicks, false);
+        receipts.confirmed(link, 7, id, false);
+        bag.setItemStack(null);
+        receipts.windowApplied(link, window, 7);
+        assertFalse(move.resyncedSourceClick(window, chest, link));
+        receipts.cursorApplied(link, window);
+        assertEquals(ClickReceipts.Outcome.REJECTED, receipts.poll(link, window, 7));
+        assertTrue(move.resyncedSourceClick(window, chest, link));
+        dst.putStack(new ItemStack(item, 1));
+        assertFalse(move.resyncedSourceClick(window, chest, link));
+    }
+
+    @Test void drawerPartialReceiptWaitsForMatchingDecrease() {
+        var request = new StorageFetchAction.DrawerWithdrawal(ItemKey.of("test:iron"), 5, 0, 90, 64);
+        for (int i = 0; i < 8; ++i)
+            assertEquals(StorageFetchAction.DrawerReceipt.WAIT, request.check(30, 0, 26));
+        assertEquals(StorageFetchAction.DrawerReceipt.RECEIVED, request.check(30, 0, 65));
+    }
+
+    @Test void changedDrawerCountBeforeDispatchDiscardsIntent() {
+        var tile = mock(net.minecraft.tileentity.TileEntity.class);
+        var stack = new ItemStack(item);
+        var key = ItemKey.of("test:iron");
+        var match = new com.gtnhrts.compat.StorageDrawerBridge.SlotMatch(0, stack, 12);
+        try (var drawer = mockStatic(com.gtnhrts.compat.FunctionalDrawer.class)) {
+            drawer.when(() -> com.gtnhrts.compat.FunctionalDrawer.isDrawer(tile)).thenReturn(true);
+            var changed = new com.gtnhrts.compat.FunctionalDrawer.Slot(0, stack, 11, 64, false);
+            drawer.when(() -> com.gtnhrts.compat.FunctionalDrawer.read(tile))
+                    .thenReturn(new com.gtnhrts.compat.FunctionalDrawer.View(List.of(changed), false, false, false));
+            assertNull(StorageFetchAction.DrawerWithdrawal.begin(mc, tile, key, 0, match, 1, 1, false));
+            assertEquals(0, id);
+        }
+    }
+
+    @Test void fullHotbarBorrowsOnlyAfterAcknowledgementAndPutsTheOriginalBack() {
+        var inventory = new net.minecraft.inventory.Container() {
+            { for (int i = 9; i < 36; i++) addSlotToContainer(new Slot(bag, i, 0, 0));
+              for (int i = 0; i < 9; i++) addSlotToContainer(new Slot(bag, i, 0, 0)); }
+            @Override public boolean canInteractWith(net.minecraft.entity.player.EntityPlayer p) { return p == player; }
+        };
+        player.inventoryContainer = player.openContainer = inventory;
+        var tool = new Item().setMaxStackSize(1);
+        for (int i = 0; i < 9; i++) bag.mainInventory[i] = new ItemStack(tool);
+        bag.currentItem = 1;
+        bag.mainInventory[4] = new ItemStack(item, 22, 3);
+        var salt = new ItemStack(new Item(), 61);
+        when(mc.playerController.windowClick(eq(0), anyInt(), eq(4), eq(2), same(player))).thenAnswer(call -> {
+            int slot = call.getArgument(1);
+            var result = inventory.slotClick(slot, 4, 2, player);
+            receipts.sent(link, 0, slot, 4, 2, ++id);
+            return result;
+        });
+        var hand = DrawerHand.borrow(mc, salt);
+        assertNotNull(hand);
+        assertFalse(hand.ready(mc, false));
+        assertNull(bag.mainInventory[4]);
+        assertEquals(22, bag.mainInventory[9].stackSize);
+        receipts.confirmed(link, 0, id, true);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, inventory, 0));
+        receipts.reset();
+        mc.currentScreen = mock(net.minecraft.client.gui.inventory.GuiInventory.class);
+        assertFalse(hand.ready(mc, false));
+        mc.currentScreen = null;
+        bag.currentItem = 4;
+        assertFalse(hand.ready(mc, false));
+        bag.currentItem = 1;
+        assertEquals(1, id);
+        assertTrue(hand.ready(mc, false));
+        bag.mainInventory[4] = salt;
+        assertFalse(hand.ready(mc, true));
+        assertFalse(hand.ready(mc, true));
+        receipts.confirmed(link, 0, id, true);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, inventory, 0));
+        receipts.reset();
+        assertTrue(hand.ready(mc, true));
+        assertEquals(1, bag.currentItem);
+        assertSame(tool, bag.mainInventory[1].getItem());
+        assertEquals(22, bag.mainInventory[4].stackSize);
+        assertEquals(3, bag.mainInventory[4].getItemDamage());
+        assertSame(salt.getItem(), bag.mainInventory[9].getItem());
+        assertEquals(61, bag.mainInventory[9].stackSize);
+        assertEquals(2, id);
+    }
 
     @BeforeEach void start() {
         receipts.reset();
@@ -72,6 +314,10 @@ class ConcurrentStorageTransferTest {
     // Infinity Chest's counter is not a cursor stack. Left-click withdraws at most
     // one real stack; another empty-hand click on the same slot withdraws another.
     private void cappedPickup(int count, int limit) {
+        cappedPickup(count, limit, 0);
+    }
+
+    private void cappedPickup(int count, int limit, int refill) {
         chest.setInventorySlotContents(0, new ItemStack(item, 1));
         chest.getStackInSlot(0).stackSize = count;
         doAnswer(call -> {
@@ -82,6 +328,7 @@ class ConcurrentStorageTransferTest {
             if (held == null) {
                 assertEquals(0, button);
                 bag.setItemStack(source.splitStack(Math.min(limit, source.stackSize)));
+                source.stackSize += refill;
             } else {
                 assertTrue(held.isItemEqual(source));
                 int put = button == 0 ? held.stackSize : 1;
@@ -92,6 +339,75 @@ class ConcurrentStorageTransferTest {
             receipts.sent(link, 7, 0, button, 0, ++id);
             return before;
         }).when(mc.playerController).windowClick(eq(7), eq(0), anyInt(), eq(0), same(player));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void acceptedFifthStackWithConcurrentRefillSurvivesWindowCloseOnce(boolean extra) throws Exception {
+        cappedPickup(384, 64, 64);
+        for (int i = 9; i < 13; i++) bag.setInventorySlotContents(i, new ItemStack(item, 64));
+        var key = ItemKey.of("test:ilmenite");
+        var box = new BlockPos3(-39, 65, 30);
+        var machine = WorldStation.gtMachine(box.up(), "gt.recipe.ore", "Ore processor", 3, 0, -1);
+        var recipe = new RecipeStep("ore", RecipeStep.Kind.GT_MACHINE, machine.machineId, 1, -1, 10,
+                List.of(), List.of(), false, key, 64, List.of());
+        var run = new ActiveMachineRun(new ProductionPlan.PlannedStage(0, recipe, machine, 5, 320,
+                Map.of(), List.of()), machine, 0);
+        run.collectedOutput = extra ? 320 : 256;
+        run.outputBoxes.put(box, new ActiveMachineRun.OutputBox(machine.pos, null, 0));
+        var source = storage.get(0);
+        var target = players.get(12);
+        int take = OutputPickup.amount(source, target, 64);
+        assertEquals(64, take);
+        var pickup = new AdjacentOutput.Pickup(window, box, key, source, storage, players, take, bag);
+        OutputPickup.enqueue(clicks, window, source, target, take, false);
+        pickup.balance.dispatch(mc, clicks, false);
+        assertEquals(0, pickup.confirmed(bag));
+        receipts.confirmed(link, 7, id, true);
+        assertEquals(ClickReceipts.Outcome.CONFIRMED, receipts.poll(link, window, 7));
+        receipts.reset();
+        settle(pickup.balance, false);
+        assertEquals(2, id);
+        assertEquals(384, source.getStack().stackSize);
+        assertEquals(64, bag.mainInventory[21].stackSize);
+        assertFalse(pickup.balance.verified(), "replenishment cancelled the predicted source debit");
+        assertEquals(64, pickup.received(window, box, storage, bag));
+        bag.mainInventory[21].stackSize--;
+        assertEquals(0, pickup.confirmed(bag));
+        bag.mainInventory[21].stackSize++;
+        bag.setInventorySlotContents(22, new ItemStack(item));
+        assertEquals(0, pickup.confirmed(bag), "unexplained excess cannot confirm an inconsistent debit");
+        bag.setInventorySlotContents(22, null);
+        bag.setItemStack(new ItemStack(item));
+        assertEquals(0, pickup.confirmed(bag));
+        bag.setItemStack(null);
+
+        var adjacent = new AdjacentOutput();
+        adjacent.collect(run);
+        for (var entry : Map.<String, Object>of("window", window, "windowId", 7,
+                extra ? "pendingExtra" : "pending", pickup).entrySet()) {
+            var field = AdjacentOutput.class.getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.set(adjacent, entry.getValue());
+        }
+        player.openContainer = null;
+        var access = mock(StorageAccessConfig.class);
+        try (var gt = mockStatic(GtMachineInspector.class);
+             var registry = mockStatic(StationRegistry.class);
+             var rules = mockStatic(StorageAccessConfig.class)) {
+            var stores = mock(StationRegistry.class);
+            registry.when(StationRegistry::get).thenReturn(stores);
+            rules.when(StorageAccessConfig::get).thenReturn(access);
+            when(access.isStorageReadable(eq(box), any(), eq(key))).thenReturn(true);
+            gt.when(() -> GtMachineInspector.autoOutputBoxes(mc.theWorld, machine.pos, false)).thenReturn(List.of(box));
+            assertEquals(IExecutionStep.Status.RUNNING, adjacent.visit(mc, run, n -> run.collectedOutput += n));
+            assertFalse(adjacent.hasPendingTransfer());
+            assertEquals(IExecutionStep.Status.DONE, adjacent.visit(mc, run, n -> fail("duplicate credit")));
+            assertEquals(320, run.collectedOutput);
+            assertEquals(extra ? 64 : 0, run.receivedByproducts.getOrDefault(key, 0));
+            verify(stores).rememberMove(box, key, -64, true);
+            assertEquals(2, id);
+        }
     }
 
     @Test void repeatedCraftSupplyFromBulkStorageDoesNotPickUpTheNextStackOnReturn() {
@@ -187,6 +503,27 @@ class ConcurrentStorageTransferTest {
         return move;
     }
 
+    @Test void aTemporaryChestDeltaAfterCursorReturnWaitsWithoutAnotherWithdrawal() {
+        var move = takeOneFromOutput();
+        var result = new java.util.concurrent.atomic.AtomicInteger(-1);
+        var recovery = move.recoverCursor(mc, window, chest, clicks, false, true, () -> true, result::set);
+        assertNotNull(recovery);
+        for (int tick = 0; tick < 20 && bag.getItemStack() != null; tick++) {
+            short before = id;
+            assertFalse(recovery.tick(mc));
+            if (id != before) ack();
+        }
+        assertNull(bag.getItemStack());
+        short sent = id;
+        chest.setInventorySlotContents(1, new ItemStack(item, 1));
+        assertFalse(recovery.tick(mc));
+        assertFalse(recovery.tick(mc));
+        chest.setInventorySlotContents(1, null);
+        assertTrue(recovery.tick(mc));
+        assertEquals(1, result.get());
+        assertEquals(sent, id);
+    }
+
     @Test void aMagnetCannotStandInForTheReceiptOrForTheOriginalSourceStack() {
         bag.mainInventory[9] = new ItemStack(item, 63);
         var move = takeOneFromOutput();
@@ -239,6 +576,19 @@ class ConcurrentStorageTransferTest {
         assertEquals(2, chest.getStackInSlot(0).stackSize);
         assertEquals(10, bag.mainInventory[10].stackSize);
         assertNull(bag.getItemStack());
+    }
+
+    @Test void aMagnetDuringDepositRequiresThreeReadingsAndTheFullDestinationGain() {
+        var stack = new ItemStack(item, 12);
+        bag.setInventorySlotContents(9, stack);
+        var move = new StorageTransferBalance(window, chest, stack, 12, players, storage);
+        clicks.enqueueShiftClick(window, 27);
+        settle(move, true);
+        bag.setInventorySlotContents(9, new ItemStack(item, 1));
+        assertEquals(-1, move.moved(window, chest, players, storage, false));
+        assertEquals(-1, move.moved(window, chest, players, storage, false));
+        assertEquals(12, move.moved(window, chest, players, storage, false));
+        assertEquals(12, chest.getStackInSlot(0).stackSize);
     }
 
     @Test void hopperEmptiesDepositBeforeTheNextActionTick() {

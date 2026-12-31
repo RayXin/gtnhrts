@@ -16,7 +16,8 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.FallingBlockWait;
 import com.gtnhrts.navigation.world.MinecraftWorldView;
 import com.gtnhrts.navigation.world.ToolSet1710;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.AutomationHotbar;
+import com.gtnhrts.production.execution.GtnhToolMatcher;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.BlockFalling;
 import com.gtnhrts.client.RtsI18n;
@@ -491,6 +492,7 @@ public final class OreMiningController {
     private EntityItem pickupItem;
     private long nextDropScan;
     private final Map<Integer, Long> skippedDrops = new HashMap<>();
+    private final Map<BlockPos3, Long> blockedPickups = new HashMap<>();
     private BlockPos3 activePrimaryTarget;
     private MiningApproach approach;
     private boolean approachIssued;
@@ -611,6 +613,7 @@ public final class OreMiningController {
         pickupItem = null;
         nextDropScan = 0;
         skippedDrops.clear();
+        blockedPickups.clear();
         this.activePrimaryTarget = null;
         resetApproach();
         this.consecutivePathFailsOnTarget = 0;
@@ -668,6 +671,7 @@ public final class OreMiningController {
         dropTarget = null;
         pickupItem = null;
         skippedDrops.clear();
+        blockedPickups.clear();
         miningTicks = 0;
         dropCollectTicks = 0;
         if (!wasActive) {
@@ -788,6 +792,25 @@ public final class OreMiningController {
             surveyOrePockets(mc, world, feet);
             return;
         }
+        // 预测矿点可能还在视距外。赶路阶段不挖不垫，看到真实地形以后才选干燥入口。
+        if (!surveyed && approach.target == null && !approach.digging()) {
+            int x = activeVein.centerBlockX(), z = activeVein.centerBlockZ();
+            if (!world.blockExists(x,64,z)) {
+                if (approachIssued && engine.getState() == NavigationEngine.State.FAILED) {
+                    stop(false);
+                    statusText = RtsI18n.zhEn("未能到达矿区附近。", "Could not approach the vein.");
+                    TaskManager.sendChat(statusText);
+                    return;
+                }
+                if (!approachIssued || !engine.isBusy()) {
+                    engine.setGoalAndPath(new Goals.GroundNear(x,z,8), false, false, true, true);
+                    approachIssued = true;
+                }
+                statusText = RtsI18n.zhEnf("正在赶往矿区 (%d, %d)", "Travelling to vein (%d, %d)", x, z);
+                return;
+            }
+            approachIssued = false;
+        }
         if (approach.target == null && !selectApproach(world, feet)) return;
         if (approach.ready) {
             engine.cancel();
@@ -804,9 +827,18 @@ public final class OreMiningController {
             statusText = RtsI18n.zhEn("已到达 ", "Reached ") + target;
             return;
         }
+        boolean checkProgress = approach.leg == MiningApproach.Leg.DESCEND || !engine.isBusy();
         if ((approachIssued && engine.getState() == NavigationEngine.State.FAILED)
-                || (!engine.isBusy() && approach.stalled(feet, engine.input().isForced(Input.CLICK_LEFT)
+                || (checkProgress && approach.stalled(feet, engine.input().isForced(Input.CLICK_LEFT)
                         ? ((MixinPlayerControllerMP) mc.playerController).gtnhrts$getBlockDamage() : 0))) {
+            if (approach.leg == MiningApproach.Leg.DESCEND) {
+                engine.cancel();
+                approachIssued = false;
+                if (!approach.retryDescent(feet)) {
+                    stopSurvey(RtsI18n.zhEn("连续下掘未取得进展，已停止采矿。", "No descent progress. Mining stopped."));
+                }
+                return;
+            }
             if (approach.tryTunnel()) {
                 engine.cancel();
                 approachIssued = false;
@@ -817,7 +849,11 @@ public final class OreMiningController {
             return;
         }
         if (!approachIssued || !engine.isBusy()) {
-            engine.setGoalAndPath(onCurrentFloor(Goals.block(target)), approach.digging(), false);
+            Goal goal = onCurrentFloor(Goals.block(target));
+            if (area != null && approach.leg == MiningApproach.Leg.DESCEND) {
+                goal = area.withHeights(target.y, target.y).keepAboveFloor(goal);
+            }
+            engine.setGoalAndPath(goal, approach.digging(), false);
             approachIssued = true;
         }
         String verb;
@@ -1029,7 +1065,7 @@ public final class OreMiningController {
                 return world.getTopSolidOrLiquidBlock(x,z);
             }
             public boolean usableShaftFloor(int x, int y, int z) {
-                if (y < 1 || y > 254 || !isSafeSolidSupport(world,x,y-1,z)) return false;
+                if (y < 1 || y > 254 || !world.blockExists(x,y,z) || !isSafeSolidSupport(world,x,y-1,z)) return false;
                 for (int level = y - 1; level <= y + 1; level++) {
                     Block b = world.getBlock(x,level,z);
                     if (b.getMaterial().isLiquid() || InputOverrideHandler.isDangerousStandBlock(b)
@@ -1126,16 +1162,16 @@ public final class OreMiningController {
             float damage = engine.input().isForced(Input.CLICK_LEFT)
                     ? ((MixinPlayerControllerMP) mc.playerController).gtnhrts$getBlockDamage() : 0;
             if (layerProgress.stalled(feet, pos, damage)) {
-                deferLayerBlock(RtsI18n.zhEn("接近目标时长时间没有进展", "no approach progress"));
+                deferApproach(RtsI18n.zhEn("接近目标时长时间没有进展", "no approach progress"));
                 return;
             }
-            if (sameTarget && engine.getState() == NavigationEngine.State.FAILED && ++consecutivePathFailsOnTarget >= 4) {
-                deferLayerBlock(RtsI18n.zhEn("四次寻路失败", "four failed paths"));
+            if (sameTarget && engine.getState() == NavigationEngine.State.FAILED && ++consecutivePathFailsOnTarget >= 2) {
+                deferApproach(RtsI18n.zhEn("两次寻路失败", "two failed paths"));
                 return;
             }
             state = State.PATHING_TO_ORE;
             statusText = RtsI18n.zhEnf("前往采面 Y=%d %s", "Approaching layer Y=%d %s", pos.y, pos);
-            engine.setGoalAndPath(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
+            engine.approach(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
             return;
         }
     }
@@ -1177,6 +1213,19 @@ public final class OreMiningController {
     private static boolean unsafeUnderFallingColumn(World world, BlockPos3 feet, BlockPos3 pos) {
         return feet.x == pos.x && feet.z == pos.z && pos.y > feet.y
                 && world.getBlock(pos.x, pos.y + 1, pos.z) instanceof BlockFalling;
+    }
+
+    private void deferApproach(String reason) {
+        var pos = layers.current();
+        if (deferredReasons.containsKey(pos)) {
+            NavigationEngine.get().cancel();
+            FailureLog.event("跳过本轮不可达矿点 " + pos + " " + reason);
+            layers.skip();
+            miningTarget = activePrimaryTarget = null;
+            state = State.PATHING_TO_ORE;
+            return;
+        }
+        deferLayerBlock(reason);
     }
 
     private void deferLayerBlock(String reason) {
@@ -1280,14 +1329,17 @@ public final class OreMiningController {
             state = State.PATHING_TO_ORE;
             return;
         }
-        if (sealed.contains(pos) || MineProtection.supportsLoad(world, pos)
-                || !StorageAccessConfig.get().allowsFieldChange(pos)) {
+        if (MineProtection.supportsLoad(world, pos)) {
             deferLayerBlock(RtsI18n.zhEn("采区保护", "Protected block"));
             return;
         }
-        if (miningTicks > MAX_MINING_TICKS_PER_BLOCK || MineProtection.liquidRisk(world, pos)) {
-            deferLayerBlock(MineProtection.liquidRisk(world, pos) ? RtsI18n.zhEn("紧邻液体或未知区块", "adjacent liquid or unloaded chunk")
-                    : RtsI18n.zhEn("挖掘进度超时", "mining progress timed out"));
+        if (miningTicks > MAX_MINING_TICKS_PER_BLOCK || LavaSafetyPlugger.hasAdjacentLava(world, pos)) {
+            if (LavaSafetyPlugger.hasAdjacentLava(world, pos)) deferLayerBlock(RtsI18n.zhEn("紧邻岩浆", "adjacent lava"));
+            else deferApproach(RtsI18n.zhEn("挖掘进度超时", "mining progress timed out"));
+            return;
+        }
+        if (MineProtection.liquidRisk(world, pos)) {
+            deferLayerBlock(RtsI18n.zhEn("紧邻液体或未知区块", "Adjacent liquid or unloaded chunk"));
             return;
         }
 
@@ -1301,7 +1353,7 @@ public final class OreMiningController {
             miningTicks = 0;
             NavigationEngine.get().input().stopAll(mc);
             activePrimaryTarget = pos;
-            NavigationEngine.get().setGoalAndPath(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
+            NavigationEngine.get().approach(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
             state = State.PATHING_TO_ORE;
             return;
         }
@@ -1352,6 +1404,7 @@ public final class OreMiningController {
         if (!scanNow && now < nextDropScan) return false;
         nextDropScan = now + 10;
         skippedDrops.values().removeIf(until -> until <= now);
+        blockedPickups.values().removeIf(until -> until <= now);
         EntityPlayerSP player = mc.thePlayer;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
         AxisAlignedBB search = player.boundingBox.expand(8, 2, 8);
@@ -1362,6 +1415,8 @@ public final class OreMiningController {
         for (EntityItem item : items) {
             if (item.isDead || skippedDrops.containsKey(item.getEntityId())
                     || !canPickUp(player, item, noEmptySlot)) continue;
+            if (blockedPickups.containsKey(dropPosition(item))
+                    && !player.boundingBox.expand(1, 0.5, 1).intersectsWith(item.boundingBox)) continue;
             double dx = item.posX - player.posX, dz = item.posZ - player.posZ;
             if (item.posY < currentFace().bottom() || dx * dx + dz * dz > 64 || Math.abs(item.posY - feet.y) > 2.5
                     || item.posX < area.west() - 1 || item.posX >= area.east() + 1
@@ -1397,6 +1452,20 @@ public final class OreMiningController {
         return false;
     }
 
+    private static BlockPos3 dropPosition(EntityItem item) {
+        return new BlockPos3((int) Math.floor(item.posX), (int) Math.floor(item.posY), (int) Math.floor(item.posZ));
+    }
+
+    /** 用实际落点筛选邻格，不能让墙角另一侧超出拾取范围的格子成为终点。 */
+    static Goal pickupGoal(BlockPos3 pos, double x, double z) {
+        List<Goal> options = new ArrayList<>();
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            if (Math.abs(pos.x + dx + 0.5 - x) < 1.3 && Math.abs(pos.z + dz + 0.5 - z) < 1.3)
+                options.add(Goals.block(pos.offset(dx, 0, dz)));
+        }
+        return Goals.composite(options);
+    }
+
     private void tickCollectDrops(Minecraft mc, World world) {
         EntityItem item = pickupItem;
         NavigationEngine engine = NavigationEngine.get();
@@ -1412,8 +1481,7 @@ public final class OreMiningController {
             state = State.PATHING_TO_ORE;
             return;
         }
-        BlockPos3 itemPos = new BlockPos3((int) Math.floor(item.posX), (int) Math.floor(item.posY),
-                (int) Math.floor(item.posZ));
+        BlockPos3 itemPos = dropPosition(item);
         boolean moved = !itemPos.equals(dropTarget);
         dropTarget = itemPos;
         statusText = RtsI18n.zhEn("拾取 ", "Picking up ") + item.getEntityItem().getDisplayName() + " " + itemPos;
@@ -1421,9 +1489,16 @@ public final class OreMiningController {
             if (engine.isBusy()) engine.cancel();
             return;
         }
-        if (moved || engine.getState() == NavigationEngine.State.IDLE) {
-            engine.setGoalAndPath(onCurrentFloor(Goals.block(itemPos)), false, false);
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (moved || engine.getState() == NavigationEngine.State.IDLE
+                || engine.getState() == NavigationEngine.State.ARRIVED && !itemPos.equals(feet)) {
+            var goal = pickupGoal(itemPos, item.posX, item.posZ);
+            // 已在邻格但实际碰撞箱仍未相交，最后一段走近掉落物。
+            if (goal.isInGoal(feet)) goal = Goals.block(itemPos);
+            engine.approach(onCurrentFloor(goal), false, false);
         } else if (engine.getState() == NavigationEngine.State.FAILED) {
+            // 同一格常同时掉落十几份矿粉，短时间内只为这个位置寻路一次。
+            blockedPickups.put(itemPos, world.getTotalWorldTime() + 100);
             dropCollectTicks = MAX_DROP_COLLECT_TICKS;
         }
     }
@@ -1497,26 +1572,29 @@ public final class OreMiningController {
         return false;
     }
 
+    static int spareTool(boolean checkedHotbar, java.util.function.IntPredicate eligible) {
+        if (!checkedHotbar) for (int i = 0; i < 9; i++) if (eligible.test(i)) return -1;
+        for (int i = 9; i < 36; i++) if (eligible.test(i)) return i;
+        return -1;
+    }
+
     private static boolean ensureMiningToolInHotbar(Minecraft mc, Block block, int meta, boolean checkedHotbar) {
-        if (mc == null || mc.thePlayer == null || block == null) return false;
-        if (mc.thePlayer.openContainer != null && mc.thePlayer.openContainer.windowId != 0) return false;
-        for (int i = checkedHotbar ? 9 : 0; i < 36; i++) {
-            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st)
-                    && ToolSet1710.miningUse(st) != ToolSet1710.MiningUse.REJECT
-                    && ToolSet1710.canStackHarvestBlock(block, meta, st)) {
-                if (i < 9) return false;
-                int dstHotbar = 8;
-                for (int h = 8; h >= 0; h--) {
-                    if (mc.thePlayer.inventory.mainInventory[h] == null) {
-                        dstHotbar = h;
-                        break;
-                    }
-                }
-                return HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, dstHotbar);
-            }
-        }
-        return false;
+        if (block == null || !AutomationHotbar.ready(mc)) return false;
+        var player = mc.thePlayer;
+        int main = spareTool(checkedHotbar, i -> {
+            ItemStack stack = player.inventory.mainInventory[i];
+            return stack != null && !(stack.getItem() instanceof net.minecraft.item.ItemSword)
+                    && (i < 9 || !AutomationHotbar.locked(mc, i))
+                    && !ToolSet1710.isBrokenOrNearBreaking(stack)
+                    && ToolSet1710.miningUse(stack) != ToolSet1710.MiningUse.REJECT
+                    && ToolSet1710.canStackHarvestBlock(block, meta, stack);
+        });
+        if (main < 0) return false;
+        int hotbar = AutomationHotbar.destination(mc);
+        if (!AutomationHotbar.swap(mc, main, hotbar)) return false;
+        player.inventory.currentItem = hotbar;
+        mc.playerController.updateController();
+        return true;
     }
 
 

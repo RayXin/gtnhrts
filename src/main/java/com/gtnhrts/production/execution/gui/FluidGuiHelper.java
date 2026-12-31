@@ -1,9 +1,15 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.FluidDelivery;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.execution.MultiblockBatch;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TankContainerFill;
+import com.gtnhrts.production.execution.TankContainerFill.PourThenDrain;
 import com.gtnhrts.production.recipe.ItemKey;
 
 import com.cleanroommc.modularui.screen.ModularContainer;
@@ -13,6 +19,7 @@ import com.cleanroommc.modularui.value.sync.PanelSyncManager;
 import com.cleanroommc.modularui.value.sync.SyncHandler;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import cpw.mods.fml.relauncher.Side;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
@@ -39,6 +46,11 @@ public final class FluidGuiHelper {
     private static Field psmSyncHandlersField;
 
     private FluidGuiHelper() {}
+
+    public static boolean tankFull(FluidSlotSyncHandler slot) {
+        var tank = slot == null ? null : slot.getFluidTank();
+        return tank != null && tank.getCapacity() > 0 && tank.getFluidAmount() >= tank.getCapacity();
+    }
 
     @SuppressWarnings("unchecked")
     public static List<FluidSlotSyncHandler> findFluidHandlers(Container open) {
@@ -265,6 +277,17 @@ public final class FluidGuiHelper {
         static final DrainFit NONE = new DrainFit(null, null, 0, 0);
     }
 
+    /** 单件可放回原格，拆叠时仍需独立落点。 */
+    public static boolean canReturnRefill(ContainerSlotAdapter slots, Slot source, ItemStack result) {
+        if (source != null && source.getHasStack() && source.getStack().stackSize == 1
+                && source.getSlotIndex() >= 0 && source.getSlotIndex() < 36 && source.isItemValid(result)) return true;
+        for (var slot : slots.playerSlots) {
+            if (slot.getSlotIndex() < 9 || !slot.isItemValid(result)) continue;
+            if (filledRoom(slot.getStack(), result, slot.getSlotStackLimit()) > 0) return true;
+        }
+        return false;
+    }
+
     private static boolean permitsTopUp(FluidSlotSyncHandler tank) {
         return tank != null && tank.canDrainSlot() && (!tank.canFillSlot()
                 || (tank.getFluidTank() != null && tank.getFluidTank().getCapacity() > 0
@@ -280,6 +303,25 @@ public final class FluidGuiHelper {
                 && held.amount < ItemKeyAdapter.getContainerCapacity(cursor);
     }
 
+    /** 预演双向槽先存后抽。canDrainInto 始终只代表单击抽液。 */
+    public static PourThenDrain refillPlan(FluidSlotSyncHandler tank, ItemStack stack, int quota) {
+        if (tank == null || !tank.canFillSlot() || !tank.canDrainSlot() || tank.isPhantom()
+                || tank.getFluidTank() == null || tank.getValue() == null
+                || tank.getFluidTank().getFluidAmount() != tank.getValue().amount
+                || !tank.getFilter().test(tank.getValue())) return null;
+        var plan = PourThenDrain.simulate(stack, tank.getValue(), tank.getValue().amount,
+                tank.getFluidTank().getCapacity(), quota);
+        if (plan == null) return null;
+        // MUI2 先扣光标，随后调用 fill 并忽略返回值。目标槽也必须能完整接收这一拍。
+        var offer = tank.getValue().copy();
+        offer.amount = plan.poured();
+        try {
+            return tank.getFluidTank().fill(offer, false) == plan.poured() ? plan : null;
+        } catch (RuntimeException | LinkageError unsupported) {
+            return null;
+        }
+    }
+
     public static boolean canPourFrom(FluidSlotSyncHandler tank, ItemStack cursor, String name) {
         FluidStack held = ItemKeyAdapter.getContainedFluid(cursor);
         return tank != null && tank.canFillSlot() && tank.getFluidTank() != null && held != null
@@ -292,16 +334,34 @@ public final class FluidGuiHelper {
         return drainFit(slots, source, fluid, false);
     }
 
-    private static DrainFit drainFit(ContainerSlotAdapter slots, Slot source, FluidStack fluid, boolean topUp) {
+    public static DrainFit drainFit(ContainerSlotAdapter slots, Slot source, FluidStack fluid, boolean topUp) {
         if (slots == null || source == null || fluid == null || fluid.getFluid() == null || fluid.amount <= 0) {
             return DrainFit.NONE;
         }
         ItemStack empty = source.getStack();
-        if (empty == null || empty.stackSize <= 0) return DrainFit.NONE;
+        var result = simulatedDrain(empty, fluid, topUp);
+        if (result == null) return DrainFit.NONE;
+        ItemStack filled = result.filled();
+        int unitMb = result.unitMb();
+
+        // 只有一个空容器时，成品可以放回原格。拿起整组时给剩下的空容器留住这一格。
+        int room = empty.stackSize == 1 ? 1 : 0;
+        for (Slot slot : slots.playerSlots) {
+            if (room >= empty.stackSize) break;
+            if (slot == source || !slot.isItemValid(filled)) continue;
+            room += filledRoom(slot.getStack(), filled, slot.getSlotStackLimit());
+        }
+        return new DrainFit(source, filled, unitMb, Math.min(room, empty.stackSize));
+    }
+
+    public record DrainResult(ItemStack filled, int unitMb) {}
+
+    public static DrainResult simulatedDrain(ItemStack empty, FluidStack fluid, boolean topUp) {
+        if (empty == null || empty.stackSize <= 0) return null;
         if (!ItemKeyAdapter.isEmptyFluidContainer(empty)) {
             FluidStack held = ItemKeyAdapter.getContainedFluid(empty);
             if (!topUp || empty.stackSize != 1 || held == null || !held.isFluidEqual(fluid)
-                    || held.amount >= ItemKeyAdapter.getContainerCapacity(empty)) return DrainFit.NONE;
+                    || held.amount >= ItemKeyAdapter.getContainerCapacity(empty)) return null;
         }
 
         // 用副本模拟实际装罐。通用单元能装余下的 200 mB，普通单元则按注册表的定量装。
@@ -313,22 +373,15 @@ public final class FluidGuiHelper {
                 unitMb = container.fill(filled, fluid.copy(), true);
             } else {
                 filled = simulateFixedFill(filled, fluid.copy());
-                if (filled == null) return DrainFit.NONE;
+                if (filled == null) return null;
                 unitMb = ItemKeyAdapter.getContainedFluid(filled).amount;
             }
         } catch (RuntimeException | LinkageError ignored) {
-            return DrainFit.NONE;
+            return null;
         }
-        if (unitMb <= 0 || unitMb > fluid.amount) return DrainFit.NONE;
+        if (unitMb <= 0 || unitMb > fluid.amount) return null;
 
-        // 只有一个空容器时，成品可以放回原格。拿起整组时给剩下的空容器留住这一格。
-        int room = empty.stackSize == 1 ? 1 : 0;
-        for (Slot slot : slots.playerSlots) {
-            if (room >= empty.stackSize) break;
-            if (slot == source || !slot.isItemValid(filled)) continue;
-            room += filledRoom(slot.getStack(), filled, slot.getSlotStackLimit());
-        }
-        return new DrainFit(source, filled, unitMb, Math.min(room, empty.stackSize));
+        return new DrainResult(filled, unitMb);
     }
 
     static int filledRoom(ItemStack existing, ItemStack filled, int slotLimit) {
@@ -434,6 +487,7 @@ public final class FluidGuiHelper {
         public final int maxPourableCount;
 
         public final boolean watchMold;
+        public final boolean finishCell, canReturnCell;
 
         public final boolean keepSharedRemainder;
 
@@ -446,10 +500,17 @@ public final class FluidGuiHelper {
         }
 
         private SelectedFluidSlot(Slot slot, int maxPourableCount, boolean watchMold, boolean keepSharedRemainder) {
+            this(slot, maxPourableCount, watchMold, keepSharedRemainder, false, false);
+        }
+
+        private SelectedFluidSlot(Slot slot, int maxPourableCount, boolean watchMold, boolean keepSharedRemainder,
+                                  boolean finishCell, boolean canReturnCell) {
             this.slot = slot;
             this.maxPourableCount = maxPourableCount;
             this.watchMold = watchMold;
             this.keepSharedRemainder = keepSharedRemainder;
+            this.finishCell = finishCell;
+            this.canReturnCell = canReturnCell;
         }
     }
 
@@ -586,6 +647,34 @@ public final class FluidGuiHelper {
     public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
             int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank,
             boolean privateInput) {
+        return selectPlayerSlotWithFluid(slots, fluidName, needMb, reservedSolidItems, run, tank, privateInput, false);
+    }
+
+    public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
+            int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank,
+            boolean privateInput, boolean canStop) {
+        return selectPlayerSlotWithFluid(slots, fluidName, needMb, reservedSolidItems, run, tank, privateInput, canStop,
+                slot -> true);
+    }
+
+    /** 在同液候选间评分前检查可用性，实体预留仍按完整背包计算。 */
+    public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
+            int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank,
+            boolean privateInput, boolean canStop, Predicate<Slot> eligible) {
+        return selectPlayerSlotWithFluid(slots, fluidName, needMb, reservedSolidItems, run, tank, privateInput,
+                canStop, eligible, null);
+    }
+
+    public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
+            int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank,
+            boolean privateInput, MultiblockBatch.Pour pour) {
+        return selectPlayerSlotWithFluid(slots, fluidName, needMb, reservedSolidItems, run, tank, privateInput,
+                false, slot -> true, pour);
+    }
+
+    private static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName,
+            int needMb, Map<ItemKey, Integer> reservedSolidItems, ActiveMachineRun run, FluidSlotSyncHandler tank,
+            boolean privateInput, boolean canStop, Predicate<Slot> eligible, MultiblockBatch.Pour allocation) {
         if (slots == null || fluidName == null || fluidName.isEmpty()) return null;
         java.util.Map<ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
         if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
@@ -594,7 +683,7 @@ public final class FluidGuiHelper {
                 if (pst == null || pst.stackSize <= 0) continue;
                 ItemKey pk = ItemKeyAdapter.fromStack(pst);
                 if (pk != null) {
-                    invTotals.merge(pk, pst.stackSize, Integer::sum);
+                    invTotals.merge(pk, ProductionInventory.usable(pst), Integer::sum);
                 }
             }
         }
@@ -602,6 +691,8 @@ public final class FluidGuiHelper {
         FluidDelivery delivery = run == null ? null : FluidDelivery.forInput(run.stage, fluidName);
         SelectedFluidSlot best = null;
         SelectedFluidSlot metered = null;
+        SelectedFluidSlot tail = null;
+        int smallestTail = Integer.MAX_VALUE;
         int smallestCell = Integer.MAX_VALUE;
         // Pouring a partial cell first can leave a tail that the next whole cell cannot safely cover.
         boolean preferWhole = privateInput && run != null && run.isDirectSolidifier()
@@ -613,6 +704,11 @@ public final class FluidGuiHelper {
         int room = tank == null || tank.getFluidTank() == null ? 0
                 : Math.max(0, tank.getFluidTank().getCapacity() - tank.getFluidTank().getFluidAmount());
         long totalPourableFluidMb = -1L;
+        boolean splitOxygen = run != null && run.canTopUpSplitOxygen(fluidName);
+        if (splitOxygen && (tank == null || tank.isPhantom())) return null;
+        int committed = splitOxygen ? run.committedFluidDemandMb.getOrDefault("oxygen", 0) : 0;
+        if (committed > 0) totalPourableFluidMb = countUnreservedFluidMb(
+                slots.playerSlots.stream().map(Slot::getStack).toList(), fluidName, reservedSolidItems);
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
@@ -621,14 +717,17 @@ public final class FluidGuiHelper {
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0
                     && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
-                int maxPourable = st.stackSize;
+                if (s.inventory instanceof net.minecraft.entity.player.InventoryPlayer bag && !s.canTakeStack(bag.player)) continue;
+                if (allocation != null && fs.amount != allocation.unit() || !eligible.test(s)) continue;
+                int maxPourable = ProductionInventory.usable(st);
+                if (maxPourable <= 0) continue;
                 if (!invTotals.isEmpty()) {
                     ItemKey stKey = ItemKeyAdapter.fromStack(st);
                     int totalMatching = countMatchingItemsInMap(invTotals, stKey);
                     int reservedCount = ProductionJob.FluidContainerReservationPolicy
                             .countMatchingSolidReservation(reservedSolidItems, stKey);
                     maxPourable = ProductionJob.FluidContainerReservationPolicy
-                            .computeMaxPourableFromSlot(st.stackSize, totalMatching, reservedCount);
+                            .computeMaxPourableFromSlot(maxPourable, totalMatching, reservedCount);
                 }
                 if (maxPourable <= 0) {
                     continue;
@@ -639,13 +738,19 @@ public final class FluidGuiHelper {
                     maxPourable = Math.min(maxPourable, Math.max(1, needMb / fs.amount));
                     if (room <= 0 || !tank.canFillSlot()) continue;
                     int transfer = Math.min(room, fs.amount);
+                    if (committed > 0) {
+                        long free = totalPourableFluidMb - committed;
+                        if (free < transfer) continue;
+                        maxPourable = (int) Math.min(maxPourable, free / transfer);
+                    }
                     if (transfer > needMb) {
                         boolean split = run.parallel != null && run.parallel.hatches.size() > 1;
-                        if (totalPourableFluidMb < 0 && (split || privateInput && !run.canKeepInput(fluidName))) {
+                        if (!splitOxygen && totalPourableFluidMb < 0 && (split || privateInput && !run.canKeepInput(fluidName))) {
                             totalPourableFluidMb = countUnreservedFluidMb(
                                     slots.playerSlots.stream().map(Slot::getStack).toList(), fluidName, reservedSolidItems);
                         }
-                        boolean shared = split && fitsHatchDemand(run, fluidName, needMb, room, fs.amount, totalPourableFluidMb);
+                        boolean shared = splitOxygen || split && fitsHatchDemand(run, fluidName, needMb, room,
+                                fs.amount, totalPourableFluidMb);
                         int stageTotalFluidNeed = 0;
                         for (Map.Entry<ItemKey, Integer> reqEntry : run.stage.consumedInputs.entrySet()) {
                             ItemKey rk = reqEntry.getKey();
@@ -655,31 +760,50 @@ public final class FluidGuiHelper {
                             }
                         }
                         int initialStanding = run.getInitialStandingInputFluidMb(fluidName);
-                        boolean initialAllowsReclaim = split
-                                ? initialStanding == 0
-                                : FluidDelivery.canReclaimOverfillWithInitialResidual(
-                                        run.stage.recipe.piped(fluidName), delivery.solidLimited(),
-                                        initialStanding, stageTotalFluidNeed);
+                        boolean initialAllowsReclaim = FluidDelivery.canReclaimOverfillWithInitialResidual(
+                                run.stage.recipe.piped(fluidName), initialStanding, stageTotalFluidNeed)
+                                && (initialStanding == 0 || !split
+                                && (delivery.solidLimited() || privateInput && run.boundLine == null
+                                    && run.parallel == null && run.getPouredInputFluidMb(fluidName) == 0
+                                    && needMb == stageTotalFluidNeed - initialStanding
+                                    && tank.getFluidTank().getFluidAmount() == initialStanding
+                                    && fs.isFluidEqual(tank.getValue())));
                         boolean keepPrivate = privateInput && run.canKeepInput(fluidName);
+                        // 本单两侧已分完粉。允许把当前罐倒空再去续取，另一口的退液不占用这次选槽。
                         boolean recoverable = !keepPrivate && initialAllowsReclaim
-                                && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank);
+                                && canRecover(slots, st, fs, transfer, transfer - needMb, reservedSolidItems, tank,
+                                        canStop || splitOxygen);
                         keepShared = !keepPrivate && !recoverable && privateInput && !split && transfer == fs.amount
                                 && run.canKeepInputWithSpareSupply(fluidName, totalPourableFluidMb - transfer,
                                         remainingOtherHatchesNeedMb(run, fluidName, needMb, transfer));
-                        boolean safe = tank.canDrainSlot() && (keepPrivate || recoverable || keepShared);
+                        // 允许留在原机的尾数不需要回抽。确实要带走的份额才要求槽位可排液。
+                        boolean safe = keepPrivate || keepShared || recoverable && tank.canDrainSlot();
                         if (!delivery.accepts(needMb, transfer, safe, !split || shared)) {
-                            // 大单元可能额外开工。限于有准确液位、可核实模具和回收容器的独立固化器。
-                            // 在实际投液前再次确认工作开关或取模条件。
-                            if (privateInput && !delivery.withinBatch(needMb, transfer) && tank.canDrainSlot()
-                                    && tank.getFluidTank().getFluidAmount() == initialStanding
-                                    && (initialStanding == 0 || fs.isFluidEqual(tank.getValue()))
-                                    && fs.amount == transfer
-                                    && transfer < smallestCell && st.stackSize == 1
-                                    && ItemKeyAdapter.isGtLargeFluidCell(st)
-                                    && run.canWatchMold(fluidName, needMb, transfer)
-                                    && fitsOriginalCell(st, fs, transfer - needMb)) {
-                                metered = new SelectedFluidSlot(s, 1, true);
-                                smallestCell = transfer;
+                            if (privateInput && run.parallel == null && run.boundLine == null && !bulk
+                                    && transfer == fs.amount && delivery.ordinaryTail(needMb, transfer)
+                                    && (keepPrivate || run.canKeepInputWithSpareSupply(fluidName, totalPourableFluidMb - transfer))
+                                    && FluidDelivery.ordinaryCellRecipe(run.stage, ItemKeyAdapter.fromFluid(fs))) {
+                                boolean canReturn = tank.canDrainSlot() && (recoverable || canRecover(slots, st, fs,
+                                        transfer, transfer - needMb, reservedSolidItems, tank, canStop));
+                                if (tail == null || canReturn && !tail.canReturnCell
+                                        || canReturn == tail.canReturnCell && fs.amount < smallestTail) {
+                                    tail = new SelectedFluidSlot(s, 1, false, false, true, canReturn);
+                                    smallestTail = fs.amount;
+                                }
+                            }
+                            // 可再开一批时必须能控量并能回抽。不能把大罐当成允许耗尽的普通末只单元。
+                            if (privateInput && run.parallel == null && run.boundLine == null
+                                    && !delivery.withinBatch(needMb, transfer) && initialAllowsReclaim
+                                    && transfer < smallestCell && tank.canDrainSlot()
+                                    && FluidDelivery.controlledInput(run.stage, ItemKeyAdapter.fromFluid(fs))
+                                    && (recoverable || canRecover(slots, st, fs, transfer, transfer - needMb,
+                                            reservedSolidItems, tank, canStop))) {
+                                boolean mold = run.canWatchMold(fluidName, needMb, transfer)
+                                        && tank.getFluidTank().getFluidAmount() == initialStanding;
+                                if (mold || canStop) {
+                                    metered = new SelectedFluidSlot(s, 1, mold, false, !mold, true);
+                                    smallestCell = transfer;
+                                }
                             }
                             continue;
                         }
@@ -701,7 +825,7 @@ public final class FluidGuiHelper {
             }
         }
         if (whole != null) return whole;
-        return metered != null ? metered : best;
+        return metered != null ? metered : best != null ? best : tail;
     }
 
     private static boolean fitsOriginalCell(ItemStack source, FluidStack held, int surplus) {
@@ -748,14 +872,39 @@ public final class FluidGuiHelper {
         return request.missing(onHand) > 0 ? request : null;
     }
 
-    /** 倾空后的原容器可以直接接回余液。部分倾倒时，另找能完成回收的空容器。 */
+    /** 按倒出后的真实装量模拟回收，包括双向槽原罐先存后抽。 */
     private static boolean canRecover(ContainerSlotAdapter slots, ItemStack source, FluidStack held,
                                       int transfer, int surplus, Map<ItemKey, Integer> reserved,
-                                      FluidSlotSyncHandler tank) {
+                                      FluidSlotSyncHandler tank, boolean canStop) {
+        if (tank == null || !tank.canDrainSlot()) return false;
         if (transfer == held.amount && fitsOriginalCell(source, held, surplus)) return true;
         FluidStack rest = held.copy();
         rest.amount = surplus;
-        DrainFit spare = findDrainContainer(slots, rest, reserved, tank, true);
+        if (transfer < held.amount && source.stackSize == 1 && ItemKeyAdapter.isBulkFluidCarrier(source)
+                && tank.getFluidTank() != null && !tank.isPhantom()) {
+            var remaining = source.copy();
+            var carrier = (IFluidContainerItem) remaining.getItem();
+            try {
+                var drained = carrier.drain(remaining, transfer, true);
+                var left = carrier.getFluid(remaining);
+                if (drained != null && drained.amount == transfer && drained.isFluidEqual(held)
+                        && left != null && left.amount == held.amount - transfer && left.isFluidEqual(held)) {
+                    int capacity = tank.getFluidTank().getCapacity();
+                    if (!tank.canFillSlot() || capacity == surplus) {
+                        if (TankContainerFill.bulkFillAmount(remaining, rest, surplus, false) == surplus) return true;
+                    } else if (canStop && tank.getFilter().test(rest)) {
+                        var plan = PourThenDrain.simulate(remaining, rest, surplus, capacity, surplus);
+                        if (plan != null && plan.gain() == surplus) return true;
+                    }
+                }
+            } catch (RuntimeException | LinkageError unsupported) {
+                // Try an independent empty carrier below.
+            }
+        }
+        return coversReturn(findDrainContainer(slots, rest, reserved, tank, true), surplus);
+    }
+
+    private static boolean coversReturn(DrainFit spare, int surplus) {
         return spare != null && ItemKeyAdapter.isEmptyFluidContainer(spare.source().getStack())
                 && (long) spare.unitMb() * spare.room() >= surplus
                 && (surplus % spare.unitMb() == 0 || ItemKeyAdapter.isPartialFluidContainer(spare.source().getStack()));
@@ -856,23 +1005,46 @@ public final class FluidGuiHelper {
 
     public static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
             Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, int quotaMb) {
-        return findDrainContainer(slots, targetFluid, reservedSolidItems, source, preferBulk, false, quotaMb, null);
+        return findDrainContainer(slots, targetFluid, reservedSolidItems, source, preferBulk, false, quotaMb, null, false);
     }
 
     /** Railcraft can only fill one real container at a time. Save fractional containers for the last draw. */
     public static DrainFit findOvenContainer(ContainerSlotAdapter slots, FluidStack fluid, Map<ItemKey, Integer> reserved) {
-        return findDrainContainer(slots, fluid, reserved, null, false, true, Integer.MAX_VALUE, null);
+        return findDrainContainer(slots, fluid, reserved, null, false, true, Integer.MAX_VALUE, null, false);
     }
 
     /** 按灌装结果选择。相同流体装入普通单元和通用单元，实际背包伤害可能不同。 */
     public static DrainFit findCarryableContainer(ContainerSlotAdapter slots, FluidStack fluid,
             Map<ItemKey, Integer> reserved, FluidSlotSyncHandler source, Predicate<ItemStack> canCarry) {
-        return findDrainContainer(slots, fluid, reserved, source, false, false, Integer.MAX_VALUE, canCarry);
+        return findDrainContainer(slots, fluid, reserved, source, false, false, Integer.MAX_VALUE, canCarry, false);
+    }
+
+    /** 找料优先能按缺口分次取的容器，实槽只能整罐灌装时也可带回余量。 */
+    public static DrainFit materialContainer(Minecraft mc, ContainerSlotAdapter slots, FluidStack fluid,
+            Map<ItemKey, Integer> reserved, FluidSlotSyncHandler source, int preferred) {
+        var fit = preferSafeContainer(mc, slots, fluid, reserved, source, false, preferred);
+        if (fit != null && HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, fit.filled())) return fit;
+        return preferSafeContainer(mc, slots, fluid, reserved, source, false, Integer.MAX_VALUE);
+    }
+
+    /** 保留原有装量和预留限制。没有安全替代品时，调用方仍需用模拟结果提示防护要求。 */
+    public static DrainFit preferSafeContainer(Minecraft mc, ContainerSlotAdapter slots, FluidStack fluid,
+            Map<ItemKey, Integer> reserved, FluidSlotSyncHandler source, boolean preferBulk, int quota) {
+        return preferSafeContainer(mc, slots, fluid, reserved, source, preferBulk, quota, false);
+    }
+
+    public static DrainFit preferSafeContainer(Minecraft mc, ContainerSlotAdapter slots, FluidStack fluid,
+            Map<ItemKey, Integer> reserved, FluidSlotSyncHandler source, boolean preferBulk, int quota, boolean allowPour) {
+        var best = findDrainContainer(slots, fluid, reserved, source, preferBulk, false, quota, null, allowPour);
+        if (best == null || HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, best.filled())) return best;
+        var safe = findDrainContainer(slots, fluid, reserved, source, preferBulk, false, quota,
+                stack -> HotItemSafetyHelper.isPlayerProtectedAgainst(mc.thePlayer, stack), allowPour);
+        return safe != null ? safe : best;
     }
 
     private static DrainFit findDrainContainer(ContainerSlotAdapter slots, FluidStack targetFluid,
             Map<ItemKey, Integer> reservedSolidItems, FluidSlotSyncHandler source, boolean preferBulk, boolean oven,
-            int quotaMb, Predicate<ItemStack> canCarry) {
+            int quotaMb, Predicate<ItemStack> canCarry, boolean allowPour) {
         if (slots == null || targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
         java.util.Map<ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
         if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
@@ -881,13 +1053,14 @@ public final class FluidGuiHelper {
                 if (pst == null || pst.stackSize <= 0) continue;
                 ItemKey pk = ItemKeyAdapter.fromStack(pst);
                 if (pk != null) {
-                    invTotals.merge(pk, pst.stackSize, Integer::sum);
+                    invTotals.merge(pk, ProductionInventory.usable(pst), Integer::sum);
                 }
             }
         }
 
         boolean topUp = permitsTopUp(source);
         DrainFit refill = null;
+        DrainFit preferred = null;
         DrainFit bulkFit = null;
         DrainFit partial = null;
         DrainFit stackableFixed = null;
@@ -895,28 +1068,43 @@ public final class FluidGuiHelper {
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
+            if (s.inventory instanceof net.minecraft.entity.player.InventoryPlayer bag && !s.canTakeStack(bag.player)) continue;
             if (oven && (slots.fluidContainerInSlot == null || !slots.fluidContainerInSlot.isItemValid(st))) continue;
-            boolean bulk = source != null && ItemKeyAdapter.isBulkFluidCarrier(st);
+            boolean bulk = !oven && ItemKeyAdapter.isBulkFluidCarrier(st);
             if (!bulk && ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
-            int maxUsable = st.stackSize;
+            int maxUsable = ProductionInventory.usable(st);
+            if (maxUsable <= 0) continue;
             if (!invTotals.isEmpty()) {
                 ItemKey stKey = ItemKeyAdapter.fromStack(st);
                 int totalMatching = countMatchingItemsInMap(invTotals, stKey);
                 int reservedCount = ProductionJob.FluidContainerReservationPolicy
                         .countMatchingSolidReservation(reservedSolidItems, stKey);
                 maxUsable = ProductionJob.FluidContainerReservationPolicy
-                        .computeMaxPourableFromSlot(st.stackSize, totalMatching, reservedCount);
+                        .computeMaxPourableFromSlot(maxUsable, totalMatching, reservedCount);
                 if (maxUsable <= 0) continue;
             }
-            DrainFit fit = drainFit(slots, s, targetFluid, topUp);
+            boolean twoClicks = allowPour && !topUp && bulk && !ItemKeyAdapter.isEmptyFluidContainer(st);
+            DrainFit fit = drainFit(slots, s, targetFluid, topUp || twoClicks);
+            if (twoClicks) {
+                var plan = refillPlan(source, st, quotaMb);
+                if (plan == null || plan.gain() != fit.unitMb()
+                        || !canReturnRefill(slots, s, plan.result())) continue;
+                fit = new DrainFit(s, plan.result(), plan.gain(), 1);
+            }
             // Simulate the actual tank. A 1 B cell cannot extract just 200 mB from a full hatch.
             if (fit.room() == 0 || fit.unitMb() > quotaMb) continue;
             if (canCarry != null && !canCarry.test(fit.filled())) continue;
             if (maxUsable < fit.room()) fit = new DrainFit(s, fit.filled(), fit.unitMb(), maxUsable);
-            if (!ItemKeyAdapter.isEmptyFluidContainer(st)) {
+            if (FluidCarrierChoice.preferred(st) && (preferred == null
+                    || FluidCarrierChoice.score(st, fit.unitMb(), targetFluid.amount)
+                    > FluidCarrierChoice.score(preferred.source().getStack(), preferred.unitMb(), targetFluid.amount)))
+                preferred = fit;
+            if (bulk) {
+                if (bulkFit == null || FluidCarrierChoice.score(st, fit.unitMb(), targetFluid.amount)
+                        > FluidCarrierChoice.score(bulkFit.source().getStack(), bulkFit.unitMb(), targetFluid.amount))
+                    bulkFit = fit;
+            } else if (!ItemKeyAdapter.isEmptyFluidContainer(st)) {
                 if (refill == null || fit.unitMb() < refill.unitMb()) refill = fit;
-            } else if (bulk) {
-                if (bulkFit == null || fit.unitMb() > bulkFit.unitMb()) bulkFit = fit;
             } else if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 if (partial == null) partial = fit;
             } else if (st.getMaxStackSize() >= 64) {
@@ -927,6 +1115,10 @@ public final class FluidGuiHelper {
                 if (bucketExact1000 == null) bucketExact1000 = fit;
             }
         }
+        if (preferred != null) return preferred;
+        if (bulkFit != null && (bulkFit.unitMb() >= targetFluid.amount
+                && !ItemKeyAdapter.isEmptyFluidContainer(bulkFit.source().getStack())
+                || targetFluid.amount > 1000 && bulkFit.unitMb() > 1000)) return bulkFit;
         return selectDrainFit(targetFluid.amount, oven, preferBulk, refill, bulkFit, partial,
                 stackableFixed, bucketExact1000);
     }

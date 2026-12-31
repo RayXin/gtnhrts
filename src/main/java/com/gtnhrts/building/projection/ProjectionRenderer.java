@@ -822,7 +822,7 @@ public final class ProjectionRenderer {
     private static void renderUnifiedFill(Tessellator tess, WorldBinding.UnifiedPreview preview, double pulse) {
         UnifiedBindDraft draft = preview.draft();
         BlockPos3 hover = preview.hover();
-        int modeRgb = draft.mode().rgb;
+        int modeRgb = draft.flightZone() ? 0xFFAC38 : draft.mode().rgb;
         float mr = ((modeRgb >> 16) & 255) / 255F;
         float mg = ((modeRgb >> 8) & 255) / 255F;
         float mb = (modeRgb & 255) / 255F;
@@ -844,11 +844,20 @@ public final class ProjectionRenderer {
                     addFilledBox(tess, area.getMinX() - 0.015, area.getMinY() - 0.015, area.getMinZ() - 0.015,
                             area.getMaxX() + 1.015, area.getMaxY() + 1.015, area.getMaxZ() + 1.015,
                             mr, mg, mb, (float) (0.16 + 0.08 * pulse));
+                    if (draft.flightZone()) {
+                        // 顶面与底面单独着色。即使从正上方看也能分辨地面投影和正在移动的顶面。
+                        double y = area.getMaxY() + 1.025;
+                        addFilledBox(tess, area.getMinX(), y, area.getMinZ(), area.getMaxX() + 1, y + .015,
+                                area.getMaxZ() + 1, 1f, .68f, .16f, .20f);
+                        double floor = area.getMinY() + 1.025;
+                        addFilledBox(tess, area.getMinX(), floor, area.getMinZ(), area.getMaxX() + 1, floor + .015,
+                                area.getMaxZ() + 1, .16f, .77f, 1f, .20f);
+                    }
                 } else if (area.getCornerA() != null) {
                     BlockPos3 a = area.getCornerA();
                     BlockPos3 b = hover != null ? hover : a;
                     addFilledBox(tess, Math.min(a.x, b.x) - 0.015, Math.min(a.y, b.y) - 0.015, Math.min(a.z, b.z) - 0.015,
-                            Math.max(a.x, b.x) + 1.015, Math.max(a.y, b.y) + 1.015, Math.max(a.z, b.z) + 1.015,
+                            Math.max(a.x, b.x) + 1.015, draft.previewTop(a.y, b.y) + 1.015, Math.max(a.z, b.z) + 1.015,
                             mr, mg, mb, 0.14F);
                     addBlockFill(tess, a, modeRgb, 0.30F);
                 } else if (hover != null) {
@@ -870,7 +879,7 @@ public final class ProjectionRenderer {
     private static void renderUnifiedWire(Tessellator tess, WorldBinding.UnifiedPreview preview) {
         UnifiedBindDraft draft = preview.draft();
         BlockPos3 hover = preview.hover();
-        int modeRgb = draft.mode().rgb;
+        int modeRgb = draft.flightZone() ? 0xFFAC38 : draft.mode().rgb;
         switch (draft.context()) {
             case MACHINES -> {
                 int machineColor = draft.hasExternalIo() ? 0xBC93FF : modeRgb;
@@ -893,11 +902,16 @@ public final class ProjectionRenderer {
                             area.getMaxX() + 1.015, area.getMaxY() + 1.015, area.getMaxZ() + 1.015, mr, mg, mb, 0.98F);
                     addBoxEdgeTicks(tess, area.getMinX() - 0.015, area.getMinY() - 0.015, area.getMinZ() - 0.015,
                             area.getMaxX() + 1.015, area.getMaxY() + 1.015, area.getMaxZ() + 1.015, mr, mg, mb, 0.95F);
+                    if (draft.flightZone()) {
+                        double floorY = area.getMinY() + 1.028;
+                        addWireBox(tess, area.getMinX(), floorY, area.getMinZ(), area.getMaxX() + 1, floorY + .025,
+                                area.getMaxZ() + 1, .2f, .86f, 1f, 1f);
+                    }
                 } else if (area.getCornerA() != null) {
                     BlockPos3 a = area.getCornerA();
                     BlockPos3 b = hover != null ? hover : a;
                     double minX = Math.min(a.x, b.x) - 0.015, minY = Math.min(a.y, b.y) - 0.015, minZ = Math.min(a.z, b.z) - 0.015;
-                    double maxX = Math.max(a.x, b.x) + 1.015, maxY = Math.max(a.y, b.y) + 1.015, maxZ = Math.max(a.z, b.z) + 1.015;
+                    double maxX = Math.max(a.x, b.x) + 1.015, maxY = draft.previewTop(a.y, b.y) + 1.015, maxZ = Math.max(a.z, b.z) + 1.015;
                     addWireBox(tess, minX, minY, minZ, maxX, maxY, maxZ, mr, mg, mb, 0.96F);
                     addBoxEdgeTicks(tess, minX, minY, minZ, maxX, maxY, maxZ, mr, mg, mb, 0.92F);
                     addBlockWire(tess, a, 0xFFFFFF, 0.024, 0.95F);
@@ -1138,7 +1152,11 @@ public final class ProjectionRenderer {
         passiveOverlay = AccessOverlayMesh.build(passive.getBlockedPositions(), passive.getBlockedRegions());
         var removed = new java.util.LinkedHashSet<>(config.removedPositions(!machines));
         removed.addAll(machines ? config.machineMarks(MachineRule.BLACKLIST) : config.getBlacklistPositions());
-        var regions = new java.util.ArrayList<>(config.removedAreas(!machines));
+        var regions = new java.util.ArrayList<PassiveBlacklistStore.Region>();
+        for (var area : config.removedAreaRules()) {
+            if (area.enabled() && (machines ? !area.storage() : !area.allowFetch() || !area.allowDeposit()))
+                regions.add(area.region());
+        }
         regions.addAll(machines ? config.machineRegions(MachineRule.BLACKLIST) : config.getBlacklistRegions());
         AccessOverlayMesh.Pair overlay = machines
                 ? AccessOverlayMesh.buildPair(config.machineMarks(MachineRule.WHITELIST),

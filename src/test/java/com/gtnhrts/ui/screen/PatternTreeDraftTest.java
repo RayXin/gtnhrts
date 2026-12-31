@@ -72,10 +72,13 @@ class PatternTreeDraftTest {
         checks.get(0).complete(ready(FRAME, 2));
         for (int i = 0; i < 40; i++) active.tick();
         assertEquals(1, checks.size(), "An unchanged network must not repeatedly restart the planner");
+        var displayed = active.plan();
         inventory.put(PLATE, 512);
         for (int i = 0; i < 40; i++) active.tick();
         assertEquals(2, checks.size(), "Wait for the new preview rather than scheduling duplicates");
         assertTrue(active.pending());
+        assertSame(displayed, active.displayPlan());
+        assertNull(active.plan(), "Old view is never authorized for submission");
         assertSame(draft, active.entry());
         assertEquals(2, active.entry().getCount());
         assertTrue(ProductionQueue.stockOnly(queue.getEffectivePinnedRecipes(draft), PLATE));
@@ -88,6 +91,111 @@ class PatternTreeDraftTest {
         for (int i = 0; i < 20; i++) active.tick();
         assertEquals(3, checks.size(), "Removed stock cannot remain available");
         assertEquals(0, queue.size());
+    }
+
+    @Test void aMethodMenuSurvivesStationRefreshOnlyForTheSameOrderAndMaterial() {
+        var inputs = new java.util.concurrent.atomic.AtomicReference<>(new PatternTreeDraft.Environment(1, 1, 1, false));
+        var active = new PatternTreeDraft(queue, row -> {
+            var result = new CompletableFuture<ProductionPlan>();
+            checks.add(result);
+            return result;
+        }, inputs::get);
+        var piston = ItemKey.of("test:hv_piston");
+        var tree = new RecipeTreeNode(FRAME, 2, 0, 0, null, null, 2, false, true, "",
+                List.of(RecipeTreeNode.missingLeaf(piston, 1, 0, false, "missing")));
+        var opened = ProductionPlan.ok(FRAME, 2, List.of(), Map.of(), Map.of(), tree);
+        active.open(draft);
+        checks.get(0).complete(opened);
+        inputs.set(new PatternTreeDraft.Environment(2, 1, 1, false));
+        active.tick();
+        assertTrue(active.acceptsChoice(draft, opened, piston));
+        assertNull(active.plan(), "A choice is allowed during a refresh, starting is not");
+        checks.get(1).complete(ProductionPlan.ok(FRAME, 2, List.of(), Map.of(), Map.of(), tree));
+        assertNotSame(active.plan(), opened);
+        assertTrue(active.acceptsChoice(draft, opened, piston));
+        assertFalse(active.acceptsChoice(draft, opened, PLATE));
+        assertFalse(active.acceptsChoice(new QueueEntry(FRAME, null, 2), opened, piston));
+        active.count(3);
+        assertFalse(active.acceptsChoice(draft, opened, piston));
+    }
+
+    @Test void repeatedStationScansKeepTheTreeWithoutAuthorizingTheOldResult() {
+        var env = new java.util.concurrent.atomic.AtomicReference<>(new PatternTreeDraft.Environment(1, 2, 3, false));
+        var active = new PatternTreeDraft(queue, row -> {
+            var result = new CompletableFuture<ProductionPlan>();
+            checks.add(result);
+            return result;
+        }, env::get);
+        active.open(draft);
+        var previous = ready(FRAME, 2);
+        checks.get(0).complete(previous);
+        env.set(new PatternTreeDraft.Environment(1, 2, 3, true));
+        for (int i = 0; i < 30; i++) {
+            active.tick();
+            assertSame(previous, active.displayPlan());
+            assertTrue(active.pending());
+            assertEquals(-1, active.confirm(true));
+        }
+        assertEquals(1, checks.size());
+        env.set(new PatternTreeDraft.Environment(1, 2, 3, false));
+        active.tick();
+        assertSame(previous, active.displayPlan());
+        assertNull(active.plan());
+        assertEquals(2, checks.size());
+        var newer = ready(FRAME, 2);
+        checks.get(1).complete(newer);
+        assertSame(newer, active.plan());
+        assertSame(newer, active.displayPlan());
+    }
+
+    @Test void changesOutsideTheBillOfMaterialsDoNotRefreshTheDraft() {
+        var stock = new PreviewStock();
+        var unrelated = ItemKey.of("test:log");
+        var plan = ProductionPlan.ok(FRAME, 2, List.of(), Map.of(PLATE, 4), Map.of(PLATE, 10),
+                RecipeTreeNode.fromStock(FRAME, 2, false));
+        var items = new java.util.HashMap<>(Map.of(PLATE, 10, unrelated, 2));
+        stock.capture(items);
+        items.put(unrelated, 99);
+        // 纯固体库存比较不依赖 Forge 启动器，单跑时也不加载 GT 的通用流体单元。
+        try (var cells = org.mockito.Mockito.mockStatic(com.gtnhrts.production.recipe.ItemKeyAdapter.class)) {
+            assertFalse(stock.changed(plan, items));
+            items.put(PLATE, 4);
+            assertFalse(stock.changed(plan, items));
+            items.put(PLATE, 3);
+            assertTrue(stock.changed(plan, items));
+        }
+    }
+
+    @Test void successiveAmountsKeepTheDiagramButOnlyTheLastResultCanStart() {
+        tree.open(draft);
+        var initial = ready(FRAME, 2);
+        checks.get(0).complete(initial);
+        tree.count(16);
+        assertSame(initial, tree.displayPlan());
+        assertNull(tree.plan());
+        tree.count(32);
+        assertTrue(checks.get(1).isCancelled());
+        assertSame(initial, tree.displayPlan());
+        assertEquals(-1, tree.confirm(true));
+        assertFalse(tree.acceptsChoice(draft, initial, FRAME));
+        var resolved = ready(FRAME, 32);
+        checks.get(2).complete(resolved);
+        assertSame(resolved, tree.displayPlan());
+        assertSame(resolved, tree.plan());
+    }
+
+    @Test void savingDisplayedMethodKeepsTheChoiceMenuWhileTheDraftIsRechecked() {
+        tree.open(draft);
+        var displayed = ready(FRAME, 2);
+        checks.get(0).complete(displayed);
+        tree.refresh(displayed);
+        assertTrue(tree.pending());
+        assertNull(tree.plan());
+        assertSame(displayed, tree.displayPlan());
+        assertTrue(tree.acceptsChoice(draft, displayed, FRAME));
+        var updated = ready(FRAME, 2);
+        checks.get(1).complete(updated);
+        assertSame(updated, tree.plan());
     }
 
     @Test void quantityChangeRetiresTheOldPlanAndChecksTheExactNewTargetAndAmount() {

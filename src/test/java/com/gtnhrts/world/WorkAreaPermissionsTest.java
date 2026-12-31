@@ -1,5 +1,6 @@
 package com.gtnhrts.world;
 
+import com.gtnhrts.navigation.FlightZone;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.world.StorageAccessConfig.Access;
 import com.gtnhrts.world.StorageAccessConfig.AreaScope;
@@ -34,16 +35,16 @@ class WorkAreaPermissionsTest {
         var file = folder.resolve("area.properties").toFile();
         var config = StorageAccessConfig.createIsolatedForTest(file);
         config.addWorkArea("shop", AreaScope.BOTH, a, b);
-        assertTrue(config.toggleNoFlight(config.getWorkAreas().get(0)));
+        assertTrue(config.changeFlightZone(null, FlightZone.fromGround("shop", a, b, 5)));
         config.setPreferred(a, true);
         config.setTransferMode(a, TransferMode.FETCH_ONLY);
         var saved = StorageAccessConfig.createIsolatedForTest(file);
         assertTrue(saved.preferred(a));
         assertFalse(saved.canPutDirectly(a));
-        assertTrue(saved.noFlightAt(b));
-        assertFalse(saved.noFlightAt(c));
+        assertTrue(FlightZone.contains(saved.flightZones(), b.x, b.y, b.z));
+        assertFalse(FlightZone.contains(saved.flightZones(), c.x, c.y, c.z));
         saved.updateWorkArea(saved.getWorkAreas().get(0), AreaScope.BOTH, false);
-        assertFalse(saved.noFlightAt(b));
+        assertTrue(FlightZone.contains(saved.flightZones(), b.x, b.y, b.z));
     }
 
     @Test void prefersAnEligibleStorageForFetchingAndDepositEvenWhenAnotherIsCloser() {
@@ -136,6 +137,11 @@ class WorkAreaPermissionsTest {
         assertTrue(rules.isPublicStationPermitted(wired, a));
         rules.setMachineRule(b, MachineRule.DEFAULT);
         rules.setTransferMode(b, TransferMode.FETCH_ONLY);
+        assertTrue(rules.isPublicStationPermitted(grid, a));
+        assertFalse(rules.isStorageWritable(b, a));
+        rules.setTransferMode(b, TransferMode.DEPOSIT_ONLY);
+        assertFalse(rules.isPublicStationPermitted(grid, a));
+        rules.setTransferMode(b, TransferMode.DISABLED);
         assertFalse(rules.isPublicStationPermitted(grid, a));
         var portable = WorldStation.aeTerminal(WorldStation.AE2_WIRELESS_POS, "WCT", true).craftingView();
         rules.setFilterMode(StorageFilterMode.WHITELIST);
@@ -242,7 +248,9 @@ class WorkAreaPermissionsTest {
     void demolitionRemovesOnlyExplicitAllowEntriesInOneSave(@TempDir Path dir) {
         var path = dir.resolve("demolition.properties").toFile();
         var rules = StorageAccessConfig.createIsolatedForTest(path);
+        assertFalse(rules.hasWhitelistBlocks());
         rules.setMachineRule(a, MachineRule.WHITELIST);
+        assertTrue(rules.hasWhitelistBlocks());
         rules.renameMark(MarkList.MACHINE_ALLOW, a, null, "旧机器");
         rules.addMachineRegion(MachineRule.WHITELIST, "车间", a, b);
         rules.addWhitelistBlock(a);
@@ -256,6 +264,7 @@ class WorkAreaPermissionsTest {
         assertTrue(rules.reconcileWhitelist(pos -> EMPTY).isEmpty());
         assertTrue(rules.reconcileWhitelist(pos -> EMPTY).isEmpty());
         assertEquals(Set.of(a, c), rules.reconcileWhitelist(pos -> EMPTY));
+        assertFalse(rules.hasWhitelistBlocks(), "Regions alone require no demolition probes");
         assertEquals(before + 1, rules.getRevision());
         rules.loadFromFile(path);
         assertTrue(rules.getWhitelistPositions().isEmpty());

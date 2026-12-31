@@ -2,6 +2,7 @@ package com.gtnhrts.dev;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.client.UnattendedMouse;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
@@ -84,7 +85,8 @@ public final class UiPerfBenchmarkHarness {
         Minecraft mc = Minecraft.getMinecraft();
         File trigger = mc != null ? new File(mc.mcDataDir, "gtnhrts-ui-perf.trigger") : null;
         boolean enabled = Boolean.getBoolean("gtnhrts.uiPerfBench") || (trigger != null && trigger.exists());
-        if (!enabled) return false;
+        if (!enabled || mc == null) return false;
+        UnattendedMouse.install(mc);
         GtnhRtsMod.LOG.info("[UI-PERF] Live UI Performance Benchmark Harness ENABLED.");
         FMLCommonHandler.instance().bus().register(new UiPerfBenchmarkHarness());
         return true;
@@ -96,7 +98,6 @@ public final class UiPerfBenchmarkHarness {
             @Override
             public void run() {
                 RtsConfig.showHud = false;
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(null);
             }
         }));
@@ -106,7 +107,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiIslandStyle = RtsDynamicIsland.STYLE_LIQUID_GLASS;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(null);
             }
         }));
@@ -117,7 +117,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsConfig.uiIslandStyle = RtsDynamicIsland.STYLE_LIQUID_GLASS;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME));
             }
         }));
@@ -128,7 +127,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsConfig.uiIslandStyle = RtsDynamicIsland.STYLE_LIQUID_GLASS;
                 RtsTheme.select("trm-light");
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME));
             }
         }));
@@ -138,7 +136,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.SPECIAL));
             }
         }));
@@ -148,7 +145,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING));
             }
         }));
@@ -158,7 +154,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.AI));
             }
         }));
@@ -168,21 +163,9 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 LiquidCommanderScreen scr = new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME);
                 scr.openSettingsModal();
                 mc.displayGuiScreen(scr);
-            }
-        }));
-        scenarios.add(new Scenario("S9_ISLAND_EXPANDED", "HUD TRM-UI 深色灵动岛 · 展开控制卡", "ui_perf_08_trm_dark_island_expanded.png", new Runnable() {
-            @Override
-            public void run() {
-                RtsConfig.showHud = true;
-                RtsConfig.uiShowNeiSidebars = true;
-                RtsConfig.uiIslandStyle = RtsDynamicIsland.STYLE_LIQUID_GLASS;
-                RtsTheme.select("trm-dark");
-                mc.displayGuiScreen(null);
-                RtsDynamicIsland.get().setExpanded(true);
             }
         }));
         scenarios.add(new Scenario("S10_CONSOLE_TRM_LIGHT_WIDE", "控制台 · TRM-UI 浅色 隐藏NEI宽屏居中模式", "ui_perf_09_trm_light_wide.png", new Runnable() {
@@ -192,7 +175,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.uiShowNeiSidebars = false;
                 RtsConfig.uiIslandStyle = RtsDynamicIsland.STYLE_LIQUID_GLASS;
                 RtsTheme.select("trm-light");
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME));
             }
         }));
@@ -202,7 +184,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 LiquidCommanderScreen scr = new LiquidCommanderScreen(LiquidCommanderScreen.Route.ORESIM);
                 scr.openOreSimSubTab("cracker");
                 mc.displayGuiScreen(scr);
@@ -214,7 +195,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.TINKERS));
             }
         }));
@@ -224,7 +204,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.BLUEPRINTS));
             }
         }));
@@ -234,7 +213,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 com.gtnhrts.building.topdown.client.controller.ClientRtsController ctrl =
                         com.gtnhrts.building.topdown.client.controller.ClientRtsController.get();
                 mc.displayGuiScreen(new com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen(ctrl));
@@ -246,7 +224,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 com.gtnhrts.building.topdown.client.controller.ClientRtsController ctrl =
                         com.gtnhrts.building.topdown.client.controller.ClientRtsController.get();
                 com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen bs =
@@ -261,7 +238,6 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.showHud = true;
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
-                RtsDynamicIsland.get().setExpanded(false);
                 com.gtnhrts.building.topdown.client.controller.ClientRtsController ctrl =
                         com.gtnhrts.building.topdown.client.controller.ClientRtsController.get();
                 com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen bs =

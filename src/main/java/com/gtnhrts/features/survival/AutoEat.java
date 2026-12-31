@@ -3,7 +3,7 @@ package com.gtnhrts.features.survival;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;

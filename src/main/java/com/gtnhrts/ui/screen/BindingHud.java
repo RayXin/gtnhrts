@@ -66,7 +66,13 @@ final class BindingHud {
         var p = CommanderSkin.palette();
         var modes = draft == null ? List.<Mode>of() : draft.availableModes();
         var io = draft != null ? null : selection.draft.machineIo;
-        var hints = draft != null && draft.openOnPick() ? machinePickHints()
+        var hints = draft != null && draft.flightZone() ? List.of(
+                new Hint(zhEn("左键", "LMB"), zhEn("点选", "Pick")),
+                new Hint(zhEn("右键", "RMB"), zhEn("撤销", "Undo")),
+                new Hint(zhEn("滚轮", "Wheel"), zhEn("高度", "Height")),
+                new Hint("Tab", zhEn("俯视", "Overhead")),
+                new Hint("Enter", zhEn("保存", "Save")), new Hint("Esc", zhEn("取消", "Cancel")))
+                : draft != null && draft.openOnPick() ? machinePickHints()
                 : shortcuts(draft != null, modes.size() > 1 || io != null, draft != null && draft.selecting());
         var font = RtsTrueTypeFont.bold(11);
         int keyWidth = rowWidth(hints, font);
@@ -89,6 +95,9 @@ final class BindingHud {
         var prompt = RtsTrueTypeFont.bold(12);
         var info = RtsTrueTypeFont.regular(11.5f);
         String instruction = draft == null ? selection.prompt() : hint(draft);
+        if (draft != null ? draft.area.isReady() : selection.area.isReady()
+                && selection.draft.kind != com.gtnhrts.api.ui.RegionDrawDraft.TargetKind.CROP_FARM)
+            instruction = zhEn("中键输入高度 · 滚轮调顶 · Shift+滚轮调底", "MMB height · Wheel top · Shift+wheel base");
         if (io != null) {
             if (io.ready()) instruction = zhEn("核对三个位置", "Check all three positions");
             for (var point : POINTS) {
@@ -129,11 +138,13 @@ final class BindingHud {
     }
 
     static Icon icon(UnifiedBindDraft draft) {
+        if (draft.flightZone()) return Icon.BAN;
         return switch (draft.mode()) {
             case REMOVE -> Icon.BAN;
             case RESTORE -> Icon.RESUME;
             case IO_INPUT -> Icon.DOWNLOAD;
             case IO_OUTPUT -> Icon.SEND;
+            case IO_BUFFER -> Icon.LOCK;
             default -> switch (draft.context()) {
                 case MACHINES -> Icon.CUBE_3D;
                 case STORAGE -> Icon.STORAGE;
@@ -154,6 +165,9 @@ final class BindingHud {
     static String summary(UnifiedBindDraft draft) {
         if (draft.context() == UnifiedBindDraft.Context.MULTIBLOCK && draft.mbPorts().isEmpty()) {
             return zhEn("已选控制器 ×", "Selected controllers ×") + draft.mbControllers().size();
+        }
+        if (draft.flightZone() && !draft.area.isReady() && WorldBinding.get().overheadDraft() == null) {
+            return zhEn("底面跟随地面，顶面以上仍可飞行", "Only the highlighted volume blocks flight");
         }
         return draft.summaryLine();
     }

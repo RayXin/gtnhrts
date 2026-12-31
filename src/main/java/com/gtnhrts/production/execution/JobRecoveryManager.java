@@ -1,6 +1,8 @@
 package com.gtnhrts.production.execution;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.compat.tinkers.TinkersUpgrade;
+import com.gtnhrts.interaction.click.ClickPrediction;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
@@ -13,10 +15,13 @@ import com.gtnhrts.production.recipe.ToolReplacement;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageCacheStore;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -81,9 +86,98 @@ public final class JobRecoveryManager {
         }
     }
 
+    /** 只有独立出液口的实收能佐证这批共用总线上的副产物。旧快照没有这项证据。 */
+    public record BlastOutput(BlockPos3 bus, BlockPos3 drain, String fluid, int remainingMb, ItemKey item, int count) {
+        public BlastOutput received(int mb) {
+            return mb > remainingMb ? null : new BlastOutput(bus, drain, fluid, remainingMb - mb, item, count);
+        }
+
+        public BlastOutput collected(int amount) {
+            return amount >= count ? null : new BlastOutput(bus, drain, fluid, remainingMb, item, count - amount);
+        }
+
+        static BlastOutput pending(ActiveMachineRun run) {
+            var group = run.parallel;
+            if (group == null || !run.assignedStation.isBlastFurnace() || !run.stage.recipe.primaryFluidInTank()
+                    || run.boundLine != null
+                    || group.buses.size() != 1 || !run.loadedBusItems.containsKey(group.buses.get(0))
+                    || group.hatches.size() != 1 || run.remainingFluidsToLoad.size() != 1
+                    || group.outputs.size() != 1 || group.outputBuses.size() != 1) return null;
+            var bus = group.outputBuses.get(0);
+            var drain = group.outputs.get(0);
+            var extras = run.expectedSolidByproducts();
+            if (!run.uncontestedOutput(bus) || !run.externalOutputPorts.contains(bus)
+                    || run.externalOutputPorts.contains(drain) || extras.size() != 1
+                    || run.isComplete() && !run.pendingOutputBuses().containsKey(bus)) return null;
+            int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
+                    run.stage.batches, run.stage.consumedInputs, run.remainingItemsToLoad, run.remainingFluidsToLoad);
+            var item = extras.keySet().iterator().next();
+            int count = extras.get(item) / run.stage.batches * fed - run.receivedByproducts.getOrDefault(item, 0);
+            int gas = run.primaryPerBatch() * fed - run.collectedOutput;
+            return count > 0 && gas >= 0 ? new BlastOutput(bus, drain, run.stage.recipe.primaryOutput.getFluidName(),
+                    gas, item, count) : null;
+        }
+    }
+
+    /** 原半罐只认对应入口。实收归位后，同一工序的另一口可接着用这只罐。 */
+    public record OxygenTanks(int stage, String original, String reclaimed, int keep, Map<ItemKey, Integer> reserved) {
+        private static String identity(ItemStack stack) {
+            if (stack == null || stack.stackSize != 1) return "";
+            var kind = RecoverySnapshot.CellKind.of(stack, ItemKey.fluid("oxygen"));
+            return kind == null ? "" : kind.id + "@" + kind.damage + ":" + kind.amount + ":" + kind.tags;
+        }
+
+        private boolean owns(String id) {
+            return !id.isEmpty() && (id.equals(original) || id.equals(reclaimed));
+        }
+
+        public boolean matches(ItemStack stack) {
+            return (!original.isEmpty() || !reclaimed.isEmpty()) && owns(identity(stack));
+        }
+
+        private static OxygenTanks read(Properties p, int index) {
+            var value = p.getProperty("oxygenTanks." + index);
+            if (value == null) return null;
+            var row = value.split(",", -1);
+            if (row.length != 4) return null;
+            try {
+                int stage = Integer.parseInt(row[0]), keep = Integer.parseInt(row[1]);
+                if (stage < 0 || keep < 0) return null;
+                Map<ItemKey, Integer> reserved = new LinkedHashMap<>();
+                String prefix = "oxygenReserve." + index + ".";
+                for (String key : p.stringPropertyNames()) if (key.startsWith(prefix)) {
+                    var item = ItemKey.fromCanonicalKey(key.substring(prefix.length()));
+                    int count = Integer.parseInt(p.getProperty(key));
+                    if (item == null || count <= 0) return null;
+                    reserved.put(item, count);
+                }
+                return new OxygenTanks(stage, row[2], row[3], keep, Map.copyOf(reserved));
+            } catch (NumberFormatException ignored) {
+                return null; // 可选原罐凭据不可用时，仍可用空罐回收。
+            }
+        }
+    }
+
     /** 输入槽的归属证据。只按本次确认注入的上限回收，保留管道及投料前的存量。 */
     public record FluidBalance(BlockPos3 port, BlockPos3 controller, int meta, String fluid,
-                               int initial, int poured, int due, String lineId, SharedReturn shared) {
+                               int initial, int poured, int due, String lineId, SharedReturn shared, BlastOutput blast,
+                               int oxygenPerBatch, OxygenTanks tanks) {
+        public FluidBalance(BlockPos3 port, BlockPos3 controller, int meta, String fluid,
+                            int initial, int poured, int due, String lineId, SharedReturn shared, BlastOutput blast,
+                            int oxygenPerBatch) {
+            this(port, controller, meta, fluid, initial, poured, due, lineId, shared, blast, oxygenPerBatch, null);
+        }
+
+        public FluidBalance(BlockPos3 port, BlockPos3 controller, int meta, String fluid,
+                            int initial, int poured, int due, String lineId, SharedReturn shared, BlastOutput blast) {
+            this(port, controller, meta, fluid, initial, poured, due, lineId, shared, blast, 0);
+        }
+
+        public FluidBalance(BlockPos3 port, BlockPos3 controller, int meta, String fluid,
+                            int initial, int poured, int due, String lineId, SharedReturn shared) {
+            this(port, controller, meta, fluid, initial, poured, due, lineId, shared, null);
+        }
+
         public FluidBalance(BlockPos3 port, BlockPos3 controller, int meta, String fluid,
                             int initial, int poured, int due) {
             this(port, controller, meta, fluid, initial, poured, due, "", null);
@@ -98,20 +192,56 @@ public final class JobRecoveryManager {
 
         public boolean canReclaim(int now) {
             if (initial != 0 || now <= 0 || now > poured) return false;
-            return shared == null ? due <= 0 || now == due
+            return shared == null ? port.equals(controller) || due <= 0 || now == due
                     : now <= shared.remaining && (poured - now) % shared.perBatch == 0;
+        }
+
+        /** 只有新快照里已完工的独立高炉输入口有这项证据。旧记录继续按原量核对。 */
+        public FluidBalance afterConsumption(int live) {
+            if (oxygenPerBatch <= 0 || live >= due || initial != 0 || !fluid.equals("oxygen")
+                    || !lineId.isEmpty() || shared != null || new FluidDelivery(oxygenPerBatch, true)
+                    .extraBatches(due, live) < 0) return this;
+            return received(due - live);
         }
 
         private FluidBalance withShared(SharedReturn value) {
             return new FluidBalance(port, controller, meta, fluid, initial, poured, due, lineId, value);
         }
 
+        public FluidBalance withBlastOutput(BlastOutput value) {
+            return new FluidBalance(port, controller, meta, fluid, initial, poured, due, lineId, shared, value,
+                    oxygenPerBatch, tanks);
+        }
+
+        /** 仅在原单机唯一的输入槽稳定为空时结清。没有回收实物，不计入收货。 */
+        public FluidBalance emptyInput(BlockPos3 pos, WorldStation owner) {
+            if (!pending() || shared != null || initial != 0 || !port.equals(controller)
+                    || !matches(pos, owner, fluid) || owner.type != StationType.GT_SINGLEBLOCK) return this;
+            return new FluidBalance(port, controller, meta, fluid, initial, 0, 0, lineId, null);
+        }
+
         public FluidBalance received(int amount) {
-            if (amount <= 0 || amount > poured || due > 0 && amount > due)
+            boolean single = shared == null && initial == 0 && port.equals(controller);
+            if (amount <= 0 || amount > poured || !single && due > 0 && amount > due)
                 throw new IllegalArgumentException("Invalid recovery amount");
             var next = shared == null ? null : new SharedReturn(shared.stage, shared.perBatch, shared.remaining - amount);
-            return new FluidBalance(port, controller, meta, fluid, initial, due == amount ? 0 : poured - amount,
-                    Math.max(0, due - amount), lineId, next);
+            return new FluidBalance(port, controller, meta, fluid, initial, !single && due == amount ? 0 : poured - amount,
+                    Math.max(0, due - amount), lineId, next, blast, oxygenPerBatch, due > amount ? tanks : null);
+        }
+
+        public void carryOxygenTank(List<FluidBalance> balances, ItemStack source, ItemStack returned) {
+            if (tanks == null || returned == null) return;
+            var prior = OxygenTanks.identity(source);
+            if (!tanks.owns(prior) && !ItemKeyAdapter.isEmptyFluidContainer(source)) return;
+            String id = OxygenTanks.identity(returned);
+            for (int i = 0; i < balances.size(); i++) {
+                var b = balances.get(i);
+                if (b.tanks == null || b.tanks.stage != tanks.stage || b.due <= 0) continue;
+                String original = b.port.equals(port) && b.tanks.original.equals(prior) ? "" : b.tanks.original;
+                var next = new OxygenTanks(tanks.stage, original, id, b.tanks.keep, b.tanks.reserved);
+                balances.set(i, new FluidBalance(b.port, b.controller, b.meta, b.fluid, b.initial, b.poured,
+                        b.due, b.lineId, b.shared, b.blast, b.oxygenPerBatch, next));
+            }
         }
 
         public void settle(List<FluidBalance> balances, int amount) {
@@ -128,6 +258,10 @@ public final class JobRecoveryManager {
     }
 
     static List<FluidBalance> balances(List<ActiveMachineRun> runs) {
+        return balances(runs, Map.of());
+    }
+
+    private static List<FluidBalance> balances(List<ActiveMachineRun> runs, Map<ItemKey, Integer> reserved) {
         List<FluidBalance> out = new ArrayList<>();
         for (var run : runs) {
             if (run == null || run.assignedStation == null || run.checkingOldOutputs
@@ -135,6 +269,7 @@ public final class JobRecoveryManager {
             var machine = run.assignedStation;
             String line = run.boundLine == null ? "" : run.boundLine.id;
             if (run.isMultiblock()) {
+                var blast = BlastOutput.pending(run);
                 run.pouredHatchFluids.forEach((pos, contents) -> {
                     var batch = run.parallel;
                     var owner = batch == null ? machine : batch.owner(pos);
@@ -143,11 +278,19 @@ public final class JobRecoveryManager {
                         int due = run.hatchReturns.at(pos).getOrDefault(name, 0);
                         var shared = batch != null && batch.sharedReturnMb() > 0 && name.equalsIgnoreCase(batch.sharedFluid())
                                 ? new SharedReturn(run.stage.stageIndex, batch.sharedBatchMb(), batch.sharedReturnMb()) : null;
-                        if ((run.isComplete() || !line.isEmpty()) && due == 0 && shared == null) return;
+                        if ((run.isComplete() || !line.isEmpty()) && due == 0 && shared == null && blast == null) return;
                         int limit = shared == null ? poured : poured - batch.receivedAt(pos);
+                        // 已收齐主产、只等共用总线的副产时，保留凭据不能重新取得已消耗的氧。
+                        if (blast != null && run.isComplete() && due == 0) limit = 0;
+                        int perBatch = run.isComplete() && run.splitOxygenReturn(pos, name)
+                                ? FluidDelivery.forInput(run.stage, name).perBatch() : 0;
+                        var tanks = perBatch <= 0 ? null : new OxygenTanks(run.stage.stageIndex,
+                                OxygenTanks.identity(run.partialHatchCarriers.get(pos)),
+                                OxygenTanks.identity(run.reclaimedOxygenTank),
+                                run.committedFluidDemandMb.getOrDefault("oxygen", 0), reserved);
                         out.add(new FluidBalance(pos, owner.pos, owner.metaTileId, name,
                                 run.initialHatchFluids.getOrDefault(pos, Map.of()).getOrDefault(name, 0),
-                                limit, due, line, shared));
+                                limit, due, line, shared, blast, perBatch, tanks));
                     });
                 });
             } else {
@@ -155,7 +298,7 @@ public final class JobRecoveryManager {
                     int due = run.returnDue(name);
                     if ((run.isComplete() || !line.isEmpty()) && due == 0) return;
                     out.add(new FluidBalance(machine.pos, machine.pos, machine.metaTileId, name,
-                            run.getInitialStandingInputFluidMb(name), poured, due, line, null));
+                            run.getInitialStandingInputFluidMb(name), run.outstandingPour(name), due, line, null));
                 });
             }
         }
@@ -171,6 +314,15 @@ public final class JobRecoveryManager {
         public final String entryId;
         public final int baselineInvCount;
         public final boolean queueMode;
+        private final boolean sharedInventory;
+        final OrderIntermediates intermediates;
+        private OrderTransfers transfers = new OrderTransfers();
+        public OrderTransfers transfers() { return transfers; }
+        private RecoverySnapshot keepTransfers(RecoverySnapshot next) {
+            next.transfers = transfers;
+            next.lineWorld = lineWorld;
+            return next;
+        }
         public final List<BlockPos3> inFlightMachines;
         public final long savedAtMs;
         /** null 仅供兼容没有保存钉选的旧快照；空表表示本单启动时未钉选。 */
@@ -180,6 +332,213 @@ public final class JobRecoveryManager {
         public final Map<String, String> committedRecipes;
         /** Live receipts refer to this world's actual containers. Never reconstruct them from a disk snapshot. */
         final transient OrderStorageReturns returns;
+
+        // 只有本世界的在途派工可开原输出口。每趟记下出发时的缺口，空跑不能触发连续开窗。
+        private transient Object lineWorld;
+        boolean liveIn(Minecraft mc) { return lineWorld != null && lineWorld == mc.theWorld; }
+        private record LineVisit(ItemKey item, int missing, int emptyVisits) {}
+        private transient Map<ActiveMachineRun, LineVisit> lineRuns = Map.of();
+
+        // 只对照原配方的实物，不从存档构造物品。普通固定单元没有标签，定量单元还要核对装量和完整 NBT。
+        private record CellKind(String id, int damage, int amount, String tags) {
+            static CellKind of(ItemStack stack, ItemKey target) {
+                if (stack == null || stack.getItem() == null) return null;
+                try {
+                    String id = ItemKeyAdapter.getCachedRegistryId(stack.getItem());
+                    if (id.isBlank() || id.startsWith("item:")) return null; // 数字编号不能跨启动使用
+                    var fluid = ItemKeyAdapter.getContainedFluid(stack);
+                    if (fluid == null || fluid.amount <= 0 || !target.getFluidName().equalsIgnoreCase(fluid.getFluid().getName()))
+                        return null;
+                    String tags = "-";
+                    if (stack.hasTagCompound() && !stack.getTagCompound().hasNoTags()) {
+                        tags = TinkersUpgrade.fingerprint(stack);
+                        if (tags.isEmpty()) return null;
+                    }
+                    return new CellKind(id, stack.getItemDamage(), fluid.amount, tags);
+                } catch (RuntimeException | LinkageError unavailable) {
+                    return null;
+                }
+            }
+        }
+
+        private record CellOutput(TileEntity tile, ItemStack sample, String machine, int meta, CellKind kind,
+                                  ItemKey fluid, int remaining) {
+            boolean matches(WorldStation station, BlockPos3 pos) {
+                return station != null && station.type == StationType.GT_SINGLEBLOCK && pos.equals(station.pos)
+                        && meta == station.metaTileId && machine.equals(station.machineId);
+            }
+        }
+        private transient Map<BlockPos3, CellOutput> cellOutputs = Map.of();
+
+        private boolean tracksCells(ItemKey fluid) {
+            return fluid.isFluid() && (fluid.equals(target)
+                    || intermediates.items().containsKey(fluid) && !ProductionQueue.useStock(recipePins, fluid));
+        }
+
+        private Map<BlockPos3, String> cellProgress() {
+            if (cellOutputs.isEmpty()) return Map.of();
+            var progress = new LinkedHashMap<BlockPos3, String>();
+            cellOutputs.forEach((pos, out) -> {
+                if (out.kind != null && out.meta > 0 && !out.machine.isBlank())
+                    progress.put(pos, out.remaining + "," + out.meta + "," + out.machine + "," + out.kind.damage
+                            + "," + out.kind.amount + "," + out.kind.tags + "," + out.kind.id
+                            + (out.fluid.equals(target) ? "" : "," + out.fluid.getFluidName()));
+            });
+            return progress;
+        }
+
+        private void readCells(Properties p) {
+            for (var pos : inFlightMachines) {
+                String raw = p.getProperty(cellKey(pos));
+                if (raw == null) continue;
+                try {
+                    var row = raw.split(",", 8);
+                    if (row.length < 7 || row[2].isBlank() || row[6].isBlank()) continue;
+                    // 旧凭证只有七列，始终属于订单目标。中间料另存派工时的主产物流体。
+                    var fluid = row.length == 7 ? target : ItemKey.fluid(row[7]);
+                    if (!tracksCells(fluid)) continue;
+                    int remaining = Integer.parseInt(row[0]), meta = Integer.parseInt(row[1]);
+                    var kind = new CellKind(row[6], Integer.parseInt(row[3]), Integer.parseInt(row[4]), row[5]);
+                    if (remaining < 0 || meta <= 0 || kind.damage < 0 || kind.amount <= 0
+                            || !kind.tags.matches("-|[0-9a-f]{64}")) continue;
+                    if (cellOutputs.isEmpty()) cellOutputs = new LinkedHashMap<>();
+                    cellOutputs.put(pos, new CellOutput(null, null, row[2], meta, kind, fluid, remaining));
+                } catch (NumberFormatException ignored) {
+                    // 可选凭证损坏不影响原订单和其他机器。
+                }
+            }
+        }
+
+        private static String cellKey(BlockPos3 pos) {
+            return "cellOutput." + pos.x + "," + pos.y + "," + pos.z;
+        }
+
+        private RecoverySnapshot keepCells(RecoverySnapshot next) {
+            next.cellOutputs = cellOutputs;
+            next.transfers = transfers;
+            next.lineRuns = lineRuns;
+            next.lineWorld = lineWorld;
+            return next;
+        }
+
+        public boolean expectsCells(BlockPos3 pos, TileEntity tile) {
+            var output = cellOutputs.get(pos);
+            if (output == null || tile == null || tile.isInvalid()) return false;
+            if (output.tile != null) return output.tile == tile;
+            // 读档后第一次收货核对实际机型，随后仍只认这一台实体。余额归零也不能改计同名液槽。
+            if (!output.matches(GtMachineInspector.inspectTileEntity(tile, pos), pos)) return false;
+            cellOutputs.put(pos, new CellOutput(tile, null, output.machine, output.meta, output.kind,
+                    output.fluid, output.remaining));
+            return true;
+        }
+
+        public ItemKey cellFluid(BlockPos3 pos, TileEntity tile) {
+            return expectsCells(pos, tile) ? cellOutputs.get(pos).fluid : null;
+        }
+
+        public int receiveCells(BlockPos3 pos, TileEntity tile, ItemStack stack, int units) {
+            var output = cellOutputs.get(pos);
+            if (output == null || tile == null || output.tile != tile || units <= 0 || output.remaining <= 0) return 0;
+            if (output.sample != null && !ClickPrediction.sameKind(output.sample, stack)) return 0;
+            if (output.kind != null && !output.kind.equals(CellKind.of(stack, output.fluid))) return 0;
+            int received = Math.min(output.remaining, units);
+            cellOutputs.put(pos, new CellOutput(tile, output.sample, output.machine, output.meta, output.kind,
+                    output.fluid, output.remaining - received));
+            return received;
+        }
+
+        public boolean awaitsDelivery() { return !pendingDeliveries.isEmpty(); }
+
+        public String deliverySummary() {
+            return pendingDeliveries.stream().map(d -> d.line + " · " + d.item.displayName + " ×" + d.quantity)
+                    .collect(java.util.stream.Collectors.joining(" / "));
+        }
+
+        ActiveMachineRun liveOutput(Minecraft mc, Delivery delivery, BlockPos3 pos) {
+            if (!liveIn(mc) || !pendingDeliveries.contains(delivery)) return null;
+            for (var run : lineRuns.keySet()) {
+                if (!canCollect(run, delivery)
+                        || com.gtnhrts.production.lines.ProductionLineStore.get().getLine(run.boundLine.id) != run.boundLine)
+                    continue;
+                var access = com.gtnhrts.world.StorageAccessConfig.get();
+                var host = run.baselineOutputHosts.get(pos);
+                if (host == null || host.link() == null || !access.isLinePermitted(run.boundLine)
+                        || !access.isLinePortPermitted(run.boundLine, pos)
+                        || !host.matches(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z), mc.getNetHandler())
+                        || run.boundLine.findOutputPortsFor(delivery.item).stream().noneMatch(p -> p.pos.equals(pos))) continue;
+                return run;
+            }
+            return null;
+        }
+
+        // Only the accepted change at this same output above its preload floor can reduce a live run.
+        ActiveMachineRun manualPickup(Minecraft mc, Delivery delivery, BlockPos3 pos, int before, int after, int gain) {
+            if (gain <= 0 || before - after != gain || gain > delivery.quantity) return null;
+            var run = liveOutput(mc, delivery, pos);
+            if (run == null) return null;
+            boolean primary = run.stage.recipe.primaryOutput.equals(delivery.item);
+            var baseline = primary ? run.baselineOutputSnapshot : run.lineBaselines.get(delivery.item);
+            if (!baseline.containsKey(pos) || after < baseline.get(pos)) return null;
+            if (primary) run.collectedOutput += gain;
+            else run.lineExtras.merge(delivery.item, gain, JobRecoveryManager::add);
+            // An older snapshot can be queried before the next checkpoint. Only a witnessed pickup
+            // authorizes narrowing that snapshot's first visit.
+            lineRuns.put(run, new LineVisit(delivery.item, delivery.quantity, -1));
+            return run;
+        }
+
+        ActiveMachineRun nextPickup(Minecraft mc, Delivery delivery, int missing) {
+            if (mc.theWorld == null || mc.theWorld != lineWorld || missing <= 0 || missing > delivery.quantity
+                    || !delivery.stored.isEmpty()) return null;
+            for (var entry : lineRuns.entrySet()) {
+                var run = entry.getKey();
+                var previous = entry.getValue();
+                if (previous != null && !previous.item.equals(delivery.item)) previous = null;
+                if (previous == null && missing != delivery.quantity) continue;
+                boolean eligible = canCollect(run, delivery, missing);
+                if (!eligible || com.gtnhrts.production.lines.ProductionLineStore.get().getLine(run.boundLine.id) != run.boundLine)
+                    continue;
+                // 只有原输出口且已确认收货和背包缺口同步减少时才续收，重连后的旧记录不能授权点击。
+                if (previous != null && previous.emptyVisits >= 0) {
+                    if (!run.boundLine.findOutputPortsFor(delivery.item).stream().allMatch(port -> {
+                        var host = run.baselineOutputHosts.get(port.pos);
+                        return host != null && host.link() != null && host.link() == mc.getNetHandler()
+                                && (host.barrel() != null || run.oversizedOutputs.contains(port.pos)
+                                && host.matches(mc.theWorld.getTileEntity(
+                                        port.pos.x, port.pos.y, port.pos.z), mc.getNetHandler()));
+                    })) continue;
+                    if (previous.missing > 0 && missing >= previous.missing) {
+                        // 只有动作确实空跑结束，才允许下次手动继续。本次仍返回待收，不能自动循环。
+                        if (previous.missing == missing && run.emptyCollectVisits > previous.emptyVisits)
+                            entry.setValue(new LineVisit(delivery.item, 0, run.emptyCollectVisits));
+                        return null;
+                    }
+                }
+                entry.setValue(new LineVisit(delivery.item, missing, run.emptyCollectVisits));
+                return run;
+            }
+            return null;
+        }
+
+        static boolean canCollect(ActiveMachineRun run, Delivery delivery) {
+            return canCollect(run, delivery, delivery.quantity);
+        }
+
+        private static boolean canCollect(ActiveMachineRun run, Delivery delivery, int missing) {
+            if (run.boundLine == null || !run.loadedOnce || run.checkingOldOutputs
+                    || run.interruptedTransfer != null || run.outputDrainReceipt != null
+                    || !(run.usesExternalOutput() || run.boundLine.mode == ProductionLine.Mode.BLACK_BOX)) return false;
+            var ports = run.boundLine.findOutputPortsFor(delivery.item);
+            if (ports.isEmpty()) return false;
+            if (run.stage.recipe.primaryOutput.equals(delivery.item)) return outstandingOutput(run) == missing
+                    && ports.stream().allMatch(p -> run.baselineOutputSnapshot.containsKey(p.pos));
+            var baseline = run.lineBaselines.get(delivery.item);
+            if (!run.collectsExtra(delivery.item) || baseline == null
+                    || !ports.stream().allMatch(p -> baseline.containsKey(p.pos))) return false;
+            for (var extra : run.stage.recipe.extraOutputs) if (extra.item.equals(delivery.item))
+                return (long) run.batchesAvailableForHarvest() * extra.count - run.lineExtras.getOrDefault(delivery.item, 0) == missing;
+            return false;
+        }
 
         public RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount,
                                 boolean queueMode, List<BlockPos3> inFlightMachines, long savedAtMs) {
@@ -222,14 +581,16 @@ public final class JobRecoveryManager {
                                  int confirmedOutput, List<Delivery> pendingDeliveries, List<FluidBalance> balances) {
             this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, recipePins,
                     confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries, balances,
-                    new OrderStorageReturns());
+                    new OrderStorageReturns(), false, OrderIntermediates.EMPTY);
         }
 
         private RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
                                  List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
                                  Map<String, String> confirmedRecipes, Map<String, String> committedRecipes, String entryId,
                                  int confirmedOutput, List<Delivery> pendingDeliveries, List<FluidBalance> balances,
-                                 OrderStorageReturns returns) {
+                                 OrderStorageReturns returns, boolean sharedInventory, OrderIntermediates intermediates) {
+            this.intermediates = intermediates;
+            this.sharedInventory = sharedInventory;
             this.returns = returns;
             this.fluidBalances = List.copyOf(balances);
             // A player can lower and then raise the total while the last fed batch is coming out.
@@ -263,21 +624,37 @@ public final class JobRecoveryManager {
                                            Map<String, String> recipePins, Map<String, String> committedRecipes) {
             return new RecoverySnapshot(target, count, countTargetInInventory(mc, target), queueMode,
                     Collections.emptyList(), System.currentTimeMillis(), recipePins,
-                    Collections.emptyMap(), committedRecipes);
+                    Collections.emptyMap(), committedRecipes)
+                    .withIntermediates(OrderIntermediates.begin(target, recipePins, item -> countTargetInInventory(mc, item)));
+        }
+
+        RecoverySnapshot withIntermediates(OrderIntermediates value) {
+            if (value.equals(intermediates)) return this;
+            return keepCells(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines,
+                    savedAtMs, recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput,
+                    pendingDeliveries, fluidBalances, returns, sharedInventory, value));
+        }
+
+        /** 并行订单共用背包，只有本单的产物回执才能增加交付进度。 */
+        RecoverySnapshot sharingInventory() {
+            if (sharedInventory) return this;
+            return keepCells(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines,
+                    savedAtMs, recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput,
+                    pendingDeliveries, fluidBalances, returns, true, intermediates));
         }
 
         public RecoverySnapshot bind(String id) {
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines,
+            return keepTransfers(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines,
                     savedAtMs, recipePins, confirmedRecipes, committedRecipes, id, confirmedOutput, pendingDeliveries,
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory, intermediates));
         }
 
         RecoverySnapshot withPreviousOutput(int received) {
             if (received <= 0) return this;
             int baseline = (int) Math.min(Integer.MAX_VALUE, (long) baselineInvCount + received);
-            return new RecoverySnapshot(target, originalCount, baseline, queueMode, inFlightMachines, savedAtMs,
+            return keepTransfers(new RecoverySnapshot(target, originalCount, baseline, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory, intermediates));
         }
 
         /** 重规划只更新机器清单。初始库存和原订单数量必须始终成对保存。 */
@@ -287,9 +664,19 @@ public final class JobRecoveryManager {
 
         RecoverySnapshot checkpoint(boolean queueMode, List<BlockPos3> machines, long savedAtMs,
                                             Map<String, String> confirmed) {
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, machines, savedAtMs,
+            return keepTransfers(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, machines, savedAtMs,
                     recipePins, confirmed, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory, intermediates));
+        }
+
+        RecoverySnapshot retryChancedOutput(ItemKey output) {
+            if (output == null || ProductionQueue.lookupPinnedValue(recipePins, output) != null
+                    || ProductionQueue.stockOnly(recipePins, output)) return this;
+            var confirmed = new LinkedHashMap<>(confirmedRecipes);
+            var committed = new LinkedHashMap<>(committedRecipes);
+            confirmed.remove(output.canonicalKey());
+            committed.remove(output.canonicalKey());
+            return forEntry(originalCount, recipePins, confirmed, committed);
         }
 
         RecoverySnapshot forEntry(int requested, Map<String, String> pins) {
@@ -297,28 +684,75 @@ public final class JobRecoveryManager {
         }
 
         RecoverySnapshot forEntry(int requested, Map<String, String> pins, Map<String, String> committed) {
-            return new RecoverySnapshot(target, requested, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
-                    pins, confirmedRecipes, committed, entryId, confirmedOutput, pendingDeliveries,
-                    fluidBalances, returns);
+            return forEntry(requested, pins, confirmedRecipes, committed);
+        }
+
+        private RecoverySnapshot forEntry(int requested, Map<String, String> pins,
+                                          Map<String, String> confirmed, Map<String, String> committed) {
+            var resized = new RecoverySnapshot(target, requested, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    pins, confirmed, committed, entryId, confirmedOutput, pendingDeliveries,
+                    fluidBalances, returns, sharedInventory, intermediates);
+            resized.lineWorld = lineWorld;
+            resized.lineRuns = lineRuns;
+            return keepCells(resized);
         }
 
         RecoverySnapshot checkpointJob(Minecraft mc, boolean runningQueue, ProductionJob job) {
             var runs = job.recoveryRuns();
-            return checkpoint(runningQueue, collectInFlightPositions(runs), System.currentTimeMillis(),
+            // 收齐主产与结清仓室、借用工具是两个时刻。仍有余额的控制器必须保留。
+            var pendingRuns = runs.stream().filter(run -> !job.manualCompletion(run) && !job.isStageCompleted(run.stage.stageIndex)
+                    || run.hasFluidReturns() || !run.catalystsLoaded.isEmpty()
+                    || run.interruptedTransfer != null || run.outputDrainReceipt != null).toList();
+            if (mc != null) rememberLocations(pendingRuns);
+            var saved = checkpoint(runningQueue, collectInFlightPositions(pendingRuns), System.currentTimeMillis(),
                     job.getConfirmedRecipes()).withProgress(job.getPlan(), job::isStageCompleted, runs,
-                    item -> countTargetInInventory(mc, item), job.partialCraftItems());
+                    mc == null ? null : item -> countTargetInInventory(mc, item),
+                    job.partialCraftProduct(), job.partialCraftItems(), job.oxygenReturnReservations(runs),
+                    job.transfers().completedExtras(job.getPlan(), job::isStageCompleted));
+            var current = new OrderTransfers();
+            current.merge(job.transfers());
+            for (var run : pendingRuns) current.track(run);
+            current.merge(transfers);
+            saved.transfers = current;
+            if (mc != null) saved.lineWorld = mc.theWorld;
+            if (mc != null && saved.awaitsDelivery() && job.lineTransfersSettled()) {
+                saved.lineRuns = new LinkedHashMap<>();
+                for (var run : pendingRuns) if (run.boundLine != null) saved.lineRuns.put(run, null);
+            }
+            for (var run : runs) {
+                var fluid = run.stage.recipe.primaryOutput;
+                if (!tracksCells(fluid) || run.boundLine != null || run.checkingOldOutputs || !run.loadedOnce
+                        || run.assignedStation == null || run.assignedStation.type != StationType.GT_SINGLEBLOCK
+                        || run.stage.consumedInputs.isEmpty() || job.isStageCompleted(run.stage.stageIndex)) continue;
+                var sample = ItemKeyAdapter.primaryCell(run.stage.recipe);
+                if (sample == null) continue;
+                var station = run.assignedStation;
+                var pos = station.pos;
+                // 卸载时只能使用本次派工的控制器，不能去下一世界取同坐标的实体。
+                var tile = mc == null || mc.theWorld == null ? null : mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+                if (mc != null && (tile == null || tile.isInvalid())) continue;
+                var copy = sample.copy();
+                var kind = CellKind.of(copy, fluid);
+                if (tile == null && kind == null) continue;
+                if (saved.cellOutputs.isEmpty()) saved.cellOutputs = new LinkedHashMap<>();
+                saved.cellOutputs.put(pos, new CellOutput(tile, copy, station.machineId, station.metaTileId,
+                        kind, fluid, outstandingFedOutput(run)));
+            }
+            return saved;
         }
 
         RecoverySnapshot withProgress(ProductionPlan plan, java.util.function.IntPredicate completed,
                                       List<ActiveMachineRun> runs, java.util.function.ToIntFunction<ItemKey> inBag) {
-            return withProgress(plan, completed, runs, inBag, 0);
+            return withProgress(plan, completed, runs, inBag, null, 0, Map.of(), Map.of());
         }
 
         private RecoverySnapshot withProgress(ProductionPlan plan, java.util.function.IntPredicate completed,
                                               List<ActiveMachineRun> runs, java.util.function.ToIntFunction<ItemKey> inBag,
-                                              int partialCraft) {
+                                              ItemKey partialProduct, int partialCraft, Map<ItemKey, Integer> reserved,
+                                              Map<ItemKey, Integer> extras) {
             // 暂存期间工作台工序还未完成，但已确认的批次不能因卸货而丢失。
-            long received = Math.max(0L, (long) originalCount - plan.targetCount) + partialCraft;
+            long received = Math.max(0L, (long) originalCount - plan.targetCount)
+                    + (target.equals(partialProduct) ? partialCraft : 0);
             Map<ItemKey, Integer> outstanding = new LinkedHashMap<>();
             Map<ItemKey, String> lines = new LinkedHashMap<>();
             for (var stage : plan.stages) {
@@ -330,8 +764,9 @@ public final class JobRecoveryManager {
                 var item = run.stage.recipe.primaryOutput;
                 if (item.matches(target)) received += Math.max(0, Math.min(run.collectedOutput, run.stage.expectedOutputCount));
                 if (run.boundLine == null || run.boundLine.mode == ProductionLine.Mode.PASSIVE) continue;
-                if (run.boundLine.mode == ProductionLine.Mode.BLACK_BOX && !run.hasUntouchedInputs()) {
+                if (!run.hasUntouchedInputs()) {
                     for (var extra : run.stage.recipe.extraOutputs) {
+                        if (!run.collectsExtra(extra.item)) continue;
                         long remaining = (long) run.batchesAvailableForHarvest() * extra.count
                                 - run.lineExtras.getOrDefault(extra.item, 0);
                         if (remaining <= 0) continue;
@@ -346,30 +781,31 @@ public final class JobRecoveryManager {
             }
             List<Delivery> deliveries = new ArrayList<>();
             outstanding.forEach((item, count) -> deliveries.add(new Delivery(item,
-                    add(inBag.applyAsInt(item), count), count, lines.get(item))));
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+                    add(inBag == null ? 0 : inBag.applyAsInt(item), count), count, lines.get(item))));
+            return keepTransfers(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId,
                     (int) Math.max(confirmedOutput, Math.min(Integer.MAX_VALUE, received)),
-                    deliveries, balances(runs), returns);
+                    deliveries, balances(runs, reserved), returns, sharedInventory,
+                    intermediates.checkpoint(plan, completed, runs, inBag, partialProduct, partialCraft, extras)));
         }
 
         RecoverySnapshot withFluidBalances(List<FluidBalance> current) {
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+            return keepCells(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
-                    current, returns);
+                    current, returns, sharedInventory, intermediates));
         }
 
         RecoverySnapshot withReturns(OrderStorageReturns live) {
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+            return keepCells(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pendingDeliveries,
-                    fluidBalances, live);
+                    fluidBalances, live, sharedInventory, intermediates));
         }
 
         RecoverySnapshot withDeliveries(List<Delivery> pending) {
             if (pending.equals(pendingDeliveries)) return this;
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+            return keepCells(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, confirmedOutput, pending,
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory, intermediates));
         }
 
         /** A paused job may be checkpointed again after its player has already started
@@ -393,16 +829,16 @@ public final class JobRecoveryManager {
             for (Delivery delivery : pendingDeliveries) {
                 if (delivery.item.matches(target)) delivered = add(delivered, delivery.quantity);
             }
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+            return keepCells(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, delivered, List.of(),
-                    fluidBalances, returns);
+                    fluidBalances, returns, sharedInventory, intermediates.delivered(pendingDeliveries)));
         }
 
         RecoverySnapshot receivedTarget(int quantity) {
             if (quantity <= 0) return this;
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
+            return keepCells(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId, add(confirmedOutput, quantity),
-                    pendingDeliveries, fluidBalances, returns);
+                    pendingDeliveries, fluidBalances, returns, sharedInventory, intermediates));
         }
 
         RecoverySnapshot afterHarvest(int inventory) {
@@ -411,15 +847,18 @@ public final class JobRecoveryManager {
                 if (delivery.item.matches(target) && inventory >= delivery.requiredInBag)
                     delivered = add(delivered, delivery.quantity);
             }
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, List.of(), savedAtMs,
+            return keepTransfers(new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, List.of(), savedAtMs,
                     recipePins, confirmedRecipes, committedRecipes, entryId,
                     Math.max(delivered, originalCount - computeRemaining(inventory)),
-                    List.of(), List.of(), returns);
+                    List.of(), List.of(), returns, sharedInventory, intermediates));
         }
 
         /** 现场实收与已确认进度可能是同一批产物，不能相加。 */
         public int computeRemaining(int currentInvCount) {
-            int produced = Math.max(confirmedOutput, Math.max(0, currentInvCount) - baselineInvCount);
+            // A controller receipt cannot settle a kit. The planner subtracts each confirmed component.
+            if (ProductionQueue.isKit(recipePins)) return originalCount;
+            int produced = sharedInventory ? confirmedOutput
+                    : Math.max(confirmedOutput, Math.max(0, currentInvCount) - baselineInvCount);
             return Math.max(0, originalCount - produced);
         }
 
@@ -435,23 +874,34 @@ public final class JobRecoveryManager {
             return item != null && target.equals(item) && (entryId == null || entryId.equals(id));
         }
 
-        private boolean hasSameProgress(RecoverySnapshot previous) {
-            return previous != null && Objects.equals(entryId, previous.entryId) && Objects.equals(target, previous.target)
+        private boolean hasSameProgress(Saved saved) {
+            if (saved == null) return false;
+            var previous = saved.snapshot;
+            return Objects.equals(entryId, previous.entryId) && Objects.equals(target, previous.target)
                     && originalCount == previous.originalCount && baselineInvCount == previous.baselineInvCount
-                    && fluidBalances.equals(previous.fluidBalances)
+                    && transfers.same(previous.transfers)
+                    && fluidBalances.equals(previous.fluidBalances) && intermediates.equals(previous.intermediates)
                     && confirmedOutput == previous.confirmedOutput && pendingDeliveries.equals(previous.pendingDeliveries)
-                    && queueMode == previous.queueMode && inFlightMachines.equals(previous.inFlightMachines)
+                    && queueMode == previous.queueMode && sharedInventory == previous.sharedInventory
+                    && inFlightMachines.equals(previous.inFlightMachines) && cellProgress().equals(saved.cells)
                     && Objects.equals(recipePins, previous.recipePins) && confirmedRecipes.equals(previous.confirmedRecipes)
                     && committedRecipes.equals(previous.committedRecipes);
         }
     }
 
+    // 回收动作与后续快照共享待收余额。缓存必须另外保留写盘时的值，不能拿同一个可变表比较。
+    private record Saved(RecoverySnapshot snapshot, Map<BlockPos3, String> cells) {
+        Saved(RecoverySnapshot snapshot) { this(snapshot, snapshot.cellProgress()); }
+    }
+
     private static final JobRecoveryManager INSTANCE = new JobRecoveryManager();
-    private RecoverySnapshot memorySnapshot;
+    private Saved memorySnapshot;
     private String checkedWorldDimKey = "";
     private boolean diskCheckedForKey;
     private boolean snapshotSavedToDisk;
     private File lastSnapshotFile;
+    private final Map<String, Saved> parked = new LinkedHashMap<>();
+    private File parkedWorld;
 
     private JobRecoveryManager() {}
 
@@ -466,6 +916,8 @@ public final class JobRecoveryManager {
         this.diskCheckedForKey = false;
         this.snapshotSavedToDisk = false;
         this.lastSnapshotFile = null;
+        parked.clear();
+        parkedWorld = null;
     }
 
     private static int add(int a, int b) {
@@ -475,18 +927,63 @@ public final class JobRecoveryManager {
     static int outstandingOutput(ActiveMachineRun run) {
         if (run.boundLine == null || run.boundLine.mode == ProductionLine.Mode.PASSIVE
                 || run.hasUntouchedInputs() || run.stage.consumedInputs.isEmpty()) return 0;
+        return outstandingFedOutput(run);
+    }
+
+    private static int outstandingFedOutput(ActiveMachineRun run) {
         // 只有整批已投物料可以有待收产物，尚未投出的批次仍由规划器处理。
-        int fed = ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
+        return outstandingFedOutput(run, fedBatches(run));
+    }
+
+    private static int fedBatches(ActiveMachineRun run) {
+        return ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 run.stage.batches, run.stage.consumedInputs, run.remainingItemsToLoad, run.remainingFluidsToLoad);
+    }
+
+    private static int outstandingFedOutput(ActiveMachineRun run, int fed) {
         long expected = Math.min(run.stage.expectedOutputCount, (long) fed * run.stage.recipe.primaryOutputCount);
         return (int) Math.max(0, expected - run.collectedOutput);
+    }
+
+    // 断点只负责续单。位置另存入玩家所在存档和维度的仓储缓存，取消断点不删除线索。
+    static void rememberLocations(List<ActiveMachineRun> runs) {
+        var registry = com.gtnhrts.world.StationRegistry.get();
+        for (var run : runs) {
+            if (run.assignedStation == null || run.boundLine != null || run.checkingOldOutputs) continue;
+            var products = new LinkedHashSet<ItemKey>();
+            products.add(run.stage.recipe.primaryOutput);
+            for (var out : run.stage.recipe.extraOutputs) products.add(out.item);
+            var boxes = new LinkedHashSet<>(run.outputBoxes.keySet());
+            boxes.addAll(run.reservedDestinations);
+            for (var pos : boxes) registry.rememberStorage(pos, products);
+            if (!run.stage.consumedInputs.isEmpty() && !run.hasUntouchedInputs())
+                recordOutputs(run, boxes, fedBatches(run));
+            products.addAll(run.stage.consumedInputs.keySet());
+            for (var station : MachinePorts.controllers(run)) registry.rememberMachine(station, products);
+        }
+    }
+
+    static void settleLocations(ActiveMachineRun run) {
+        recordOutputs(run, Set.of(), 0);
+    }
+
+    private static void recordOutputs(ActiveMachineRun run, Set<BlockPos3> boxes, int fed) {
+        var registry = com.gtnhrts.world.StationRegistry.get();
+        var recipe = run.stage.recipe;
+        for (var station : MachinePorts.controllers(run)) {
+            registry.recordPendingOutput(station, recipe.primaryOutput, boxes, outstandingFedOutput(run, fed) > 0);
+            for (var extra : recipe.extraOutputs) if (!extra.item.equals(recipe.primaryOutput))
+                registry.recordPendingOutput(station, extra.item, boxes,
+                        (long) fed * extra.count > run.receivedByproducts.getOrDefault(extra.item, 0));
+        }
     }
 
     public static List<BlockPos3> collectInFlightPositions(List<ActiveMachineRun> runningRuns) {
         Set<BlockPos3> machines = new LinkedHashSet<>();
         if (runningRuns != null) {
             for (ActiveMachineRun r : runningRuns) {
-                if (r == null || r.checkingOldOutputs) continue;
+                if (r == null || r.checkingOldOutputs || r.hasUntouchedInputs() && r.interruptedTransfer == null
+                        && !r.loadedOnce && !r.creditedInputs && !r.hasFluidReturns()) continue;
                 // 专用产线端口使用订单级的待收清单，不能作为普通机器位置去清仓。
                 if (r.boundLine != null) continue;
                 if (r.assignedStation != null && r.assignedStation.pos != null
@@ -518,8 +1015,11 @@ public final class JobRecoveryManager {
         String key = resolveWorldDimKey(mc);
         // 等待同一台机器时，每秒检查仍会触发。仅当恢复所需的数据有变化时重写快照。
         if (snapshotSavedToDisk && key != null && key.equals(checkedWorldDimKey)
-                && snap.hasSameProgress(memorySnapshot)) return;
-        this.memorySnapshot = snap;
+                && snap.hasSameProgress(memorySnapshot)) {
+            memorySnapshot = new Saved(snap);
+            return;
+        }
+        this.memorySnapshot = new Saved(snap);
         this.checkedWorldDimKey = key != null ? key : "";
         this.diskCheckedForKey = true;
         File f = resolveFile(mc, true);
@@ -527,19 +1027,73 @@ public final class JobRecoveryManager {
         snapshotSavedToDisk = f != null && tryWriteSnapshot(f, snap);
     }
 
+    /** 主文件仍供旧版本和“继续合成”使用。让出角色时把这单单独落盘，不覆盖其他在途订单。 */
+    static File orderFile(File world, String id) {
+        if (world == null || id == null || !id.matches("[a-zA-Z0-9_-]{1,100}")) return null;
+        return new File(world.getParentFile(), world.getName() + ".order-" + id);
+    }
+
+    private void bindParked(File world) {
+        if (Objects.equals(world, parkedWorld)) return;
+        parked.clear();
+        parkedWorld = world;
+        if (world == null) return;
+        var files = world.getParentFile().listFiles((dir, name) -> name.startsWith(world.getName() + ".order-"));
+        if (files == null) return;
+        for (var file : files) {
+            var snapshot = readSnapshot(file);
+            if (snapshot != null && file.equals(orderFile(world, snapshot.entryId))) parked.put(snapshot.entryId, new Saved(snapshot));
+        }
+    }
+
+    void saveParked(Minecraft mc, RecoverySnapshot snapshot) {
+        var world = resolveFile(mc, true);
+        var file = orderFile(world, snapshot.entryId);
+        if (file == null) return;
+        bindParked(world);
+        if (snapshot.hasSameProgress(parked.get(snapshot.entryId)) || tryWriteSnapshot(file, snapshot))
+            parked.put(snapshot.entryId, new Saved(snapshot));
+    }
+
+    void reserveMachines(Minecraft mc, Set<BlockPos3> occupied) {
+        var latest = load(mc);
+        if (latest != null) occupied.addAll(latest.inFlightMachines);
+        for (var saved : parked.values()) occupied.addAll(saved.snapshot.inFlightMachines);
+        for (var pos : List.copyOf(occupied)) {
+            var station = com.gtnhrts.world.StationRegistry.get().getRecoveryStation(pos);
+            if (station != null) MachineDispatch.reservePorts(station, occupied);
+        }
+    }
+
+    RecoverySnapshot loadForOrder(Minecraft mc, String id) {
+        var latest = load(mc);
+        if (id == null) return latest;
+        bindParked(resolveFile(mc, false));
+        var own = parked.get(id);
+        if (latest != null && id.equals(latest.entryId) && (own == null || latest.savedAtMs >= own.snapshot.savedAtMs))
+            return latest;
+        return own == null ? null : own.snapshot;
+    }
+
     public RecoverySnapshot load(Minecraft mc) {
         String key = resolveWorldDimKey(mc);
         if (key == null) return null;
         if (key.equals(checkedWorldDimKey)) {
-            if (memorySnapshot != null) return memorySnapshot;
+            if (memorySnapshot != null) return memorySnapshot.snapshot;
             if (diskCheckedForKey) return null;
         }
         File f = resolveFile(mc, false);
         lastSnapshotFile = f;
         RecoverySnapshot loaded = (f != null && f.isFile()) ? readSnapshot(f) : null;
+        bindParked(f);
+        if (loaded != null) {
+            var moreRecent = parked.get(loaded.entryId);
+            if (moreRecent != null && moreRecent.snapshot.savedAtMs > loaded.savedAtMs) loaded = moreRecent.snapshot;
+        } else loaded = parked.values().stream().map(Saved::snapshot)
+                .max(java.util.Comparator.comparingLong(s -> s.savedAtMs)).orElse(null);
         this.checkedWorldDimKey = key;
         this.diskCheckedForKey = true;
-        this.memorySnapshot = loaded;
+        this.memorySnapshot = loaded == null ? null : new Saved(loaded);
         this.snapshotSavedToDisk = loaded != null;
         return loaded;
     }
@@ -547,23 +1101,21 @@ public final class JobRecoveryManager {
     /** 卸载时 theWorld 可能已经为空或指向下一维度，只能更新同一订单原先的文件。 */
     void saveBeforeWorldChange(RecoverySnapshot snapshot) {
         if (snapshot == null || lastSnapshotFile == null || memorySnapshot == null
-                || !Objects.equals(snapshot.entryId, memorySnapshot.entryId)
-                || !snapshot.target.equals(memorySnapshot.target)) return;
+                || !Objects.equals(snapshot.entryId, memorySnapshot.snapshot.entryId)
+                || !snapshot.target.equals(memorySnapshot.snapshot.target)) return;
+        // 卸载时读不到背包。保留同一订单最后核实的固体和满单元余额，恢复时再用背包增量核对。
+        snapshot = snapshot.withIntermediates(snapshot.intermediates.preserveCollected(memorySnapshot.snapshot.intermediates));
         if (!snapshot.pendingDeliveries.isEmpty()) {
             // 世界已卸载时背包不可读。不能把待收条件重置成从零开始。
             List<Delivery> pending = new ArrayList<>();
             for (Delivery current : snapshot.pendingDeliveries) {
                 int baseline = current.item.matches(snapshot.target) ? snapshot.baselineInvCount : 0;
-                for (Delivery old : memorySnapshot.pendingDeliveries) {
+                for (Delivery old : memorySnapshot.snapshot.pendingDeliveries) {
                     if (old.item.equals(current.item)) baseline = old.requiredInBag - old.quantity;
                 }
                 pending.add(new Delivery(current.item, add(baseline, current.quantity), current.quantity, current.line));
             }
-            snapshot = new RecoverySnapshot(snapshot.target, snapshot.originalCount, snapshot.baselineInvCount,
-                    snapshot.queueMode, snapshot.inFlightMachines, snapshot.savedAtMs, snapshot.recipePins,
-                    snapshot.confirmedRecipes, snapshot.committedRecipes, snapshot.entryId, snapshot.confirmedOutput,
-                    pending, snapshot.fluidBalances, snapshot.returns)
-                    .preserveDeliveries(memorySnapshot);
+            snapshot = snapshot.withDeliveries(pending).preserveDeliveries(memorySnapshot.snapshot);
         }
         if (!snapshotSavedToDisk || !snapshot.hasSameProgress(memorySnapshot)) tryWriteSnapshot(lastSnapshotFile, snapshot);
     }
@@ -573,6 +1125,13 @@ public final class JobRecoveryManager {
     }
 
     public void clear(Minecraft mc) {
+        bindParked(resolveFile(mc, false));
+        for (var id : parked.keySet()) orderFile(parkedWorld, id).delete();
+        parked.clear();
+        clearLatest(mc);
+    }
+
+    private void clearLatest(Minecraft mc) {
         String key = resolveWorldDimKey(mc);
         this.memorySnapshot = null;
         this.snapshotSavedToDisk = false;
@@ -595,16 +1154,24 @@ public final class JobRecoveryManager {
         RecoverySnapshot snap = load(mc);
         if (snap != null && snap.target != null
                 && (snap.target.matches(cancelledTarget) || cancelledTarget.matches(snap.target))) {
-            clear(mc);
-            return true;
+            return clearForOrder(mc, snap.entryId, cancelledTarget);
         }
         return false;
     }
 
     boolean clearForOrder(Minecraft mc, String entryId, ItemKey target) {
         RecoverySnapshot saved = load(mc);
-        if (saved == null || !saved.matchesOrder(entryId, target)) return false;
-        clear(mc);
+        bindParked(resolveFile(mc, false));
+        var old = parked.get(entryId);
+        boolean removed = old != null && old.snapshot.matchesOrder(entryId, target);
+        if (removed) {
+            orderFile(parkedWorld, entryId).delete();
+            parked.remove(entryId);
+        }
+        if (saved == null || !saved.matchesOrder(entryId, target)) return removed;
+        clearLatest(mc);
+        parked.values().stream().map(Saved::snapshot).max(java.util.Comparator.comparingLong(s -> s.savedAtMs))
+                .ifPresent(other -> saveSnapshotDirect(mc, other));
         return true;
     }
 
@@ -649,7 +1216,13 @@ public final class JobRecoveryManager {
      * 从成功规划的 {@link ProductionPlan} 提取本单已承诺的合成树分支配方，供受阻重试/重启恢复保真使用。
      */
     public static Map<String, String> collectPlanBranchPins(ProductionPlan plan, Map<String, String> activePins) {
-        if (plan == null || !plan.success) return Collections.emptyMap();
+        return planBranches(plan, activePins).committed();
+    }
+
+    record PlanBranches(Map<String, String> committed, Set<String> mixed) {}
+
+    static PlanBranches planBranches(ProductionPlan plan, Map<String, String> activePins) {
+        if (plan == null || !plan.success) return new PlanBranches(Map.of(), Set.of());
         Map<String, String> collected = new LinkedHashMap<>();
         Set<String> conflicted = new LinkedHashSet<>();
         if (plan.rootTree != null) {
@@ -662,7 +1235,7 @@ public final class JobRecoveryManager {
                 recordBranchStep(stage.recipe.primaryOutput, stage.recipe, activePins, collected, conflicted);
             }
         }
-        return collected.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(collected);
+        return new PlanBranches(Collections.unmodifiableMap(collected), Set.copyOf(conflicted));
     }
 
     private static void collectTreeBranchPins(RecipeTreeNode node,
@@ -764,8 +1337,12 @@ public final class JobRecoveryManager {
         p.setProperty("displayName", snap.target.displayName);
         p.setProperty("originalCount", Integer.toString(snap.originalCount));
         p.setProperty("baselineInvCount", Integer.toString(snap.baselineInvCount));
+        snap.intermediates.write(p);
+        snap.transfers.write(p);
+        if (snap.sharedInventory) p.setProperty("sharedInventory", "true");
         p.setProperty("queueMode", Boolean.toString(snap.queueMode));
         p.setProperty("confirmedOutput", Integer.toString(snap.confirmedOutput));
+        snap.cellProgress().forEach((pos, row) -> p.setProperty(RecoverySnapshot.cellKey(pos), row));
         p.setProperty("fluidCount", Integer.toString(snap.fluidBalances.size()));
         for (int i = 0; i < snap.fluidBalances.size(); i++) {
             var t = snap.fluidBalances.get(i);
@@ -773,8 +1350,20 @@ public final class JobRecoveryManager {
                     + t.controller.x + "," + t.controller.y + "," + t.controller.z + "," + t.meta + ","
                     + t.initial + "," + t.poured + "," + t.due + "," + t.fluid);
             if (!t.lineId.isEmpty()) p.setProperty("fluidLine." + i, t.lineId);
+            if (t.oxygenPerBatch > 0) p.setProperty("oxygenPerBatch." + i, Integer.toString(t.oxygenPerBatch));
+            if (t.tanks != null) {
+                var tanks = t.tanks;
+                p.setProperty("oxygenTanks." + i, tanks.stage + "," + tanks.keep + ","
+                        + tanks.original + "," + tanks.reclaimed);
+                String prefix = "oxygenReserve." + i + ".";
+                tanks.reserved.forEach((key, count) -> p.setProperty(prefix + key.canonicalKey(), count.toString()));
+            }
             if (t.shared != null) p.setProperty("fluidGroup." + i,
                     t.shared.stage + "," + t.shared.perBatch + "," + t.shared.remaining);
+            var b = t.blast;
+            if (b != null) p.setProperty("blastOutput." + i, b.bus.x + "," + b.bus.y + "," + b.bus.z + ","
+                    + b.drain.x + "," + b.drain.y + "," + b.drain.z + "," + b.remainingMb + "," + b.count
+                    + "," + b.fluid + "," + b.item.canonicalKey());
         }
         p.setProperty("deliveries", Integer.toString(snap.pendingDeliveries.size()));
         for (int i = 0; i < snap.pendingDeliveries.size(); i++) {
@@ -898,12 +1487,28 @@ public final class JobRecoveryManager {
                     if (parts.length != 3 || v[9] != 0) return null;
                     shared = new SharedReturn(parts[0], parts[1], parts[2]);
                 }
+                BlastOutput blast = null;
+                var output = p.getProperty("blastOutput." + i);
+                if (output != null) {
+                    var fields = output.split(",", 10);
+                    if (fields.length != 10) return null;
+                    int[] b = java.util.Arrays.stream(fields, 0, 8).mapToInt(Integer::parseInt).toArray();
+                    var item = ItemKey.fromCanonicalKey(fields[9]);
+                    if (item == null || item.isFluid() || b[6] < 0 || b[7] <= 0) return null;
+                    blast = new BlastOutput(new BlockPos3(b[0], b[1], b[2]), new BlockPos3(b[3], b[4], b[5]),
+                            fields[8], b[6], item, b[7]);
+                }
                 balances.add(new FluidBalance(new BlockPos3(v[0],v[1],v[2]), new BlockPos3(v[3],v[4],v[5]),
-                        v[6],row[10],v[7],v[8],v[9], p.getProperty("fluidLine." + i, ""), shared));
+                        v[6],row[10],v[7],v[8],v[9], p.getProperty("fluidLine." + i, ""), shared, blast,
+                        Integer.parseInt(p.getProperty("oxygenPerBatch." + i, "0")), OxygenTanks.read(p, i)));
             }
-            return new RecoverySnapshot(ItemKey.fromSavedTarget(reg, meta, name), orig, base, qMode, machines, savedAt,
+            var snapshot = new RecoverySnapshot(ItemKey.fromSavedTarget(reg, meta, name), orig, base, qMode, machines, savedAt,
                     Boolean.parseBoolean(p.getProperty("hasRecipePins")) ? pins : null, confirmed, committed,
-                    p.getProperty("entryId"), done, deliveries, balances);
+                    p.getProperty("entryId"), done, deliveries, balances, new OrderStorageReturns(),
+                    Boolean.parseBoolean(p.getProperty("sharedInventory", "false")), OrderIntermediates.read(p));
+            snapshot.readCells(p);
+            snapshot.transfers = OrderTransfers.read(p);
+            return snapshot;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[JobRecovery] Failed to read recovery snapshot: {}", t.toString());
             return null;

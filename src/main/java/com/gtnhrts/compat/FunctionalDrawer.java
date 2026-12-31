@@ -1,16 +1,18 @@
 package com.gtnhrts.compat;
 
+import com.gtnhrts.compat.StorageDrawerBridge.TakeResult;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.TankContainerFill.PourThenDrain;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.Item;
-import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemTool;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.play.client.C0BPacketEntityAction;
 import net.minecraft.tileentity.TileEntity;
@@ -267,6 +269,31 @@ public final class FunctionalDrawer {
     }
 
     public record Tanks(List<Tank> slots, boolean creative, boolean voidOverflow) {
+        public record Withdrawal(UnifiedStorageBridge.FluidExchange net, PourThenDrain refill) {}
+
+        public UnifiedStorageBridge.FluidExchange withdrawal(Tank tank, ItemStack source, int need) {
+            var plan = planWithdrawal(tank, source, need);
+            return plan == null ? null : plan.net();
+        }
+
+        public Withdrawal planWithdrawal(Tank tank, ItemStack source, int need) {
+            if (creative || tank == null || need <= 0 || tank.amount <= 0 || tank.amount > tank.capacity) return null;
+            var held = ItemKeyAdapter.getContainedFluid(source);
+            if (held != null) {
+                if (voidOverflow || source.stackSize != 1 || tank.key() == null) return null;
+                // Functional Storage 1.2.5 的 insertMutable 要求整罐存入，放不下时直接尝试 fillMutable。
+                if (held.amount <= tank.capacity - tank.amount) {
+                    var plan = PourThenDrain.simulate(source, tank.offered(), tank.amount, tank.capacity, need);
+                    if (plan == null || plan.poured() != held.amount) return null;
+                    var net = UnifiedStorageBridge.FluidExchange.verified(source.copy(), plan.result(),
+                            tank.offered(), plan.gain(), false);
+                    return net == null ? null : new Withdrawal(net, plan);
+                }
+            }
+            var result = exchange(source, tank.offered(), !voidOverflow);
+            return result != null && !result.deposit() && result.amount() <= need ? new Withdrawal(result, null) : null;
+        }
+
         public Tank destination(ItemKey fluid, int amount) {
             if (creative || voidOverflow || fluid == null || !fluid.isFluid() || amount <= 0) return null;
             Tank unused = null;
@@ -313,6 +340,10 @@ public final class FunctionalDrawer {
 
     /** A fluid drawer offers the entire slot, not an arbitrary requested volume. Never simulate on a live stack. */
     public static UnifiedStorageBridge.FluidExchange exchange(ItemStack source, FluidStack offered) {
+        return exchange(source, offered, false);
+    }
+
+    private static UnifiedStorageBridge.FluidExchange exchange(ItemStack source, FluidStack offered, boolean refill) {
         if (source == null || source.stackSize <= 0 || source.getItem() == null) return null;
         try {
             ItemStack input = source.copy();
@@ -322,7 +353,8 @@ public final class FunctionalDrawer {
             FluidStack contained = ItemKeyAdapter.getContainedFluid(input.copy());
             var fluid = deposit ? contained : offered;
             if (fluid == null || fluid.amount <= 0 || fluid.getFluid() == null || fluid.tag != null
-                    || !deposit && contained != null) return null;
+                    || !deposit && contained != null && (!refill || !contained.isFluidEqual(fluid)
+                    || !ItemKeyAdapter.isBulkFluidCarrier(input))) return null;
             ItemStack result = input.copy();
             int amount;
             if (input.getItem() instanceof IFluidContainerItem container) {
@@ -378,43 +410,86 @@ public final class FunctionalDrawer {
     public static InputOverrideHandler.AimHit aim(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot) {
         float[] point = point(tile, slot);
         if (point == null || mc.playerController == null || mc.thePlayer.boundingBox == null) return null;
-        Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+        double reach = mc.playerController.getBlockReachDistance();
+        return aimFrom(mc, pos, tile, slot, point, InputOverrideHandler.getEyePosition(mc.thePlayer),
+                isDrawer(tile) ? takeReach(reach) : reach);
+    }
+
+    // GTNeverReset 的万能杖可临时增加 8 格触距。切换到空手或普通物品时不能沿用这段距离。
+    static double takeReach(double reach) { return Math.min(4.5D, reach); }
+
+    public static BlockPos3 standForTake(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot) {
+        float[] point = point(tile, slot);
+        if (point == null || mc.playerController == null) return null;
+        double reach = takeReach(mc.playerController.getBlockReachDistance()) - 0.35D;
+        return InputOverrideHandler.findBestLineOfSightStandPosForSide(mc, pos, ForgeDirection.getOrientation(front(tile)),
+                false, true, eye -> aimFrom(mc, pos, tile, slot, point, eye, reach) != null);
+    }
+
+    private static InputOverrideHandler.AimHit aimFrom(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot,
+                                                       float[] point, Vec3 eye, double reach) {
         Rotation look = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                 pos.x + point[0], pos.y + point[1], pos.z + point[2]);
-        var hit = InputOverrideHandler.rayTraceFromEye(mc.theWorld, eye, look, mc.playerController.getBlockReachDistance());
+        var hit = InputOverrideHandler.rayTraceFromEye(mc.theWorld, eye, look, reach);
         if (hit == null || hit.blockX != pos.x || hit.blockY != pos.y || hit.blockZ != pos.z
                 || hit.sideHit != front(tile) || resolve(tile.getBlockType(), tile.getBlockMetadata(), hit.sideHit,
                 hit.hitVec.xCoord - pos.x, hit.hitVec.yCoord - pos.y, hit.hitVec.zCoord - pos.z) != slot) return null;
         return new InputOverrideHandler.AimHit(look, hit);
     }
 
-    /** The server ray-traces the player's look on a vanilla left click. It has no StorageDrawers click packet. */
-    static boolean take(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot, boolean whole) {
-        if (mc.thePlayer.capabilities.isCreativeMode || mc.getNetHandler() == null
-                || mc.thePlayer.inventory.getItemStack() != null || HeadlessContainerHelper.isServerContainerOpen(mc)
-                || mc.thePlayer.isUsingItem() || mc.thePlayer.ridingEntity != null) return false;
-        var target = aim(mc, pos, tile, slot);
-        if (target == null) return false;
-        var player = mc.thePlayer;
-        int previous = player.inventory.currentItem;
-        int hand = -1;
-        // A linking tool handles left clicks itself. Keep tools with block-break hooks out of this interaction.
-        for (int i = 0; i < 9; i++) {
-            ItemStack stack = player.inventory.mainInventory[i];
-            if (stack == null) {
-                hand = i;
-                break;
+    // DrawerClickHandler 拦截连接工具。GT 工具和万能杖还可能通过 Forge 或方块破坏回调处理左键。
+    private static boolean ordinaryItem(ItemStack stack) {
+        Item item = stack.getItem();
+        if (item == null || item instanceof ItemTool || item instanceof net.minecraft.item.ItemSword) return false;
+        try {
+            if (!item.getToolClasses(stack).isEmpty()) return false;
+            for (Class<?> type = item.getClass(); type != Item.class; type = type.getSuperclass()) {
+                if (type.getName().startsWith(ROOT + "common.item.") && type.getName().endsWith("ToolItem")) return false;
+                for (Method method : type.getDeclaredMethods()) {
+                    switch (method.getName()) {
+                        case "onBlockStartBreak", "onBlockDestroyed", "func_150894_a", "onEntitySwing",
+                                "onLeftClick", "onLeftClickEntity" -> { return false; }
+                    }
+                }
             }
-            if (stack.getItem().getClass() == Item.class || stack.getItem().getClass() == ItemBlock.class) hand = i;
+            return true;
+        } catch (RuntimeException | LinkageError unsupported) {
+            return false;
         }
-        if (hand < 0) return false;
+    }
+
+    /** The server ray-traces the player's look on a vanilla left click. It has no StorageDrawers click packet. */
+    static TakeResult take(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot, boolean whole) {
+        var player = mc.thePlayer;
+        if (player.capabilities.isCreativeMode) return TakeResult.CREATIVE;
+        if (player.inventory.getItemStack() != null) return TakeResult.CURSOR;
+        if (HeadlessContainerHelper.isServerContainerOpen(mc)) return TakeResult.WINDOW;
+        if (mc.getNetHandler() == null || mc.playerController == null) return TakeResult.DISCONNECTED;
+        if (player.isUsingItem() || player.ridingEntity != null) return TakeResult.BUSY;
+        int previous = player.inventory.currentItem;
         boolean sneaking = player.isSneaking();
         boolean toggled = false;
-        player.inventory.currentItem = hand;
+        boolean synced = false;
         try {
-            float speed = tile.getBlockType().getPlayerRelativeBlockHardness(player, mc.theWorld, pos.x, pos.y, pos.z);
-            if (!(speed > 0 && speed < 1)) return false;
+            boolean tested = false, safe = false;
+            for (int pass = 0; pass < 2 && !safe; pass++) {
+                for (int i = 0; i < 9; i++) {
+                    ItemStack stack = player.inventory.mainInventory[i];
+                    if (pass == 0 ? stack != null : stack == null || !ordinaryItem(stack)) continue;
+                    player.inventory.currentItem = i;
+                    tested = true;
+                    float speed = tile.getBlockType().getPlayerRelativeBlockHardness(player, mc.theWorld, pos.x, pos.y, pos.z);
+                    if (speed < 1.0F) {
+                        safe = true;
+                        break;
+                    }
+                }
+            }
+            if (!safe) return tested ? TakeResult.INSTANT_BREAK : TakeResult.NO_HAND;
+            var target = aim(mc, pos, tile, slot);
+            if (target == null) return TakeResult.MISS;
             mc.playerController.updateController();
+            synced = true;
             NavigationEngine.get().input().faceInteraction(player, target.rotation);
             InputOverrideHandler.syncPlayerPosAndLookPacket(mc, target.rotation);
             if (sneaking != whole) {
@@ -424,11 +499,11 @@ public final class FunctionalDrawer {
             player.swingItem();
             mc.playerController.clickBlock(pos.x, pos.y, pos.z, target.hit.sideHit);
             mc.playerController.resetBlockRemoving();
-            return true;
+            return TakeResult.SENT;
         } finally {
             if (toggled) mc.getNetHandler().addToSendQueue(new C0BPacketEntityAction(player, sneaking ? 1 : 2));
             player.inventory.currentItem = previous;
-            mc.playerController.updateController();
+            if (synced) mc.playerController.updateController();
         }
     }
 }

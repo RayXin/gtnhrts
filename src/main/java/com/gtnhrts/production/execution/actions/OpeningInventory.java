@@ -9,19 +9,18 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
 
 /** Client block updates can rebuild a storage tile while its server window still holds the old object. */
-final class OpeningInventory {
+public final class OpeningInventory {
     private static final String BARREL = "ganymedes01.etfuturum.tileentities.TileEntityBarrel";
     private static final String WINDOW = "ganymedes01.etfuturum.inventory.ContainerChestGeneric";
-    private final TileEntity original;
+    private final Class<?> type;
     private final boolean compartment;
     private final World world;
     private final BlockPos3 pos;
     private final Block block;
     private final int meta, size;
-    private TileEntity replacement;
 
     private OpeningInventory(TileEntity tile, World world, BlockPos3 pos, boolean compartment) {
-        this.original = tile;
+        type = tile.getClass();
         this.world = world;
         this.pos = pos;
         this.compartment = compartment;
@@ -34,42 +33,54 @@ final class OpeningInventory {
         return tile != null && BARREL.equals(tile.getClass().getName());
     }
 
-    static OpeningInventory capture(TileEntity tile, BlockPos3 pos) {
+    public static OpeningInventory capture(TileEntity tile, BlockPos3 pos) {
         if (!(tile instanceof IInventory) || tile.getWorldObj() == null) return null;
         boolean compartment = com.gtnhrts.world.StationRegistry.isBinnieCompartmentTile(tile);
         if (!compartment && !isBarrel(tile)) return null;
         return new OpeningInventory(tile, tile.getWorldObj(), pos, compartment);
     }
 
-    static boolean lidOpened(int before, int after, int size, int currentSize) {
-        return (before & 8) == 0 && after == (before | 8) && size > 0 && size == currentSize;
+    /** 开盖、闭盖和重复的方块更新均可重建木桶，只忽略盖子这一位。 */
+    static boolean sameBarrelState(int before, int after) {
+        return (before & ~8) == (after & ~8);
     }
 
-    boolean matches(TileEntity live) {
-        if (live == null || live.isInvalid() || live.getClass() != original.getClass() || live.getWorldObj() != world
-                || live.xCoord != pos.x || live.yCoord != pos.y || live.zCoord != pos.z
-                || world.getBlock(pos.x, pos.y, pos.z) != block) return false;
-        if (live == original) return replacement == null;
+    public boolean matches(TileEntity live) {
+        if (!sameLocation(live) || live.isInvalid() || world.getBlock(pos.x, pos.y, pos.z) != block) return false;
         int current = world.getBlockMetadata(pos.x, pos.y, pos.z);
-        int capacity = ((IInventory) live).getSizeInventory();
-        if (compartment) {
-            if (current != meta || size <= 0 || capacity != size
-                    || !com.gtnhrts.world.StationRegistry.isBinnieCompartmentTile(live)) return false;
-        } else if (!lidOpened(meta, current, size, capacity)) return false;
-        if (replacement == null) replacement = live;
-        return live == replacement;
+        return compartment ? current == meta && com.gtnhrts.world.StationRegistry.isBinnieCompartmentTile(live)
+                : sameBarrelState(meta, current);
+    }
+
+    // A window may keep any earlier instance, including one already marked invalid by the client.
+    private boolean sameLocation(TileEntity tile) {
+        return tile != null && tile.getClass() == type && tile.getWorldObj() == world
+                && tile.xCoord == pos.x && tile.yCoord == pos.y && tile.zCoord == pos.z
+                && size > 0 && ((IInventory) tile).getSizeInventory() == size;
+    }
+
+    public static boolean validBarrelWindow(Container window, TileEntity tile, BlockPos3 pos) {
+        if (!isBarrel(tile)) return true;
+        var barrel = capture(tile, pos);
+        return barrel != null && barrel.matchesWindow(window);
+    }
+
+    TileEntity liveTile() {
+        return world.blockExists(pos.x, pos.y, pos.z) ? world.getTileEntity(pos.x, pos.y, pos.z) : null;
     }
 
     boolean matchesWindow(Container window) {
-        if (window == null || !world.blockExists(pos.x, pos.y, pos.z)) return false;
-        var current = world.getTileEntity(pos.x, pos.y, pos.z);
-        if (!matches(current)) return false;
+        return matchesWindow(window, liveTile());
+    }
+
+    boolean matchesWindow(Container window, TileEntity current) {
+        if (window == null || !matches(current)) return false;
         if (compartment) return CompartmentProxyHelper.matchesBinnieTargetTile(window, current);
         if (!WINDOW.equals(window.getClass().getName())) return false;
         int slots = 0;
         for (Object entry : window.inventorySlots) {
             if (entry instanceof Slot slot && slot.inventory instanceof TileEntity owner) {
-                if (owner != original && owner != replacement) return false;
+                if (!sameLocation(owner)) return false;
                 slots++;
             }
         }

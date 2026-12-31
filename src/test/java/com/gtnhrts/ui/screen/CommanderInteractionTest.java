@@ -122,6 +122,22 @@ class CommanderInteractionTest {
         assertFalse(OrderBoard.state(false, false, null, null, null).issue());
     }
 
+    @Test void queueDistinguishesMissingPatternsFromOrdinaryShortages() {
+        var item = ItemKey.of("test:press");
+        var part = ItemKey.of("test:plate");
+        String reason = com.gtnhrts.client.RtsI18n.zhEn("缺少样板", "Missing pattern");
+        var gap = new ProductionPlan.MissingRequirement(part, 2, reason);
+        var plan = ProductionPlan.fail(item, 1, java.util.Map.of(), List.of(gap), null, "");
+        var state = OrderBoard.state(false, false, null, null, plan);
+        assertEquals(OrderBoard.State.PATTERN, state);
+        assertTrue(state.fault());
+        assertEquals(reason, state.label());
+        var held = new TaskReport(TaskReport.State.HELD, "", "", "", "", "");
+        assertEquals(state, OrderBoard.state(true, false, null, held, plan));
+        assertEquals(OrderBoard.State.BLOCKED, OrderBoard.state(false, false, null, null,
+                ProductionPlan.fail(item, 1, java.util.Map.of(), List.of(), null, "")));
+    }
+
     @Test void settingsConsumeSelectionAndConstructionKeysBeforeReturningToTheWorld() {
         var modal = new LiquidOverlays();
         var ui = new LiquidWidgets();
@@ -167,16 +183,19 @@ class CommanderInteractionTest {
         assertEquals(9996, OrderMaterials.stepBatches(8000, 1, true, true, 4, 9999));
     }
 
-    @Test void neiFollowsTheActiveEditorAndRestoresItsOriginalQuery() {
+    @Test void neiFollowsTheActiveEditorAndKeepsExplicitClears() {
         var sync = new InventorySearch.Sync();
         assertEquals("铁锭", sync.update("", "铁锭", false).local());
         assertEquals("copper", sync.update("copper", "铁锭", true).remote());
         assertNull(sync.update("copper", "copper", false).remote());
         assertEquals("wire", sync.update("copper", "wire", false).local());
-        assertEquals("铁锭", sync.close());
-        assertNull(sync.close());
+        sync.edited("");
+        assertEquals("", sync.update("", "wire", false).remote());
+        assertEquals("", sync.update("", "", false).local());
+        sync.close();
+        assertEquals("", sync.update("", "", false).local());
         assertNull(sync.update("local", null, false).remote());
-        assertNull(sync.close());
+        sync.close();
     }
 
     @Test void networkSlotsStaySquareAndBackpackStaysNineAcross() {

@@ -1,6 +1,7 @@
 package com.gtnhrts;
 
-import com.gtnhrts.ui.theme.SavedPalettes;
+import com.gtnhrts.navigation.FlightSafety;
+import com.gtnhrts.navigation.MovementStrategy;
 import net.minecraftforge.common.config.ConfigCategory;
 import net.minecraftforge.common.config.Configuration;
 
@@ -20,11 +21,13 @@ public final class RtsConfig {
     public static boolean returnBorrowedTools = true;
     public static String toolReturnList = "tools";
     public static boolean storeByproducts = true;
+    public static boolean sortAfterCrafting = false;
     public static int machineWaitTimeoutTicks = 2400; // 120 秒
     public static int machineStallTimeoutTicks = 400; // 20 秒内产物无变化
     public static int pathPrimaryTimeoutMs = 1500;
     public static int pathFailureTimeoutMs = 4000;
-    public static boolean autoTakeoff = false;
+    public static MovementStrategy movementStrategy = MovementStrategy.SMART;
+    public static FlightSafety flightSafety = FlightSafety.SAFE;
     public static boolean autoSleepAtNight = false;
     /** 允许自动化任务转动玩家镜头。关闭时仍可按目标方向行走和交互。 */
     public static boolean automationCamera = false;
@@ -50,6 +53,21 @@ public final class RtsConfig {
     public static int toolMinDurability = 5;
     public static boolean requirePatterns = true;
     public static boolean deleteStockOnlyPatterns = false;
+    /** 默认流体容器，保留已选物品和元数据。 */
+    public static volatile String preferredFluidContainer = "AUTO";
+
+    public static String normalizeFluidContainer(String value) {
+        if (value == null) return "AUTO";
+        String id = value.trim();
+        return switch (id.toUpperCase(java.util.Locale.ROOT)) {
+            case "UFC", "METAL", "TANK" -> id.toUpperCase(java.util.Locale.ROOT);
+            default -> id.matches("[a-zA-Z0-9_.-]+:[a-zA-Z0-9_./-]+@[0-9]{1,5}")
+                    && Integer.parseInt(id.substring(id.lastIndexOf('@') + 1)) <= 32767 ? id : "AUTO";
+        };
+    }
+
+    /** 是否记录生产计划和执行过程，默认开启。 */
+    public static boolean productionRecorderEnabled = true;
     public static boolean useAe2DirectPickBlock = true;
     public static boolean useStructureLibAutoBuild = true;
     public static boolean avoidAoEToolsForDemolition = true;
@@ -67,7 +85,7 @@ public final class RtsConfig {
     public static String aiLocalServerToken = "";
 
     // TRM-UI / 液态玻璃 UI 与无缝灵动岛配置
-    public static final String DEFAULT_UI_THEME_ID = "classic-dark";
+    public static final String DEFAULT_UI_THEME_ID = "trm-clear";
     public static String uiThemeId = DEFAULT_UI_THEME_ID;
     public static String terminalFilter = "ALL";
     public static String terminalSort = "COUNT";
@@ -83,11 +101,15 @@ public final class RtsConfig {
     public static int uiIosBlurLevel = 4;
     public static int uiIosTransparency = 76;
     public static boolean uiIosFrostOnly = false;
-    public static int uiIslandStyle = 6; // 样式：0=PILL（胶囊）, 2=COMPACT（紧凑）, 6=LIQUID_GLASS（液态玻璃）, 7=BOUNCE（弹动）, 8=MUSIC_CAPSULE（音乐胶囊）
+    public static final int ISLAND_STANDARD = 6, ISLAND_COMPACT = 2;
+    public static int uiIslandStyle = ISLAND_STANDARD;
+    public static int taskPanelX = -1, taskPanelY = -1;
     public static boolean uiIslandRotate = true;
     public static boolean uiIslandShowFps = true;
     public static boolean uiIslandShowPing = true;
     public static boolean uiIslandShowClock = true;
+    public static boolean uiExpandedRail;
+    public static volatile boolean autoReportFailures = false;
     public static boolean uiShowNeiSidebars = true;
     public static boolean uiShowBuilderNeiSidebars = false;
     public static int uiCommanderWidthPercent = 66;
@@ -148,28 +170,86 @@ public final class RtsConfig {
         if (previous.isEmpty() && previous.getChildren().isEmpty()) cfg.removeCategory(previous);
     }
 
-    /** 旧版默认开启自定义开关，只有实际保存过深铁颜色时才保留原选择。 */
+    static FlightSafety readFlightSafety(Configuration cfg) {
+        String saved = cfg.getString("flightSafety", NAVIGATION, FlightSafety.SAFE.name(),
+                "SAFE keeps extra clearance around GT conduits. AGGRESSIVE allows narrow gaps and risks damage under lag.");
+        FlightSafety mode = FlightSafety.parse(saved);
+        cfg.get(NAVIGATION, "flightSafety", FlightSafety.SAFE.name()).set(mode.name());
+        return mode;
+    }
+
+    static MovementStrategy readMovementStrategy(Configuration cfg) {
+        MovementStrategy initial = cfg.hasKey(NAVIGATION, "autoTakeoff")
+                && !cfg.get(NAVIGATION, "autoTakeoff", true).getBoolean() ? MovementStrategy.WALK : MovementStrategy.SMART;
+        String saved = cfg.getString("movementStrategy", NAVIGATION, initial.name(),
+                "Automatic movement: WALK, SMART or FLIGHT. No-fly zones apply to both flight modes.");
+        MovementStrategy mode = MovementStrategy.parse(saved);
+        cfg.get(NAVIGATION, "movementStrategy", initial.name()).set(mode.name());
+        if (cfg.hasKey(NAVIGATION, "autoTakeoff")) cfg.getCategory(NAVIGATION).remove("autoTakeoff");
+        return mode;
+    }
+
+    public static int normalizeIslandStyle(int style) {
+        return style == ISLAND_COMPACT ? ISLAND_COMPACT : ISLAND_STANDARD;
+    }
+
+    static void readTaskPosition(Configuration cfg) {
+        taskPanelX = cfg.getInt("taskPanelX", "ui", -1, -1, 10000, "Horizontal position (0-10000), -1 for automatic docking.");
+        taskPanelY = cfg.getInt("taskPanelY", "ui", -1, -1, 10000, "Vertical position (0-10000), -1 for automatic docking.");
+    }
+
+    static void writeTaskPosition(Configuration cfg) {
+        cfg.get("ui", "taskPanelX", -1).set(taskPanelX);
+        cfg.get("ui", "taskPanelY", -1).set(taskPanelY);
+    }
+
+    static int readIslandStyle(Configuration cfg) {
+        int style = normalizeIslandStyle(cfg.getInt("uiIslandStyle", "ui", ISLAND_STANDARD, 0, 8,
+                "Task HUD style (6=Standard, 2=Compact)."));
+        cfg.get("ui", "uiIslandStyle", ISLAND_STANDARD).set(style);
+        return style;
+    }
+
     static String readUiTheme(Configuration cfg) {
         String saved = cfg.getString("uiThemeId", "ui", DEFAULT_UI_THEME_ID,
-                "Active interface style. classic-dark = Classic Dark, trm-dark = STONEBORN, trm-light = CozyUI+, trm-clear = Clear Light.");
+                "Active interface style. trm-clear = Light, classic-dark = Dark, trm-dark = Dark Iron, trm-light = Pixel.");
         String id = knownTheme(saved);
         boolean firstLoad = !cfg.hasKey("ui", THEME_VERSION);
-        if (firstLoad && "trm-dark".equals(id) && (!cfg.hasKey("ui", "uiCustomPaletteJson")
-                || !SavedPalettes.hasColors(cfg.get("ui", "uiCustomPaletteJson", "").getString(), id))) {
-            id = DEFAULT_UI_THEME_ID;
-        }
         if (firstLoad || !id.equals(saved)) writeUiTheme(cfg, id);
         return id;
     }
 
     static void writeUiTheme(Configuration cfg, String id) {
         cfg.get("ui", "uiThemeId", DEFAULT_UI_THEME_ID).set(knownTheme(id));
-        // 新安装也记录版本，之后玩家主动选择深铁时不能再套用旧默认值迁移。
         cfg.get("ui", THEME_VERSION, 1, "Saved theme selection format.");
     }
 
+    /** 旧策略和求解服务地址不再参与派工。只清理这两个旧键，保留同组其他设置。 */
+    private static void removeLegacySchedulerKeys(Configuration cfg) {
+        var execution = cfg.getCategory("execution");
+        if (execution.containsKey("schedulingStrategy")) execution.remove("schedulingStrategy");
+        if (execution.containsKey("orToolsServerUrl")) execution.remove("orToolsServerUrl");
+    }
+
+    public static void readSchedulingAndRecorderConfig(Configuration cfg) {
+        preferredFluidContainer = normalizeFluidContainer(cfg.getString("preferredFluidContainer", "execution",
+                "AUTO", "AUTO, UFC, METAL, TANK or mod:item@meta. Falls back to a compatible container."));
+        removeLegacySchedulerKeys(cfg);
+        productionRecorderEnabled = cfg.getBoolean("productionRecorderEnabled", "execution", true,
+                "Record per-order production plans, decisions, machines and item transfers under logs/gtnhrts/production/. Keeps the last 20 runs. Default true.");
+        autoReportFailures = cfg.getBoolean("autoReportFailures", "diagnostics", false,
+                "On automation failure, send task actions, in-game coordinates, inventory and machine slots to the mod maintainer. Production failures may include the redacted plan and scheduling history. Toggle with the footer paper plane.");
+    }
+
+    public static void writeSchedulingAndRecorderConfig(Configuration cfg) {
+        cfg.get("execution", "preferredFluidContainer", "AUTO").set(normalizeFluidContainer(preferredFluidContainer));
+        removeLegacySchedulerKeys(cfg);
+        cfg.get("execution", "productionRecorderEnabled", true).set(productionRecorderEnabled);
+        cfg.get("diagnostics", "autoReportFailures", false).set(autoReportFailures);
+    }
+
     private static String knownTheme(String id) {
-        return "trm-dark".equals(id) || "trm-light".equals(id) || "trm-clear".equals(id) ? id : DEFAULT_UI_THEME_ID;
+        return "trm-dark".equals(id) || "trm-light".equals(id) || "classic-dark".equals(id) ? id : DEFAULT_UI_THEME_ID;
     }
 
     public static void load(File configDir) {
@@ -199,6 +279,8 @@ public final class RtsConfig {
                     "Return tools actually fetched for an order to the same container on completion.");
             toolReturnList = cfg.getString("toolReturnList", "execution", "tools",
                     "Comma-separated return list: tools = reusable inputs, mod:item, mod:item@meta or ore:tag.");
+            sortAfterCrafting = cfg.getBoolean("sortAfterCrafting", "execution", false,
+                    "Ask BogoSorter to sort the main inventory after the last crafting order.");
             storeByproducts = cfg.getBoolean("storeByproducts", "execution", true,
                     "Store confirmed solid machine byproducts after crafting, using deposit priorities.");
             machineWaitTimeoutTicks = cfg.getInt("machineWaitTimeoutTicks", "execution", 2400, 200, 24000,
@@ -221,7 +303,8 @@ public final class RtsConfig {
             readLegacyFluidPermissions(cfg);
             automationCamera = cfg.getBoolean("automationCamera", "ui", false,
                     "Allow automation to turn the player camera. Disabled keeps manual mouse look.");
-            autoTakeoff = cfg.getBoolean("autoTakeoff", NAVIGATION, false, "Take off automatically when navigating with usable flight equipment or flight permission.");
+            movementStrategy = readMovementStrategy(cfg);
+            flightSafety = readFlightSafety(cfg);
             autoSleepAtNight = cfg.getBoolean("autoSleepAtNight", NAVIGATION, false, "Automatically find a nearby bed and sleep at night or during thunderstorms.");
             allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
@@ -250,6 +333,7 @@ public final class RtsConfig {
             deleteStockOnlyPatterns = cfg.getBoolean("deleteStockOnlyPatterns", "crafting", false,
                     "Remember the last checkbox choice when reviewing patterns switched to stock only. Always show the list before deleting.");
             requirePatterns = readPatternPolicy(cfg);
+            readSchedulingAndRecorderConfig(cfg);
             aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
                     "Enable the built-in OpenAI-compatible AI agent client (driven via UI API / local HTTP API).");
             aiApiBaseUrl = cfg.getString("aiApiBaseUrl", "ai", "https://api.openai.com/v1",
@@ -295,8 +379,8 @@ public final class RtsConfig {
                     "iOSMusic glass transparency percentage (15..94).");
             uiIosFrostOnly = cfg.getBoolean("uiIosFrostOnly", "ui", false,
                     "iOSMusic frost-only mode (disables 14px RGB dispersion rim).");
-            uiIslandStyle = cfg.getInt("uiIslandStyle", "ui", 6, 0, 8,
-                    "Dynamic Island style ID (0=PILL, 2=COMPACT, 6=LIQUID_GLASS, 7=BOUNCE, 8=MUSIC_CAPSULE).");
+            uiIslandStyle = readIslandStyle(cfg);
+            readTaskPosition(cfg);
             uiIslandRotate = cfg.getBoolean("uiIslandRotate", "ui", true,
                     "Rotate status and queue while the task HUD is idle.");
             uiIslandShowFps = cfg.getBoolean("uiIslandShowFps", "ui", true,
@@ -305,6 +389,7 @@ public final class RtsConfig {
                     "Show Ping chip on Dynamic Island status page.");
             uiIslandShowClock = cfg.getBoolean("uiIslandShowClock", "ui", true,
                     "Show real-time clock chip on Dynamic Island status page.");
+            uiExpandedRail = cfg.getBoolean("uiExpandedRail", "ui", false, "Show page names in the navigation sidebar.");
             uiShowNeiSidebars = cfg.getBoolean("uiShowNeiSidebars", "ui", true,
                     "Show GTNH 2.9.0 NEI left bookmarks, right item grid, and bottom search bar alongside LiquidCommanderScreen.");
             uiShowBuilderNeiSidebars = cfg.getBoolean("uiShowBuilderNeiSidebars", "ui", false,
@@ -347,6 +432,7 @@ public final class RtsConfig {
             cfg.get("execution", "returnBorrowedTools", true).set(returnBorrowedTools);
             cfg.get("execution", "toolReturnList", "tools").set(toolReturnList);
             cfg.get("execution", "storeByproducts", true).set(storeByproducts);
+            cfg.get("execution", "sortAfterCrafting", false).set(sortAfterCrafting);
             cfg.get("execution", "machineWaitTimeoutTicks", 2400).set(Math.max(200, Math.min(24000, machineWaitTimeoutTicks)));
             cfg.get("execution", "machineStallTimeoutTicks", 400).set(Math.max(60, Math.min(6000, machineStallTimeoutTicks)));
             cfg.get("execution", "useAe2DirectPickBlock", true).set(useAe2DirectPickBlock);
@@ -356,7 +442,8 @@ public final class RtsConfig {
                     Math.max(0, Math.min(10, demolitionPostBreakCooldownTicks)));
             cfg.get("ui", "showAccessOverlay", true).set(showAccessOverlay);
             cfg.get("ui", "automationCamera", false).set(automationCamera);
-            cfg.get(NAVIGATION, "autoTakeoff", false).set(autoTakeoff);
+            cfg.get(NAVIGATION, "movementStrategy", MovementStrategy.SMART.name()).set(movementStrategy.name());
+            cfg.get(NAVIGATION, "flightSafety", FlightSafety.SAFE.name()).set(flightSafety.name());
             cfg.get(NAVIGATION, "autoSleepAtNight", false).set(autoSleepAtNight);
             cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get(NAVIGATION, "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
@@ -375,6 +462,7 @@ public final class RtsConfig {
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
             writePatternPolicy(cfg, requirePatterns);
             cfg.get("crafting", "deleteStockOnlyPatterns", false).set(deleteStockOnlyPatterns);
+            writeSchedulingAndRecorderConfig(cfg);
             cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);
             cfg.get("ai", "aiApiBaseUrl", "https://api.openai.com/v1").set(
                     aiApiBaseUrl != null ? aiApiBaseUrl : "https://api.openai.com/v1");
@@ -400,11 +488,13 @@ public final class RtsConfig {
             cfg.get("ui", "uiIosBlurLevel", 4).set(Math.max(0, Math.min(10, uiIosBlurLevel)));
             cfg.get("ui", "uiIosTransparency", 76).set(Math.max(15, Math.min(94, uiIosTransparency)));
             cfg.get("ui", "uiIosFrostOnly", false).set(uiIosFrostOnly);
-            cfg.get("ui", "uiIslandStyle", 6).set(uiIslandStyle);
+            cfg.get("ui", "uiIslandStyle", ISLAND_STANDARD).set(normalizeIslandStyle(uiIslandStyle));
+            writeTaskPosition(cfg);
             cfg.get("ui", "uiIslandRotate", true).set(uiIslandRotate);
             cfg.get("ui", "uiIslandShowFps", true).set(uiIslandShowFps);
             cfg.get("ui", "uiIslandShowPing", true).set(uiIslandShowPing);
             cfg.get("ui", "uiIslandShowClock", true).set(uiIslandShowClock);
+            cfg.get("ui", "uiExpandedRail", false).set(uiExpandedRail);
             cfg.get("ui", "uiShowNeiSidebars", true).set(uiShowNeiSidebars);
             cfg.get("ui", "uiShowBuilderNeiSidebars", false).set(uiShowBuilderNeiSidebars);
             cfg.get("ui", "uiCommanderWidthPercent", 66).set(Math.max(44, Math.min(86, uiCommanderWidthPercent)));

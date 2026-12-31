@@ -10,6 +10,12 @@ version = rtsVersion
 
 tasks.processResources { inputs.property("rtsPackageVersion", rtsVersion) }
 
+// Minecraft 容器模拟会跨用例持有大量方块、配方和点击记录。分批释放测试进程。
+tasks.test {
+    maxHeapSize = "1g"
+    forkEvery = 120
+}
+
 tasks.withType<org.gradle.language.jvm.tasks.ProcessResources>().configureEach {
     filteringCharset = "UTF-8"
 }
@@ -50,6 +56,8 @@ tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
 }
 
 tasks.named<org.gradle.jvm.tasks.Jar>("jar") {
+    // 开发入口随主源码编译，供开发客户端和单测使用。
+    exclude("com/gtnhrts/dev/**")
     // 旧版图标只留在源码中。打包时也排除增量构建残留的旧资源。
     exclude("assets/gtnhrts/textures/cozy/icons/**", "assets/gtnhrts/textures/gui/commander/**")
     manifest {
@@ -58,5 +66,6 @@ tasks.named<org.gradle.jvm.tasks.Jar>("jar") {
 }
 
 tasks.named<org.gradle.jvm.tasks.Jar>("sourcesJar") {
+    exclude("com/gtnhrts/dev/**")
     duplicatesStrategy = org.gradle.api.file.DuplicatesStrategy.EXCLUDE
 }

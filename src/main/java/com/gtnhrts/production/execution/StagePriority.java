@@ -1,12 +1,8 @@
 package com.gtnhrts.production.execution;
 
-import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
 import com.gtnhrts.production.recipe.ProductionPlan;
 import com.gtnhrts.production.recipe.ProductionTimeline;
-
-import java.util.List;
-import java.util.Map;
 
 /** Compared only after the upstream, station, tool, power and stock checks passed. */
 record StagePriority(int bucketOrder, boolean essential, boolean canLoadNow, long branchTicks, long machineTicks,
@@ -38,16 +34,11 @@ record StagePriority(int bucketOrder, boolean essential, boolean canLoadNow, lon
         return cost < other.cost;
     }
 
-    static boolean solidRefillReady(Map<ItemKey, Integer> available, Map<ItemKey, Integer> missing) {
-        return !missing.isEmpty() && missing.keySet().stream().noneMatch(key -> key.isFluid() || key.isSmelteryFluid())
-                && StageSupplies.deficits(available, missing, List.of(), 0).isEmpty();
-    }
-
     /** Let other machines start after a missed pickup or full tank. Restore normal priority at
      * the next periodic check, even if a long queue has kept us away from this machine. */
     static boolean retryingProbe(ActiveMachineRun run, long tick) {
         if (run.isComplete()) return false;
-        boolean retry = run.emptyCollectVisits > 0 || run.waitingForFirstOutput()
+        boolean retry = run.emptyCollectVisits > 0 || run.waitingForFirstOutput() && !run.hasRemainingInputsToLoad()
                 || run.lastFluidLoadStoppedByTankFull && run.hasRemainingInputsToLoad()
                         && run.remainingItemsToLoad.values().stream().noneMatch(amount -> amount > 0);
         return retry && tick < ActiveMachineRun.nextOutputCheck(run.lastVisitTick, -1,

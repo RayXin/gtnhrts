@@ -9,7 +9,7 @@ import com.gtnhrts.features.crops.CropSeedBank;
 import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
 import com.gtnhrts.features.thaumcraft.Tc4AspectMaterials;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.production.recipe.MaterialReserves;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;

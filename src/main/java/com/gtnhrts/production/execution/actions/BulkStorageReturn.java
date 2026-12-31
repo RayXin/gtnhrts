@@ -4,12 +4,12 @@ import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
-import com.gtnhrts.production.execution.gui.StackTransferPlan;
+import com.gtnhrts.interaction.click.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.GuiClickDriver;
+import com.gtnhrts.interaction.click.StackTransferPlan;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
@@ -24,7 +24,15 @@ final class BulkStorageReturn {
     final ItemKey key;
     private final BlockPos3 pos;
     private final TileEntity tile;
-    private final int slot, keep, before, pickup, hand;
+    private final int slot, keep, before, hand;
+    private int pickup;
+
+    /** 抽屉实际给得少时，只拆出确实多拿的部分。 */
+    boolean needsReturn(int received) {
+        if (received <= keep) return false;
+        pickup = received;
+        return true;
+    }
     private final ItemStack sample;
     private int target = -1, ticks;
     private boolean sent;
@@ -76,38 +84,51 @@ final class BulkStorageReturn {
     int tick(Minecraft mc, GuiClickDriver clicks) {
         var player = mc.thePlayer;
         var inventory = player.inventory;
-        if (mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != tile || tile.isInvalid()
-                || HeadlessContainerHelper.isServerContainerOpen(mc) || ++ticks > 160)
-            throw new ClickReceipts.Hold("原仓余量退回未确认，请核对背包和仓库 @" + pos);
+        boolean changed = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != tile || tile.isInvalid();
+        boolean opened = HeadlessContainerHelper.isServerContainerOpen(mc);
+        int gain = StorageFetchAction.countInPlayerMainInv(mc, key) - before;
+        // 即使最后一次同步来得晚，先结算已确认的退回。已点过原仓的余量绝不重复退。
+        if (sent && !changed && !opened && inventory.getItemStack() == null && gain == keep
+                && (transfer == null || transfer.confirmed(mc, tile))) {
+            restore(mc);
+            StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, pos);
+            return gain;
+        }
+        if (changed || opened || ++ticks > 160) {
+            String reason = changed ? "原仓已变化" : opened ? "退料时打开了其他窗口"
+                    : sent ? "退回后数量未对上" : "还未能将余量放回原仓";
+            throw new ClickReceipts.Hold(reason + " · " + key.displayName + " 背包净增 " + gain
+                    + "，应留 " + keep + "，应退 " + (pickup - keep) + " @" + pos);
+        }
+        if (sent) return 0;
         if (!clicks.isIdle()) {
             clicks.tick(mc);
             return 0;
         }
         if (inventory.getItemStack() != null) throw new ClickReceipts.Hold("退回余量时光标有物品");
-        int gain = StorageFetchAction.countInPlayerMainInv(mc, key) - before;
-        if (sent) {
-            if (gain != keep || transfer != null && !transfer.confirmed(mc, tile)) return 0;
-            restore(mc);
-            StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, pos);
-            return gain;
-        }
         if (gain < pickup) return 0;
         if (gain != pickup) throw new ClickReceipts.Hold("整组取料期间出现额外拾取，请核对 " + key.displayName);
         int extra = gain - keep;
         var bag = inventory.mainInventory;
-        if (target < 0) {
+        // 退回点击尚未发出，按实物重选快捷栏。优先用正好够退的一格，避免无谓拆分。
+        if (target < 0 || TaskManager.isReservedProductionHotbarSlot(target)
+                || bag[target] != null && !ClickPrediction.sameKind(bag[target], sample)) {
+            int empty = -1, partial = -1;
+            target = -1;
             for (int i = 0; i < 9; i++) {
                 if (TaskManager.isReservedProductionHotbarSlot(i)) continue;
-                if (bag[i] == null) target = i;
-                else if (ClickPrediction.sameKind(bag[i], sample) && bag[i].stackSize >= extra) {
-                    target = i;
-                    break;
+                if (bag[i] == null) empty = i;
+                else if (ClickPrediction.sameKind(bag[i], sample)) {
+                    if (bag[i].stackSize == extra) {
+                        target = i;
+                        break;
+                    }
+                    partial = i;
                 }
             }
+            if (target < 0) target = empty >= 0 ? empty : partial;
+            if (target < 0) throw new ClickReceipts.Hold("退回 " + key.displayName + " ×" + extra + " 需要一个可用快捷栏");
         }
-        if (target < 0 || TaskManager.isReservedProductionHotbarSlot(target)
-                || bag[target] != null && !ClickPrediction.sameKind(bag[target], sample))
-            throw new ClickReceipts.Hold("退料快捷栏发生变化，请核对 " + key.displayName);
         int n = bag[target] == null ? 0 : bag[target].stackSize;
         if (n != extra) {
             int other = -1;

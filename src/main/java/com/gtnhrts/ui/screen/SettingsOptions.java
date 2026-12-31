@@ -6,8 +6,11 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.building.topdown.Config;
 import com.gtnhrts.building.topdown.common.persist.RtsClientUiStateStore;
 import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.navigation.FlightSafety;
+import com.gtnhrts.navigation.MovementStrategy;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.GtCraftTools;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.core.settings.SettingsId;
 import com.gtnhrts.ui.core.settings.SettingsSectionId;
@@ -56,6 +59,8 @@ final class SettingsOptions {
                         }));
                 r.toggle(STORE_BYPRODUCTS, true, () -> RtsConfig.storeByproducts,
                         v -> { RtsConfig.storeByproducts = v; RtsConfig.save(); });
+                r.toggle(SORT_AFTER_CRAFTING, false, () -> RtsConfig.sortAfterCrafting,
+                        v -> { RtsConfig.sortAfterCrafting = v; RtsConfig.save(); });
                 r.heading(zhEn("建造仓储", "Build storage"));
                 BuilderPreferences.storage(r);
             }
@@ -189,7 +194,12 @@ final class SettingsOptions {
     private static void movement(SettingsRows r) {
         var cfg = RtsUiApi.config();
         r.toggle(SPRINT,true,() -> RtsConfig.allowSprint,cfg::setAllowSprint);
-        r.toggle(TAKEOFF,false,() -> RtsConfig.autoTakeoff,cfg::setAutoTakeoff);
+        r.choice(MOVEMENT_STRATEGY, new String[]{zhEn("仅步行", "Walk only"), zhEn("智能飞行", "Smart flight"),
+                        zhEn("优先飞行", "Prefer flight")}, RtsConfig.movementStrategy.ordinal(), 1,
+                i -> cfg.setMovementStrategy(MovementStrategy.values()[i]));
+        r.choice(FLIGHT_SAFETY, new String[]{zhEn("安全飞行", "Safe"), zhEn("激进飞行", "Aggressive")},
+                RtsConfig.flightSafety.ordinal(), FlightSafety.SAFE.ordinal(), i -> cfg.setFlightSafety(FlightSafety.values()[i]));
+        r.link(NO_FLY_ZONES, NoFlyZonePage.countLabel(), r.owner::openNoFlyZones);
         r.toggle(AUTO_CAMERA,false,() -> RtsConfig.automationCamera,cfg::setAutomationCamera);
         r.toggle(FREE_LOOK,false,() -> RtsConfig.freeLook,cfg::setFreeLook);
         r.heading(zhEn("途中的方块","Blocks along the route"));
@@ -199,6 +209,37 @@ final class SettingsOptions {
         r.toggle(PATH_PLACE,false,() -> RtsConfig.allowPathPlaceBlocks,cfg::setAllowPathPlaceBlocks);
         r.toggle(KEEP_MINING,false,() -> RtsConfig.continueMiningWhenFull,v -> { RtsConfig.continueMiningWhenFull = v; RtsConfig.save(); });
         r.toggle(AUTO_SLEEP,false,() -> RtsConfig.autoSleepAtNight,cfg::setAutoSleepAtNight);
+    }
+
+    private static void containers(SettingsRows r) {
+        var modes = java.util.List.of("AUTO", "UFC", "METAL", "TANK");
+        String selected = RtsConfig.preferredFluidContainer;
+        String note = SettingsRows.hint(PREFERRED_FLUID_CONTAINER);
+        if (!modes.contains(selected)) note = selected + " · " + note;
+        r.choice(PREFERRED_FLUID_CONTAINER, note,
+                new String[]{zhEn("自动", "Auto"), zhEn("通用单元", "UFC"),
+                    zhEn("金属大单元", "Metal"), zhEn("储罐", "Tank")},
+                modes.indexOf(selected), 0, index -> {
+                    RtsConfig.preferredFluidContainer = modes.get(index);
+                    RtsConfig.save();
+                });
+        var mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return;
+        var seen = new java.util.HashSet<String>();
+        for (var stack : mc.thePlayer.inventory.mainInventory) {
+            if (stack == null || !ItemKeyAdapter.canSupplyMachineFluid(stack)
+                    || !ItemKeyAdapter.isEmptyFluidContainer(stack) && !ItemKeyAdapter.isBulkFluidCarrier(stack)) continue;
+            String id = ItemKeyAdapter.getCachedRegistryId(stack.getItem());
+            if (id == null) continue;
+            String model = id + "@" + stack.getItemDamage();
+            if (!seen.add(model) || !model.equals(RtsConfig.normalizeFluidContainer(model))) continue;
+            r.link(PREFERRED_FLUID_CONTAINER, stack.getDisplayName(), model,
+                    selected.equals(model) ? zhEn("已选", "Selected") : zhEn("从背包选择", "Use from bag"), () -> {
+                        RtsConfig.preferredFluidContainer = model;
+                        RtsConfig.save();
+                        r.owner.changed();
+                    });
+        }
     }
 
     private static void crafting(SettingsRows r, Consumer<String> toast) {
@@ -214,6 +255,14 @@ final class SettingsOptions {
                     RtsConfig.save();
                     ProductionQueue.get().setRequirePatterns(required);
                     com.gtnhrts.api.ui.CraftingUiApi.get().requestQueuePreview();
+                });
+        containers(r);
+        r.heading(zhEn("生产记录", "Production logs"));
+        r.toggle(PRODUCTION_RECORDER, true,
+                () -> RtsConfig.productionRecorderEnabled,
+                v -> {
+                    RtsConfig.productionRecorderEnabled = v;
+                    RtsConfig.save();
                 });
         r.heading(zhEn("工具补做","Replacement tools"));
         r.number(DURABILITY,RtsConfig.toolMinDurability,0,100,5,RtsUiApi.config()::setToolMinDurability);
@@ -244,8 +293,7 @@ final class SettingsOptions {
         if (!any) r.link(MATERIALS,"",null);
     }
 
-    private static final int[] STYLES = {RtsDynamicIsland.STYLE_LIQUID_GLASS, RtsDynamicIsland.STYLE_PILL,
-            RtsDynamicIsland.STYLE_COMPACT, RtsDynamicIsland.STYLE_BOUNCE, RtsDynamicIsland.STYLE_MUSIC_CAPSULE};
+    private static final int[] STYLES = {RtsDynamicIsland.STYLE_LIQUID_GLASS, RtsDynamicIsland.STYLE_COMPACT};
 
     private static void hud(SettingsRows r) {
         r.toggle(SHOW_HUD,zhEn("快捷键 ","Shortcut ") + SettingsServices.key(RtsKeyHandler.KEY_TOGGLE_HUD),
@@ -253,26 +301,24 @@ final class SettingsOptions {
         boolean enabled = RtsConfig.showHud;
         String reason = zhEn("需先开启任务浮窗","Enable the task HUD first");
         r.disabled(enabled ? "" : reason);
-        String[] names = {zhEn("玻璃","Glass"),zhEn("经典","Classic"),zhEn("紧凑","Compact"),
-                zhEn("回弹","Bounce"),zhEn("音乐","Music")};
+        String[] names = java.util.Arrays.stream(STYLES).mapToObj(RtsDynamicIsland::styleName).toArray(String[]::new);
         if (r.accept(HUD_STYLE, title(HUD_STYLE), String.join(" ",names))) {
             var row = Flow.row().size(r.width,58);
             for (int i = 0; i < STYLES.length; i++) {
                 int index = i;
-                row.child(r.k.action(r.width / 5,58,(w,h,o) -> {
+                row.child(r.k.action(r.width / STYLES.length,58,(w,h,o) -> {
                     var p = r.p;
                     boolean selected = RtsConfig.uiIslandStyle == STYLES[index];
                     CommanderSkin.tile(p,2,1,w - 4,h - 2,enabled && o,false);
                     if (selected) LiquidGlassRenderer.drawRoundedOutline(2,1,w - 4,h - 2,5,1,enabled ? p.accent : p.muted);
-                    int width = Math.min(w - 14,index == 2 ? 36 : 58), x = (w - width) / 2;
-                    int y = index == 3 ? 7 : 10;
-                    rect(x,y,width,index == 2 ? 12 : 18,index == 0 ? 4 : 9,p.bg);
+                    boolean compact = STYLES[index] == RtsDynamicIsland.STYLE_COMPACT;
+                    int width = Math.min(w - 14, compact ? 36 : 58), x = (w - width) / 2;
+                    int y = compact ? 13 : 10;
+                    rect(x,y,width,compact ? 12 : 18,compact ? 6 : 4,p.bg);
                     int color = enabled ? p.accent : p.muted;
-                    if (index == 4) RtsIcons.draw(RtsIcons.Icon.MUSIC,x + 8,y + 9,10,color);
-                    else rect(x + 4,y + (index == 2 ? 4 : 6),5,5,2,color);
-                    rect(x + 12,y + (index == 2 ? 5 : 6),width - 18,2,1,p.ink);
-                    if (index != 2) rect(x + 12,y + 11,(width - 18) / 2,2,1,color);
-                    if (index == 3) rect(x + 6,y + 21,width - 12,2,1,p.border);
+                    rect(x + 4,y + (compact ? 4 : 6),5,5,2,color);
+                    rect(x + 12,y + (compact ? 5 : 6),width - 18,2,1,p.ink);
+                    if (!compact) rect(x + 12,y + 11,(width - 18) / 2,2,1,color);
                     center(names[index],2,31,w - 4,23,11,enabled && selected ? p.accent : p.muted);
                     if (o) r.k.tooltip(enabled ? names[index] : reason);
                 }, mouse -> {

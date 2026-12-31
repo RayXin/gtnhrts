@@ -18,7 +18,7 @@ final class JobReports {
     private JobReports() {}
 
     static String target(ProductionPlan plan) {
-        return TaskReport.amount(plan.target, plan.targetCount);
+        return TaskReport.amount(plan.rootTree != null && plan.rootTree.isKitRoot() ? plan.rootTree.item : plan.target, plan.targetCount);
     }
 
     static String stage(ProductionPlan plan, int index, WorldStation actual) {
@@ -59,6 +59,10 @@ final class JobReports {
         if (run.waitingForCellsVisits > 0)
             return TaskReport.problem(WAITING, task, stage, zhEn("收取流体需要空容器 ", "Need empty containers for ")
                     + run.waitingOutputFluidName, progress);
+        if (run.oldBatchWake > 0)
+            return new TaskReport(WAITING, task, stage, run.restartVisits > 0
+                    ? zhEn("已保留投料，稍后回原机核对工作开关", "Inputs retained. Rechecking the original switch shortly")
+                    : zhEn("等待原有加工结束", "Waiting for previous batch"), "", progress);
         if (run.hasRemainingInputsToLoad())
             return new TaskReport(WORKING, task, stage, zhEn("等待下一批投料", "Waiting to refill"), "", progress);
         if (active > 0)

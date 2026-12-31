@@ -2,7 +2,7 @@ package com.gtnhrts.production.execution.actions;
 
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.actions.MultiblockTransfers.Port;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
@@ -48,6 +48,13 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
             var owner = mc.theWorld.getTileEntity(p.x, p.y, p.z);
             var current = Part.read(owner);
             if (current == null) return null;
+            // 结构损坏时扫描器可能不再返回候选工作站，仍须能在原控制器读取 GT 的故障。
+            if (port == null && owner instanceof IGregTechTileEntity gt
+                    && gt.getMetaTileID() == member.metaTileId
+                    && current.machine() instanceof gregtech.api.metatileentity.implementations.MTEMultiBlockBase) {
+                parts.put(p, current);
+                continue;
+            }
             var fresh = GtMachineInspector.inspectTileEntity(mc.theWorld, owner, p);
             if (fresh == null || fresh.metaTileId != member.metaTileId || !member.machineId.equals(fresh.machineId)
                     || (port != null && !MultiblockTransfers.attached(fresh, pos, port))) return null;
@@ -61,15 +68,21 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
         if (!MultiblockTransfers.sameWindow(link, mc.getNetHandler(), container,
                 HeadlessContainerHelper.getOpenServerContainer(mc), number, container.windowId,
                 HeadlessContainerHelper.isPlayerOwnedWindow(mc)) || !matchesTile()) return false;
-        for (var entry : parts.entrySet()) {
-            var p = entry.getKey();
-            if (!entry.getValue().unchanged(mc.theWorld.getTileEntity(p.x, p.y, p.z))) return false;
-        }
+        if (!sameParts(mc)) return false;
         if (port == null) return members.stream().anyMatch(member -> member.pos.equals(pos));
         return MultiblockTransfers.verifiedOwners(members, pos, port, member -> switch (port) {
             case INPUT_BUS, OUTPUT_BUS -> GtMachineInspector.liveItemBus(mc.theWorld, member, pos, port == Port.INPUT_BUS);
             case INPUT_HATCH, OUTPUT_HATCH -> GtMachineInspector.liveFluidHatch(mc.theWorld, member, pos, port == Port.INPUT_HATCH);
         });
+    }
+
+    boolean sameParts(Minecraft mc) {
+        if (link != mc.getNetHandler()) return false;
+        for (var entry : parts.entrySet()) {
+            var p = entry.getKey();
+            if (!entry.getValue().unchanged(mc.theWorld.getTileEntity(p.x, p.y, p.z))) return false;
+        }
+        return true;
     }
 
     private boolean matchesTile() {
@@ -93,5 +106,17 @@ record MultiblockWindow(Object link, Container container, int number, TileEntity
                     mc.theWorld.getTileEntity(p.x, p.y, p.z), member.metaTileId))) return true;
         }
         return false;
+    }
+
+    boolean ownedInput() {
+        return port == Port.INPUT_HATCH && MultiblockTransfers.idleInputOwners(members, pos,
+                com.gtnhrts.world.StorageAccessConfig.get().boundControllers(pos), member -> true);
+    }
+
+    boolean idleInput(Minecraft mc) {
+        return port == Port.INPUT_HATCH && MultiblockTransfers.idleInputOwners(members, pos,
+                com.gtnhrts.world.StorageAccessConfig.get().boundControllers(pos),
+                member -> Boolean.FALSE.equals(GtMachineInspector.observedActivity(
+                        mc.theWorld.getTileEntity(member.pos.x, member.pos.y, member.pos.z), member.metaTileId)));
     }
 }

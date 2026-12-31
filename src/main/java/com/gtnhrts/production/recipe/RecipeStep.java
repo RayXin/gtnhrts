@@ -298,21 +298,24 @@ public final class RecipeStep {
     /** Bug #97b：在 GT5U mOutputs 中的 0 基物品输出槽位下标（例如 1+ 槽位要求 HV 研磨机或多输出槽机器！）。 */
     public final int primaryOutputSlotIndex;
     private int primarySlots = 1;
+    private int lastPrimarySlot;
 
     /** Multiple guaranteed GT stacks can represent a single logical yield. */
-    RecipeStep withPrimarySlots(int slots) {
+    RecipeStep withPrimarySlots(int slots, int lastSlot) {
         primarySlots = Math.max(1, slots);
+        lastPrimarySlot = Math.max(primaryOutputSlotIndex, lastSlot);
         return this;
     }
 
     int primarySlots() { return primarySlots; }
+    public int lastPrimarySlot() { return lastPrimarySlot; }
 
     public final int durationTicks;
     private int baseEUt;
 
-    public int baseEUt() { return baseEUt; }
     private EnderIoRecipe.Layout enderIo;
 
+    public int baseEUt() { return baseEUt; }
     RecipeStep withBaseEUt(int value) {
         baseEUt = value;
         return this;
@@ -352,6 +355,53 @@ public final class RecipeStep {
     public final ItemKey primaryOutput;
     public final int primaryOutputCount;
     public final List<ItemAmount> extraOutputs;
+
+    // 同一张机器配方会按每个可收取的产物分别建索引。序号只在单个产物的查询中有效，
+    // 不能靠它或相似的输入反推另一条做法。这个关联只随当前索引存活，存档仍使用各自的配方签名。
+    private record Products(Object source, int variant, List<ItemKey> optional) {}
+    private transient Products products;
+
+    public RecipeStep withProductsOf(Object source) {
+        return withProductsOf(source, 0, List.of());
+    }
+
+    RecipeStep withProductsOf(Object source, int variant, List<ItemKey> optional) {
+        if (primaryFluidInCells() || !extraOutputs.isEmpty() || !optional.isEmpty() || outputChance < 10000
+                || "gt.recipe.blastfurnace".equals(machineId) || "gt.recipe.primitiveblastfurnace".equals(machineId))
+            products = new Products(Objects.requireNonNull(source), variant, List.copyOf(optional));
+        return this;
+    }
+
+    /** 概率产物可以单独作为目标，但绝不能混入规划器按必出入账的 extraOutputs。 */
+    public List<ItemKey> otherProducts() {
+        if (products == null) return List.of();
+        var keys = new java.util.LinkedHashSet<ItemKey>();
+        for (var extra : extraOutputs) keys.add(extra.item);
+        keys.addAll(products.optional);
+        keys.remove(primaryOutput);
+        return List.copyOf(keys);
+    }
+
+    public List<ItemKey> optionalProducts() { return products == null ? List.of() : products.optional; }
+
+    Object productSource() { return products == null ? null : products.source; }
+
+    public boolean isProductOf(Object source) {
+        return products != null && products.source == source;
+    }
+
+    public boolean sharesProductsWith(RecipeStep other) {
+        return products != null && other != null && other.isProductOf(products.source)
+                && products.variant == other.products.variant && kind == other.kind && machineId.equals(other.machineId);
+    }
+
+    /** 同一产物的必出槽已合并。只有概率槽时保留一条真实的收取路线，不将多次抽取相加。 */
+    public boolean preferredOutputTo(RecipeStep other) {
+        if (other == null || outputChance != other.outputChance) return other == null || outputChance > other.outputChance;
+        if (primaryOutputCount != other.primaryOutputCount) return primaryOutputCount > other.primaryOutputCount;
+        return primaryOutputSlotIndex < other.primaryOutputSlotIndex;
+    }
+
     /** 可选的可合成工具耐久/等级品质评分（例如 GT 元工具 / 铁路撬棍，Bug #9）。 */
     public final int toolQualityScore;
     private volatile String successfulRouteSignature;
@@ -362,20 +412,6 @@ public final class RecipeStep {
     // 仅在为已选站点创建的副本上记录。全局配方索引、手选签名保留真实的完整输入。
     private java.util.Map<ItemKey, Integer> supplied = java.util.Map.of();
     private RecipeStep physical;
-    // GT 单方块只生成前 N 个输出槽的物品。钉选仍按 NEI 完整配方识别。
-    private int[] splitYield;
-
-    RecipeStep withSplitYield(int[] counts) {
-        splitYield = counts;
-        return this;
-    }
-
-    int yieldAt(com.gtnhrts.world.WorldStation station) {
-        int slots = station.getItemOutputSlots();
-        return splitYield == null || slots >= splitYield.length ? primaryOutputCount
-                : slots <= 0 ? 0 : splitYield[slots - 1];
-    }
-
     public java.util.Map<ItemKey, Integer> supplied() { return supplied; }
     public RecipeStep physical() { return physical == null ? this : physical; }
 
@@ -400,9 +436,7 @@ public final class RecipeStep {
         boolean table = kind == Kind.TIC_CASTING_TABLE && station.type == com.gtnhrts.world.StationType.TIC_CASTING_TABLE;
         if (!isMachineRecipe() && !table) return this;
         var filters = station.setup.filters();
-        int yield = yieldAt(station);
-        if (yield <= 0) return null;
-        if (yield == primaryOutputCount && station.setup.supplies().isEmpty() && !filters.restrictsInputs()) return this;
+        if (station.setup.supplies().isEmpty() && !filters.restrictsInputs()) return this;
         var external = new java.util.LinkedHashMap<ItemKey, Integer>();
         var carried = new java.util.ArrayList<IngredientSpec>();
         boolean narrowed = false;
@@ -423,11 +457,11 @@ public final class RecipeStep {
                 }
             }
         }
-        if (external.isEmpty() && !narrowed && yield == primaryOutputCount) return this;
+        if (external.isEmpty() && !narrowed) return this;
         // 没有可由订单控制的投入时必须使用持续生产出口，不能构造无限零成本配方。
         if (carried.stream().noneMatch(i -> !i.nonConsumed && !i.isProgrammedCircuit
                 && i != inventoryOnlyContainer() && i.count > 0)) return null;
-        var copy = copyWith(carried, craftingGrid, yield, appliedSlotSignature);
+        var copy = withPinnedInputs(carried, craftingGrid);
         copy.physical = this;
         copy.supplied = java.util.Collections.unmodifiableMap(external);
         return copy;
@@ -463,10 +497,10 @@ public final class RecipeStep {
                 requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
                 primaryOutputSlotIndex, durationTicks, resolved, grid, shaped, primaryOutput, primaryOutputCount,
                 extraOutputs, toolQualityScore);
-        step.splitYield = splitYield;
-        step.primarySlots = primarySlots;
-        step.enderIo = enderIo;
+        step.withPrimarySlots(primarySlots, lastPrimarySlot);
         step.baseEUt = baseEUt;
+        step.products = products;
+        step.enderIo = enderIo;
         step.controllerItems = controllerItems;
         step.toolMaterial = toolMaterial;
         step.toolIcon = toolIcon;
@@ -475,8 +509,17 @@ public final class RecipeStep {
     }
 
     boolean matchesIdentity(String identity) {
-        return successfulRouteSignature().equals(identity)
-                || beforeToolSplit != null && beforeToolSplit.successfulRouteSignature().equals(identity);
+        return successfulRouteSignature().equals(identity) || legacySignature().equals(identity)
+                || beforeToolSplit != null && beforeToolSplit.matchesIdentity(identity);
+    }
+
+    // 旧样板和禁用记录未区分工具材质、控制器物品与概率副产物。新选择只写完整签名。
+    private volatile String legacySignature;
+
+    String legacySignature() {
+        if (toolMaterial == null && controllerItems.isEmpty() && optionalProducts().isEmpty()) return successfulRouteSignature();
+        if (legacySignature == null) legacySignature = PinnedRecipeSpec.computeSuccessfulRouteSignature(this, false);
+        return legacySignature;
     }
 
     RecipeStep beforeToolSplit() { return beforeToolSplit; }
@@ -500,6 +543,16 @@ public final class RecipeStep {
         return controllerItems;
     }
 
+    List<String> controllerKeys() {
+        if (controllerItems.isEmpty()) return List.of();
+        return controllerItems.stream().map(stack -> net.minecraft.item.Item.itemRegistry.getNameForObject(stack.getItem())
+                + "@" + stack.getItemDamage() + "/" + stack.getTagCompound()).sorted().toList();
+    }
+
+    public boolean sameIndexedRecipe(RecipeStep other) {
+        return other != null && successfulRouteSignature().equals(other.successfulRouteSignature());
+    }
+
     public String successfulRouteSignature() {
         String signature = successfulRouteSignature;
         if (signature == null) {
@@ -516,20 +569,16 @@ public final class RecipeStep {
 
     RecipeStep withPinnedInputs(List<IngredientSpec> narrowedInputs, List<IngredientSpec> narrowedGrid,
                                 String slotSignature) {
-        return copyWith(narrowedInputs, narrowedGrid, primaryOutputCount, slotSignature);
-    }
-
-    private RecipeStep copyWith(List<IngredientSpec> narrowedInputs, List<IngredientSpec> narrowedGrid,
-                                int count, String slotSignature) {
         RecipeStep copy = new RecipeStep(recipeId, kind, machineId, minTier, requiredCircuit,
                 requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
                 primaryOutputSlotIndex, durationTicks, narrowedInputs, narrowedGrid, shaped,
-                primaryOutput, count, extraOutputs, toolQualityScore);
-        copy.baseEUt = baseEUt;
-        copy.splitYield = splitYield;
+                primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
+        copy.legacySignature = legacySignature();
         copy.appliedSlotSignature = slotSignature;
-        copy.primarySlots = primarySlots;
+        copy.withPrimarySlots(primarySlots, lastPrimarySlot);
+        copy.baseEUt = baseEUt;
+        copy.products = products;
         copy.enderIo = enderIo;
         copy.controllerItems = controllerItems;
         copy.toolMaterial = toolMaterial;
@@ -548,11 +597,12 @@ public final class RecipeStep {
                 primaryOutputSlotIndex, durationTicks, inputs, craftingGrid, shaped,
                 pinnedOutput, primaryOutputCount, extraOutputs, toolQualityScore);
         copy.successfulRouteSignature = successfulRouteSignature();
+        copy.legacySignature = legacySignature();
         copy.appliedSlotSignature = appliedSlotSignature;
-        copy.splitYield = splitYield;
-        copy.primarySlots = primarySlots;
-        copy.enderIo = enderIo;
+        copy.withPrimarySlots(primarySlots, lastPrimarySlot);
         copy.baseEUt = baseEUt;
+        copy.products = products;
+        copy.enderIo = enderIo;
         copy.controllerItems = controllerItems;
         copy.toolMaterial = toolMaterial;
         copy.toolIcon = toolIcon;
@@ -622,6 +672,7 @@ public final class RecipeStep {
         this.outputChance = Math.max(1, Math.min(10000, outputChance));
         this.actualFluidOutputSlots = actualFluidOutputSlots;
         this.primaryOutputSlotIndex = Math.max(0, primaryOutputSlotIndex);
+        this.lastPrimarySlot = this.primaryOutputSlotIndex;
         this.durationTicks = Math.max(1, durationTicks);
         this.inputs = inputs == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(inputs));
         this.craftingGrid = craftingGrid == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(craftingGrid));
@@ -673,8 +724,22 @@ public final class RecipeStep {
         return false;
     }
 
+    /** GT 的满单元按所含流体参与规划，实物从物品槽收取。 */
+    public boolean primaryFluidInCells() {
+        return primaryOutput.isFluid() && recipeId.startsWith("gt_cellfl:");
+    }
+
+    public boolean primaryFluidInTank() {
+        return primaryOutput.isFluid() && !primaryFluidInCells();
+    }
+
     public boolean producesFluid() {
-        if (primaryOutput.isFluid()) return true;
+        return primaryFluidInCells() || hasTankOutput();
+    }
+
+    /** 只有实际排液才需要另备空容器，满单元配方仍可能有液态副产物。 */
+    public boolean hasTankOutput() {
+        if (primaryFluidInTank()) return true;
         for (ItemAmount ex : extraOutputs) {
             if (ex.item.isFluid()) return true;
         }

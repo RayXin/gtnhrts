@@ -1,5 +1,7 @@
 package com.gtnhrts.production.execution.gui;
 
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.InventoryBasic;
@@ -33,6 +35,19 @@ class CursorProtectionTest {
         assertTrue(split.cursorReady(new ItemStack(item, 20)));
         var shift = new com.gtnhrts.compat.UnifiedStorageBridge.Ae2Transfer(sample, 1, 64, false);
         assertThrows(ClickReceipts.Hold.class, () -> shift.cursorReady(new ItemStack(item, 32)));
+    }
+
+    @Test void ae2EmptyCellsMayArriveWithOrWithoutAnEmptyTag() {
+        var plain = new ItemStack(new net.minecraftforge.fluids.ItemFluidContainer(0, 1000));
+        var tagged = plain.copy();
+        tagged.setTagCompound(new NBTTagCompound());
+        tagged.stackSize = 7;
+        var seven = new com.gtnhrts.compat.UnifiedStorageBridge.Ae2Transfer(plain, 7, 7, true);
+        assertTrue(seven.cursorReady(tagged));
+        var one = new com.gtnhrts.compat.UnifiedStorageBridge.Ae2Transfer(tagged, 1, 1, true);
+        assertTrue(one.cursorReady(plain));
+        tagged.getTagCompound().setString("FluidName", "oil");
+        assertThrows(ClickReceipts.Hold.class, () -> seven.cursorReady(tagged));
     }
 
     @Test void aDrainedCellWithAnEmptyTagGoesBackToAFreeSlotBeforeMerging() {

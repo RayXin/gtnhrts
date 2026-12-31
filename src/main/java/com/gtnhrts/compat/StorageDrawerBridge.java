@@ -587,10 +587,7 @@ public final class StorageDrawerBridge {
         for (float[] uv : candidates) {
             float[] hit = HitCoordMath.facePoint(side, uv[0], uv[1], halfDepth);
             try {
-                int resolved = (drawerSlotParamCount == 5)
-                        ? (Integer) mGetDrawerSlot.invoke(block, side, rot, hit[0], hit[1], hit[2])
-                        : (Integer) mGetDrawerSlot.invoke(block, side, hit[0], hit[1], hit[2]);
-                if (resolved == targetSlot) {
+                if (resolves(block, side, rot, hit[0], hit[1], hit[2], targetSlot)) {
                     return hit;
                 }
             } catch (Throwable ignored) {}
@@ -598,16 +595,70 @@ public final class StorageDrawerBridge {
         return fallback;
     }
 
-    /**
-     * 让玩家视角合法对准抽屉正面，挥动手臂，并发送 StorageDrawers 官方的
-     * {@code BlockClickMessage} 以取出 1 个物品或整组物品。
-     */
-    public static boolean sendTakeClick(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot, boolean takeFullStack) {
-        if (mc == null || mc.thePlayer == null || mc.theWorld == null || !isDrawerTile(tile) || tile.isInvalid()
+    /** Validate the actual first intersection as well as the packet's sub-drawer coordinates. */
+    public static boolean canAimTake(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot) {
+        if (FunctionalDrawer.isDrawer(tile)) return FunctionalDrawer.aim(mc, pos, tile, slot) != null;
+        if (!isDrawerTile(tile) || tile.isInvalid() || mc.playerController == null
                 || mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != tile) return false;
+        try {
+            int side = (Integer) mGetDirection.invoke(tile);
+            if (side < 2 || side > 5) return false;
+            var point = computeHitCoordsForSlot(mc.theWorld, pos, tile, slot);
+            var eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+            var look = com.gtnhrts.navigation.api.Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
+                    pos.x + point[0], pos.y + point[1], pos.z + point[2]);
+            var hit = InputOverrideHandler.rayTraceFromEye(mc.theWorld, eye, look,
+                    mc.playerController.getBlockReachDistance());
+            if (hit == null || hit.blockX != pos.x || hit.blockY != pos.y || hit.blockZ != pos.z
+                    || hit.sideHit != side || hit.hitVec == null) return false;
+            Block block = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
+            if (mGetDrawerSlot == null) return slot == 0 && resolveDrawerSlotCount(block, tile) == 1;
+            int rotation = getRotation(tile);
+            return resolves(block, side, rotation, point[0], point[1], point[2], slot)
+                    && resolves(block, side, rotation, (float) (hit.hitVec.xCoord - pos.x),
+                    (float) (hit.hitVec.yCoord - pos.y), (float) (hit.hitVec.zCoord - pos.z), slot);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean resolves(Block block, int side, int rotation, float x, float y, float z, int slot)
+            throws ReflectiveOperationException {
+        return slot == (drawerSlotParamCount == 5
+                ? (Integer) mGetDrawerSlot.invoke(block, side, rotation, x, y, z)
+                : (Integer) mGetDrawerSlot.invoke(block, side, x, y, z));
+    }
+
+    public enum TakeResult {
+        SENT("", ""),
+        UNKNOWN("抽屉点击未确认", "Drawer click unconfirmed"),
+        CHANGED("抽屉或槽位已变化", "Drawer or slot changed"),
+        CREATIVE("创造模式无法安全左键取料", "Cannot safely left-click in creative mode"),
+        DISCONNECTED("未连接服务器", "No server connection"),
+        CURSOR("光标非空，请先放下物品", "Put down the item on the cursor"),
+        WINDOW("容器界面尚未关闭", "Container window still open"),
+        BUSY("正在使用物品或骑乘", "Using an item or riding"),
+        MISS("视线未命中抽屉正面目标格或超出触及距离", "Drawer face slot obstructed or beyond reach"),
+        NO_HAND("快捷栏无安全槽位，请空出一格或放入普通物品", "Free a hotbar slot or put a non-tool item there"),
+        INSTANT_BREAK("左键有秒破抽屉的风险", "Left-click could break the drawer instantly");
+
+        private final String zh, en;
+
+        TakeResult(String zh, String en) {
+            this.zh = zh;
+            this.en = en;
+        }
+
+        public String reason() { return com.gtnhrts.client.RtsI18n.zhEn(zh, en); }
+    }
+
+    /** Storage Drawers 使用 BlockClickMessage，Functional Storage 使用原版左键。 */
+    public static TakeResult sendTakeClick(Minecraft mc, BlockPos3 pos, TileEntity tile, int slot, boolean takeFullStack) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || !isDrawerTile(tile) || tile.isInvalid()
+                || mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) != tile) return TakeResult.CHANGED;
         if (FunctionalDrawer.isDrawer(tile)) return FunctionalDrawer.take(mc, pos, tile, slot, takeFullStack);
         init();
-        if (!available || sdNetwork == null || ctorBlockClickMessage == null) return false;
+        if (!available || sdNetwork == null || ctorBlockClickMessage == null) return TakeResult.UNKNOWN;
         int side = getFrontSide(tile);
         float[] hit = computeHitCoordsForSlot(mc.theWorld, pos, tile, slot);
         float hx = hit[0], hy = hit[1], hz = hit[2];
@@ -626,10 +677,10 @@ public final class StorageDrawerBridge {
             Object msg = ctorBlockClickMessage.newInstance(
                     pos.x, pos.y, pos.z, side, hx, hy, hz, invertShift, false);
             sdNetwork.sendToServer((IMessage) msg);
-            return true;
+            return TakeResult.SENT;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[StorageDrawerBridge] Failed to send drawer take click @{}: {}", pos, t.toString());
-            return false;
+            return TakeResult.UNKNOWN;
         }
     }
 }

@@ -1,8 +1,11 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.compat.BackpackStorageBridge;
+import com.gtnhrts.world.HazardPolicy;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.client.RtsI18n;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.Item;
@@ -27,11 +30,44 @@ public final class HotItemSafetyHelper {
     private static boolean gtHazmatReflectInit;
     private static Method mIsWearingFullHeatHazmat;
     private static Method mIsWearingFullFrostHazmat;
+    private static Method mElectricHazmat;
+    private static Method mFullHazmatPiece;
     private static Method mGetHeatDamageFromItem;
     private static Method mProtectsAgainstHazardFully;
     private static Object enumHazardHeat;
     private static Object enumHazardFrost;
     private static Method mBaublesGetBaubles;
+
+    /** GT 的热锭伤害带 fire 标记。龙之进化按当前穿戴装备的总抗火值取消该伤害，无尽散件也可生效。 */
+    static final class ArmorFireResistance {
+        private static final ArmorFireResistance DE = resolve();
+        private final Method summary;
+        private final java.lang.reflect.Field resistance;
+
+        ArmorFireResistance(Class<?> type) throws ReflectiveOperationException {
+            summary = type.getMethod("get", EntityPlayer.class);
+            resistance = type.getField("fireResistance");
+        }
+
+        private static ArmorFireResistance resolve() {
+            try {
+                return new ArmorFireResistance(Class.forName(
+                        "com.brandon3055.draconicevolution.common.items.armor.ArmorSummary", false,
+                        HotItemSafetyHelper.class.getClassLoader()));
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return null;
+            }
+        }
+
+        boolean protects(EntityPlayer player) {
+            try {
+                Object equipped = summary.invoke(null, player);
+                return equipped != null && resistance.getFloat(equipped) >= 1f;
+            } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+                return false;
+            }
+        }
+    }
 
     /**
      * 可无头测试的纯 Java 高温隔热与深冷防冻伤保护策略。
@@ -40,27 +76,28 @@ public final class HotItemSafetyHelper {
      *       （在返回 {@code Boolean.FALSE} 时绝不回退到护甲名称字符串启发式判断）；</li>
      *   <li>从回退隔热护甲启发式规则中排除 IC2 纳米套（{@code "nano"}）；</li>
      *   <li>绝不允许 {@code Potion.fireResistance} 或 {@code isImmuneToFire()} 屏蔽深冷流体/物品
-     *       （{@code <= 220K}，如 {@code liquid_nitrogen}、{@code liquid_oxygen}、{@code liquid_helium}、
+     *       （如 {@code liquid_nitrogen}、{@code liquid_oxygen}、{@code liquid_helium}、
      *       {@code cryotheum}）的冻伤危险防护检查。</li>
      * </ul>
      */
     public static final class ProtectionPolicy {
-        private ProtectionPolicy() {}
-
-        public static boolean isCryogenicTemperature(int temperatureKelvin) {
-            return temperatureKelvin <= 220;
+        // Only used without a live GT damage reading. A fixed cellMolten and an NBT tank are distinct items.
+        private static boolean safeMoltenCarrier(String id, int meta, String fluid) {
+            return fluid != null && fluid.toLowerCase(Locale.ROOT).startsWith("molten.")
+                    && ("IC2:itemFluidCell".equalsIgnoreCase(id) || ItemKeyAdapter.isGtLargeFluidCell(id, meta));
         }
+
+        private ProtectionPolicy() {}
 
         public static boolean isCryogenicFluidName(String fluidName) {
             if (fluidName == null || fluidName.isEmpty()) return false;
-            String fl = fluidName.trim().toLowerCase(Locale.ROOT);
-            return fl.contains("liquid_nitrogen")
-                    || fl.contains("liquid_oxygen")
-                    || fl.contains("liquid_helium")
-                    || fl.contains("liquid_air")
-                    || fl.contains("liquid_hydrogen")
-                    || fl.contains("liquid_argon")
-                    || fl.contains("cryotheum");
+            // Forge 的温度可能是化学熔点，不能据此推断背包冻伤。
+            String fl = fluidName.trim().toLowerCase(Locale.ROOT).replace("_", "").replace(".", "");
+            return fl.contains("liquidnitrogen") || fl.contains("liquidoxygen")
+                    || fl.contains("liquidhelium") || fl.contains("liquidair")
+                    || fl.contains("liquidhydrogen") || fl.contains("liquidargon")
+                    || fl.contains("liquidmethane") || fl.contains("liquidfluorine")
+                    || fl.contains("cryotheum") || fl.contains("supercoolant");
         }
 
         public static boolean isArmorPieceFallbackHeatProtective(String armorClassName, String armorUnlocName) {
@@ -87,11 +124,11 @@ public final class HotItemSafetyHelper {
                                                        boolean immuneToFire,
                                                        boolean hasFireResistance,
                                                        Boolean hazmatReflectResult,
-                                                       boolean hasBaubleGloveProtection,
+                                                       boolean hasFullHeatBauble,
                                                        int fallbackProtectedArmorPieces) {
             if (creativeMode) return true;
             if (isCryogenic) {
-                // 抗火药水 / 火焰免疫绝不能抵御深冷（<= 220K）冻伤！
+                // 抗火药水 / 火焰免疫绝不能抵御深冷冻伤！
                 if (hazmatReflectResult != null) {
                     return hazmatReflectResult;
                 }
@@ -102,9 +139,9 @@ public final class HotItemSafetyHelper {
             }
             if (hazmatReflectResult != null) {
                 // 严格采信 HazardProtection.isWearingFullHeatHazmat == false，绝不回退到护甲字符串启发式判断！
-                return hazmatReflectResult || hasBaubleGloveProtection;
+                return hazmatReflectResult || hasFullHeatBauble;
             }
-            return hasBaubleGloveProtection || fallbackProtectedArmorPieces >= 4;
+            return hasFullHeatBauble || fallbackProtectedArmorPieces >= 4;
         }
 
         /**
@@ -114,7 +151,7 @@ public final class HotItemSafetyHelper {
          *   <li>当 {@code gtHeatDamageReflectResult != null} 时：若 {@code != 0.0f}（如工业高炉热坎塔尔/热钛/热钨钢锭、
          *       等离子单元、深冷材料）直接判定为危险源；若 {@code == 0.0f}，则说明 GT5u 明确不对其施加背包烫伤，
          *       此时仅当命中 {@code HazardousItems.xml} 的显式岩浆容器（如 {@code clayBucketLava}、{@code lava_bucket}、
-         *       装有 {@code lava} 的流体容器）或深冷流体（{@code <= 220K}）时才判为危险源，
+         *       装有 {@code lava} 的流体容器）或深冷流体时才判为危险源，
          *       彻底杜绝将 {@code TConstruct:buckets@25}（黏性凝胶桶，{@code glue} ~473K）、杂酚油桶等无害温热桶误判为烫手物品！</li>
          *   <li>无反射环境（无头单测）下按 {@code ingotHot*}/{@code cellPlasma*}/12000..12999/显式危险流体规则判定。</li>
          * </ul>
@@ -185,9 +222,6 @@ public final class HotItemSafetyHelper {
                     || isCryogenicFluidName(fl)) {
                 return true;
             }
-            if (temperatureKelvin > 0 && isCryogenicTemperature(temperatureKelvin)) {
-                return true;
-            }
             // 仅将岩浆级超高温（>= 1300K）无名前缀流体视为潜在烫伤源，绝不用 373K（100℃沸水/温胶水）误拦常规化工流体！
             return temperatureKelvin >= 1300;
         }
@@ -205,6 +239,8 @@ public final class HotItemSafetyHelper {
                                                             boolean hasHotOreTag,
                                                             String unlocalizedName,
                                                             String displayName) {
+            if (gtHeatDamageReflectResult != null && gtHeatDamageReflectResult < 0.0f
+                    || isCryogenicFluidName(containedFluidName)) return true;
             if (isSafeNonScaldingBucketRegistry(registryId)
                     && !"lava".equalsIgnoreCase(containedFluidName != null ? containedFluidName.trim() : "")) {
                 return false;
@@ -216,17 +252,10 @@ public final class HotItemSafetyHelper {
                 if (isGtnhHazardousXmlBurnItem(registryId, meta, containedFluidName)) {
                     return true;
                 }
-                if (containedFluidName != null && !containedFluidName.isEmpty()) {
-                    if (isCryogenicFluidName(containedFluidName)
-                            || (!isNonCryogenicRoomTempGasName(containedFluidName)
-                                    && containedFluidTempKelvin > 0
-                                    && isCryogenicTemperature(containedFluidTempKelvin))) {
-                        return true;
-                    }
-                }
                 return false;
             }
             if (hasHotOreTag) return true;
+            if (safeMoltenCarrier(registryId, meta, containedFluidName)) return false;
             String reg = registryId != null ? registryId.toLowerCase(Locale.ROOT) : "";
             if (reg.contains("gt.metaitem.01") && meta >= 12000 && meta < 13000) return true;
             if (reg.contains("ingothot") || reg.contains("hot_ingot") || reg.contains("hotingot")) return true;
@@ -312,7 +341,7 @@ public final class HotItemSafetyHelper {
         int meta = stack.getItemDamage();
         // FIX-020：非岩浆安全桶类（如匠魂黏性凝胶桶、杂酚油粘土桶等）在 GTNH 中无背包热伤，直接快速放行
         if (ProtectionPolicy.isSafeNonScaldingBucketRegistry(reg)) {
-            return false;
+            return isCryogenicStack(stack);
         }
         // 0. 精确调用 GTNH 2.9.0 的 GTUtility.getHeatDamageFromItem(stack)（正数为高温烫伤，负数为深冷冻伤，0 为无 GT 背包热伤！）
         initGtHazmatReflect();
@@ -346,7 +375,7 @@ public final class HotItemSafetyHelper {
             int[] oreIds = OreDictionary.getOreIDs(stack);
             for (int id : oreIds) {
                 String ore = OreDictionary.getOreName(id);
-                if (ore != null && (ore.startsWith("ingotHot") || ore.startsWith("cellPlasma"))) {
+                if (ore != null && (ore.startsWith("ingotHot") || isThermalCellTag(ore))) {
                     hasHotOreTag = true;
                     break;
                 }
@@ -367,7 +396,7 @@ public final class HotItemSafetyHelper {
         String reg = key.registryId != null ? key.registryId.toLowerCase(Locale.ROOT) : "";
         // FIX-020：豁免无背包热伤的常规流体桶，同时显式拦截 HazardousItems.xml 中的岩浆粘土桶等灼烧物
         if (ProtectionPolicy.isSafeNonScaldingBucketRegistry(reg)) {
-            return false;
+            return isCryogenicKey(key);
         }
         if (ProtectionPolicy.isGtnhHazardousXmlBurnItem(reg, key.meta, extractContainedFluidName(key))) {
             return true;
@@ -376,7 +405,7 @@ public final class HotItemSafetyHelper {
             return true;
         }
         for (String tag : key.oreTags) {
-            if (tag != null && (tag.startsWith("ingotHot") || tag.startsWith("cellPlasma"))) {
+            if (tag != null && (tag.startsWith("ingotHot") || isThermalCellTag(tag))) {
                 return true;
             }
         }
@@ -389,12 +418,13 @@ public final class HotItemSafetyHelper {
         }
         if (reg.contains("#fluid=")) {
             int idx = reg.indexOf("#fluid=");
-            return isHotFluidName(reg.substring(idx + 7));
+            String fluid = reg.substring(idx + 7);
+            return !ProtectionPolicy.safeMoltenCarrier(reg.substring(0, idx), key.meta, fluid) && isHotFluidName(fluid);
         }
         return isHotDisplayName(key.displayName);
     }
 
-    /** 判断 {@code key} 是否特指深冷（{@code <= 220K}）冻伤危险源而非高温危险源。 */
+    /** 判断 {@code key} 是否特指深冷冻伤危险源而非高温危险源。 */
     public static boolean isCryogenicKey(ItemKey key) {
         if (key == null || key.isSmelteryFluid()) return false;
         if (key.isFluid()) {
@@ -405,24 +435,12 @@ public final class HotItemSafetyHelper {
             return isCryogenicFluidName(contained);
         }
         for (String tag : key.oreTags) {
-            if (tag != null) {
-                String lt = tag.toLowerCase(Locale.ROOT);
-                if (lt.contains("liquidnitrogen") || lt.contains("liquidoxygen")
-                        || lt.contains("liquidhelium") || lt.contains("liquidair")
-                        || lt.contains("liquidargon") || lt.contains("liquidhydrogen")
-                        || lt.contains("cryotheum")) {
-                    return true;
-                }
-            }
+            if (isCryogenicFluidName(tag)) return true;
         }
-        String reg = key.registryId != null ? key.registryId.toLowerCase(Locale.ROOT) : "";
-        if (ProtectionPolicy.isCryogenicFluidName(reg)) {
-            return true;
-        }
-        return false;
+        return isCryogenicFluidName(key.registryId);
     }
 
-    /** 判断 {@code stack} 是否特指深冷（{@code <= 220K}）冻伤危险物品或容器。 */
+    /** 判断 {@code stack} 是否特指深冷冻伤危险物品或容器。 */
     public static boolean isCryogenicStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         initGtHazmatReflect();
@@ -437,37 +455,17 @@ public final class HotItemSafetyHelper {
         try {
             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(stack);
             if (fs != null && fs.amount > 0 && fs.getFluid() != null) {
-                String fname = fs.getFluid().getName();
-                int temp = fs.getFluid().getTemperature(fs);
-                // FIX-031a：剔除沸点 <= 220K 但常温装在单元内无冻伤的气体（如氟气、氧气、氮气、氢气）
-                if (ProtectionPolicy.isCryogenicFluidName(fname)
-                        || (!ProtectionPolicy.isNonCryogenicRoomTempGasName(fname)
-                                && temp > 0
-                                && ProtectionPolicy.isCryogenicTemperature(temp))) {
-                    return true;
-                }
+                return isCryogenicFluidName(fs.getFluid().getName());
             }
         } catch (Throwable ignored) {}
         return false;
     }
 
-    /** 判断给定的流体注册名是否属于深冷流体（{@code <= 220K}）。 */
     public static boolean isCryogenicFluidName(String fluidName) {
-        if (fluidName == null || fluidName.isEmpty()) return false;
-        if (ProtectionPolicy.isCryogenicFluidName(fluidName)) return true;
-        String fl = fluidName.trim().toLowerCase(Locale.ROOT);
-        // FIX-031a：常温气体虽在 FluidRegistry 中记录了低温沸点，但不属于深冷冻伤流体
-        if (ProtectionPolicy.isNonCryogenicRoomTempGasName(fl)) return false;
-        try {
-            net.minecraftforge.fluids.Fluid f = net.minecraftforge.fluids.FluidRegistry.getFluid(fl);
-            if (f != null && ProtectionPolicy.isCryogenicTemperature(f.getTemperature())) {
-                return true;
-            }
-        } catch (Throwable ignored) {}
-        return false;
+        return ProtectionPolicy.isCryogenicFluidName(fluidName);
     }
 
-    /** 判断给定的流体注册名是否属于高温熔融/蒸汽/岩浆或深冷冻伤（<= 220K）流体（排除温热胶水/杂酚油等无害流体）。 */
+    /** 判断给定的流体注册名是否属于高温熔融/蒸汽/岩浆或深冷冻伤流体（排除温热胶水/杂酚油等无害流体）。 */
     public static boolean isHotFluidName(String fluidName) {
         if (fluidName == null || fluidName.isEmpty()) return false;
         String fl = fluidName.trim().toLowerCase(Locale.ROOT);
@@ -481,6 +479,30 @@ public final class HotItemSafetyHelper {
         return ProtectionPolicy.isHazardousFluidDescriptor(fl, temp);
     }
 
+    private static boolean isThermalCellTag(String tag) {
+        return tag.startsWith("cellMolten") || tag.startsWith("cellPlasma");
+    }
+
+    /** GT 固定装量单元可能只带矿辞，没有动态容器的 #fluid 标记。 */
+    public static boolean isFluidOrCell(ItemKey key) {
+        if (key == null) return false;
+        if (key.isFluid() || extractContainedFluidName(key) != null) return true;
+        for (String tag : key.oreTags) if (tag != null && isThermalCellTag(tag)) return true;
+        return false;
+    }
+
+    /** 只拦截实际会伤害当前玩家的装液容器。普通热锭仍按直送冷冻机的规则调度。 */
+    public static boolean unsafeCarrier(EntityPlayer player, ItemStack stack) {
+        return stack != null && !isPlayerProtectedAgainst(player, stack)
+                && (ItemKeyAdapter.getContainedFluid(stack) != null || isFluidOrCell(ItemKeyAdapter.fromStack(stack)));
+    }
+
+    public static String carrierWarning(ItemStack stack) {
+        return isCryogenicStack(stack)
+                ? RtsI18n.zhEnf("%s 会冻伤，请换安全容器或穿好防寒装备", "%s can cause frost damage. Use a safe container or frost protection", stack.getDisplayName())
+                : RtsI18n.zhEnf("%s 会烫伤，请换安全容器或穿好隔热装备", "%s can cause heat damage. Use a safe container or heat protection", stack.getDisplayName());
+    }
+
     private static boolean isHotDisplayName(String disp) {
         if (disp == null || disp.isEmpty()) return false;
         String ld = disp.toLowerCase(Locale.ROOT);
@@ -491,7 +513,7 @@ public final class HotItemSafetyHelper {
     }
 
     /**
-     * 区分危险源类型的玩家防护检查：将深冷（{@code <= 220K}）物品/流体路由至防冻保护检查
+     * 区分危险源类型的玩家防护检查：将深冷物品/流体路由至防冻保护检查
      * （确保 {@code Potion.fireResistance} / {@code isImmuneToFire()} 绝不会误判为免疫冻伤！），
      * 并将高温危险源路由至 {@link #isPlayerHeatProtected(EntityPlayer)}。
      */
@@ -545,6 +567,33 @@ public final class HotItemSafetyHelper {
 
     /** 判断 {@code player} 当前是否免疫 GTNH 热锭高温烫伤伤害。 */
     public static boolean isPlayerHeatProtected(EntityPlayer player) {
+        return protection(player, false).heat();
+    }
+
+    public static HazardPolicy navigationProtection(EntityPlayer player) {
+        return protection(player, true);
+    }
+
+    private static HazardPolicy protection(EntityPlayer player, boolean navigation) {
+        if (player == null) return HazardPolicy.UNPROTECTED;
+        initGtHazmatReflect();
+        boolean electric = navigation && Boolean.TRUE.equals(wearing(player, mElectricHazmat));
+        Boolean heat = wearing(player, mIsWearingFullHeatHazmat);
+        int pieces = !Boolean.TRUE.equals(heat) || navigation && !electric ? fullHazmatPieces(player) : 0;
+        boolean fire = !Boolean.TRUE.equals(heat) && pieces < 4 && fireProtection(player, heat);
+        return HazardPolicy.equipped(fire, Boolean.TRUE.equals(heat), electric, pieces);
+    }
+
+    private static Boolean wearing(EntityPlayer player, Method method) {
+        if (method == null) return null;
+        try {
+            return (Boolean) method.invoke(null, player);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    private static boolean fireProtection(EntityPlayer player, Boolean heatHazmat) {
         if (player == null) return false;
         boolean creative = player.capabilities != null && player.capabilities.isCreativeMode;
         if (creative) return true;
@@ -553,30 +602,26 @@ public final class HotItemSafetyHelper {
         try {
             fireRes = player.isPotionActive(Potion.fireResistance);
         } catch (Throwable ignored) {}
-        if (fireImmune || fireRes) {
+        if (fireImmune || fireRes || ArmorFireResistance.DE != null && ArmorFireResistance.DE.protects(player)) {
             return true;
         }
 
-        initGtHazmatReflect();
-        Boolean heatHazmat = null;
-        if (mIsWearingFullHeatHazmat != null) {
-            try {
-                Object res = mIsWearingFullHeatHazmat.invoke(null, player);
-                if (res instanceof Boolean) {
-                    heatHazmat = (Boolean) res;
-                }
-            } catch (Throwable ignored) {}
-        }
-        boolean baubleGloves = isWearingHeatProofGlovesInBaubles(player);
-        if (heatHazmat != null) {
-            // 严格采信 HazardProtection.isWearingFullHeatHazmat（无论 TRUE 或 FALSE），绝不回退到护甲字符串启发式判断！
-            return ProtectionPolicy.isProtectedAgainstHazard(
-                    false, false, false, false, heatHazmat, baubleGloves, 0);
-        }
+        if (BackpackStorageBridge.hasFireAbility(player) || hasFullHeatBauble(player)) return true;
+        return heatHazmat == null && countFallbackProtectiveArmorPieces(player, enumHazardHeat) >= 4;
+    }
 
-        int protectedPieces = countFallbackProtectiveArmorPieces(player, enumHazardHeat);
-        return ProtectionPolicy.isProtectedAgainstHazard(
-                false, false, false, false, null, baubleGloves, protectedPieces);
+    private static int fullHazmatPieces(EntityPlayer player) {
+        if (mFullHazmatPiece == null || player.inventory == null) return 0;
+        int pieces = 0;
+        try {
+            for (ItemStack armor : player.inventory.armorInventory) {
+                if (armor == null || !Boolean.TRUE.equals(mFullHazmatPiece.invoke(null, armor))) return 0;
+                pieces++;
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return 0;
+        }
+        return pieces;
     }
 
     private static int countFallbackProtectiveArmorPieces(EntityPlayer player, Object enumHazard) {
@@ -598,43 +643,22 @@ public final class HotItemSafetyHelper {
         return protectedPieces;
     }
 
-    private static boolean isWearingHeatProofGlovesInBaubles(EntityPlayer player) {
-        if (player == null) return false;
-        // 1. Baubles / Baubles Expanded 饰品栏槽位（GTNH 2.9.0 隔热手套 / 绝缘手套 / 戒指）
-        if (mBaublesGetBaubles != null) {
-            try {
-                Object invObj = mBaublesGetBaubles.invoke(null, player);
-                if (invObj instanceof net.minecraft.inventory.IInventory) {
-                    net.minecraft.inventory.IInventory inv = (net.minecraft.inventory.IInventory) invObj;
-                    for (int i = 0; i < inv.getSizeInventory(); i++) {
-                        ItemStack st = inv.getStackInSlot(i);
-                        if (st == null || st.getItem() == null) continue;
-                        if (isSingleItemFullHazardProtection(player, st, enumHazardHeat) || isHeatGloveItem(st)) {
-                            return true;
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        // 2. 匠魂（Tinkers' Construct）手套饰品槽（TPlayerStats.armor 槽位 1）
+    static boolean protectsWholeInventory(EntityPlayer player, ItemStack st) {
+        return st != null && st.getItem() != null
+                && (HazardPolicy.bauble(ItemKeyAdapter.getCachedRegistryId(st.getItem()), st.getItem().getClass().getName())
+                || isSingleItemFullHazardProtection(player, st, enumHazardHeat));
+    }
+
+    private static boolean hasFullHeatBauble(EntityPlayer player) {
+        if (player == null || mBaublesGetBaubles == null) return false;
+        // OvenGlove 只保护手中物品。背包格需要全身防火或 GT 明确授予的完整防护。
         try {
-            Class<?> clsStats = Class.forName("tconstruct.armor.player.TPlayerStats");
-            Method mGet = clsStats.getMethod("get", EntityPlayer.class);
-            Object stats = mGet.invoke(null, player);
-            if (stats != null) {
-                java.lang.reflect.Field fArmor = clsStats.getField("armor");
-                Object armorInv = fArmor.get(stats);
-                if (armorInv instanceof net.minecraft.inventory.IInventory) {
-                    net.minecraft.inventory.IInventory inv = (net.minecraft.inventory.IInventory) armorInv;
-                    for (int i = 0; i < inv.getSizeInventory(); i++) {
-                        ItemStack st = inv.getStackInSlot(i);
-                        if (st != null && (isSingleItemFullHazardProtection(player, st, enumHazardHeat) || isHeatGloveItem(st))) {
-                            return true;
-                        }
-                    }
+            if (mBaublesGetBaubles.invoke(null, player) instanceof net.minecraft.inventory.IInventory inv) {
+                for (int i = 0; i < inv.getSizeInventory(); i++) {
+                    if (protectsWholeInventory(player, inv.getStackInSlot(i))) return true;
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {}
         return false;
     }
 
@@ -649,33 +673,35 @@ public final class HotItemSafetyHelper {
         return false;
     }
 
-    private static boolean isHeatGloveItem(ItemStack stack) {
-        if (stack == null || stack.getItem() == null) return false;
-        String reg = String.valueOf(Item.itemRegistry.getNameForObject(stack.getItem())).toLowerCase(Locale.ROOT);
-        String unloc = stack.getItem().getUnlocalizedName(stack);
-        String lu = unloc != null ? unloc.toLowerCase(Locale.ROOT) : "";
-        String disp = stack.getDisplayName() != null ? stack.getDisplayName().toLowerCase(Locale.ROOT) : "";
-        boolean isGlove = reg.contains("glove") || lu.contains("glove") || disp.contains("glove") || disp.contains("手套");
-        if (!isGlove) return false;
-        // GTNH 绝缘 / 石棉 / 防化 / 隔热 / 热力 / 橡胶 / 皮革内衬手套
-        return reg.contains("heat") || reg.contains("hazmat") || reg.contains("asbestos") || reg.contains("insulat")
-                || reg.contains("thermal") || reg.contains("fire") || reg.contains("gtnh") || reg.contains("dreamcraft")
-                || lu.contains("heat") || lu.contains("hazmat") || lu.contains("asbestos") || lu.contains("insulat")
-                || lu.contains("thermal") || lu.contains("fire")
-                || disp.contains("heat") || disp.contains("insulat") || disp.contains("asbestos") || disp.contains("hazmat")
-                || disp.contains("防烫") || disp.contains("隔热") || disp.contains("石棉") || disp.contains("耐热") || disp.contains("绝缘");
-    }
-
     /** 返回当前滞留在玩家主背包中的第一个高温危险 ItemKey，若无则返回 null。 */
     public static ItemKey findHotItemInInventory(Minecraft mc) {
         java.util.List<ItemKey> all = findAllHotItemsInInventory(mc);
         return all.isEmpty() ? null : all.get(0);
     }
 
+    // Keep detached NBT (including nested tags), not just a hash or the live stack reference.
+    private static final HazardScan<ItemStack> bagScan = new HazardScan<>(ItemStack::copy,
+            (old, live) -> old.getItem() == live.getItem() && old.stackSize == live.stackSize
+                    && old.getItemDamage() == live.getItemDamage() && ItemStack.areItemStackTagsEqual(old, live),
+            stack -> stack.stackSize > 0 && isHotItem(stack));
+
+    static long scannedInventoryRevision() { return bagScan.revision(); }
+
     /** 扫描时保留槽号。同一种热锭可能同时出现在受保护的快捷栏和可移动的主背包格。 */
     static Map<Integer, ItemKey> unprotectedHotSlots(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return Map.of();
-        return unprotectedHotSlots(mc.thePlayer.inventory.mainInventory, stack -> unprotectedHotKey(mc.thePlayer, stack));
+        var inventory = mc.thePlayer.inventory.mainInventory;
+        bagScan.scan(inventory);
+        Map<Integer, ItemKey> slots = null;
+        for (int i = 0, end = ProductionInventory.limit(inventory); i < end; i++) {
+            if (!bagScan.hazardous(i)) continue;
+            // Armor, Baubles and potion effects can change even within the same tick.
+            var key = unprotectedHotKey(mc.thePlayer, inventory[i]);
+            if (key == null) continue;
+            if (slots == null) slots = new java.util.LinkedHashMap<>();
+            slots.put(i, key);
+        }
+        return slots == null ? Map.of() : slots;
     }
 
     static Map<Integer, ItemKey> unprotectedHotSlots(ItemStack[] inventory,
@@ -837,6 +863,11 @@ public final class HotItemSafetyHelper {
                     mIsWearingFullHeatHazmat = m;
                 } else if ("isWearingFullFrostHazmat".equals(m.getName()) && m.getParameterTypes().length == 1) {
                     mIsWearingFullFrostHazmat = m;
+                } else if (("isWearingFullElectroHazmat".equals(m.getName())
+                        || "isWearingFullElectricHazmat".equals(m.getName())) && m.getParameterCount() == 1) {
+                    mElectricHazmat = m;
+                } else if ("providesFullHazmatProtection".equals(m.getName()) && m.getParameterCount() == 1) {
+                    mFullHazmatPiece = m;
                 } else if ("protectsAgainstHazardFully".equals(m.getName()) && m.getParameterTypes().length == 3) {
                     mProtectsAgainstHazardFully = m;
                 }

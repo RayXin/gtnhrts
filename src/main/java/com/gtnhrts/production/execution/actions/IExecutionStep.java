@@ -1,6 +1,6 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.gui.CursorReturn;
+import com.gtnhrts.interaction.click.CursorReturn;
 import net.minecraft.client.Minecraft;
 
 /**
@@ -13,6 +13,10 @@ public interface IExecutionStep {
         FAILED
     }
 
+    /** 仅在尚未动料、没有在途交互且允许撤销派发时返回。 */
+    enum PreLoadFailure { NO_PATH, MACHINE, UNREAD }
+    default PreLoadFailure preLoadFailure() { return null; }
+
     /** 直接从机器排液的步骤。取用仓库或生产线端口库存不能作为回收依据。 */
     interface FluidCollector extends IExecutionStep {
         com.gtnhrts.production.execution.ActiveMachineRun getRun();
@@ -20,6 +24,9 @@ public interface IExecutionStep {
     }
 
     Status tick(Minecraft mc);
+
+    /** 尚未发出开窗请求，可以先腾格再继续本次访问。 */
+    default boolean needsEmptySlotForCover() { return false; }
 
     /** Only a step with a matching item and a way to reconcile its original transfer may resume. */
     default CursorReturn recoverCursor(Minecraft mc) { return null; }

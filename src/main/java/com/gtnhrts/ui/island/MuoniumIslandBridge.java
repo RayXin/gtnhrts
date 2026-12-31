@@ -13,6 +13,7 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.features.lootgames.PuzzleController;
+import com.gtnhrts.production.execution.ProductionHud;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.ui.glass.UiScaleFrame;
@@ -184,20 +185,13 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** 根据持久化 ID（0/2/6/7/8）获取 MuoniumPlayer v2.7.1-gtnh.3 官方灵动岛样式显示名称。 */
     public static String styleName(int styleId) {
-        switch (styleId) {
-            case 0: return RtsI18n.zhEn("经典胶囊", "Classic Pill");
-            case 2: return RtsI18n.zhEn("紧凑状态", "Compact Status");
-            case 6: return RtsI18n.zhEn("液态玻璃", "Liquid Glass");
-            case 7: return RtsI18n.zhEn("回弹胶囊", "Bounce Capsule");
-            case 8: return RtsI18n.zhEn("音乐胶囊", "Music Capsule");
-            default: return RtsI18n.zhEn("紧凑状态", "Compact Status");
-        }
+        return styleId == RtsConfig.ISLAND_COMPACT ? RtsI18n.zhEn("紧凑", "Compact")
+                : RtsI18n.zhEn("标准", "Standard");
     }
 
     public static void setIslandStyle(int styleId) {
-        RtsConfig.uiIslandStyle = styleId;
+        RtsConfig.uiIslandStyle = RtsConfig.normalizeIslandStyle(styleId);
         RtsConfig.save();
     }
 
@@ -326,6 +320,7 @@ public final class MuoniumIslandBridge {
         public final boolean taskActive;
         public final boolean taskPaused;
         public final TaskReport report;
+        final ProductionCard production;
         public final String stages;
         public final double progress;
 
@@ -344,6 +339,21 @@ public final class MuoniumIslandBridge {
         private RtsSummarySnapshot(String title, String sub, String idleTitle, String idleSub,
                                    int modeId, boolean taskActive, boolean taskPaused, double progress,
                                    TaskReport report, String stages) {
+            this(title, sub, idleTitle, idleSub, modeId, taskActive, taskPaused, progress, report, stages, null);
+        }
+
+        static RtsSummarySnapshot production(ProductionHud hud, String[] idle) {
+            var card = ProductionCard.of(hud);
+            var report = new TaskReport(hud.state(), card.title(), card.subtitle(), "", "", "");
+            return new RtsSummarySnapshot(report.task(), report.step(), idle[0], idle[1], MODE_CRAFTING,
+                    !report.stopped(), report.alert(), hud.goal() > 0 ? (double) hud.received() / hud.goal() : 0,
+                    report, "", card);
+        }
+
+        private RtsSummarySnapshot(String title, String sub, String idleTitle, String idleSub,
+                                   int modeId, boolean taskActive, boolean taskPaused, double progress,
+                                   TaskReport report, String stages, ProductionCard card) {
+            production = card;
             this.report = report;
             this.stages = stages;
             this.title = title != null ? title : "GTNH-RTS";
@@ -380,13 +390,18 @@ public final class MuoniumIslandBridge {
     public static RtsSummarySnapshot captureLiveRtsSummary() {
         String[] idle = buildIdleRtsSummary();
         try {
+            var tasks = TaskManager.get();
+            var hud = tasks.productionHud();
+            if (hud != null) return RtsSummarySnapshot.production(hud, idle);
+            TaskReport report = tasks.taskReport();
             CraftingUiApi.ActiveJobSnapshot job = RtsUiApi.crafting().getActiveJob();
-            TaskReport report = TaskManager.get().taskReport();
             var puzzle = PuzzleController.get();
             if (puzzle.running() && (job == null || !job.active) && (report == null || !report.alert())) {
                 return new RtsSummarySnapshot(RtsI18n.zhEn("自动解谜", "Puzzle assist"), puzzle.status(),
                         idle[0], idle[1], RtsSummarySnapshot.MODE_PUZZLE, true, 0);
             }
+            hud = tasks.orderHud(report);
+            if (hud != null) return RtsSummarySnapshot.production(hud, idle);
             if (report != null) {
                 boolean crafting = job != null && job.active;
                 if (crafting && job.furnaceSuspended && !job.userPaused && !report.alert()) {

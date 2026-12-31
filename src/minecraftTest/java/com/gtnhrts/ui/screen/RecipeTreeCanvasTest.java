@@ -91,6 +91,8 @@ class RecipeTreeCanvasTest {
         var folds = new HashSet<>(Set.of("0"));
         var chosen = new AtomicReference<RecipeTreeNode>();
         var station = new AtomicReference<RecipeTreeNode>();
+        var subtree = new AtomicReference<ProductionQueue.QueueEntry>();
+        canvas.onSubtree(child -> subtree.set(ProductionQueue.childDraft(row, root, child)));
         var viewport = new AtomicReference<CommanderBounds>();
         var font = Mockito.mock(RtsTrueTypeFont.class);
         var palette = RtsTheme.resolvedPalette();
@@ -116,15 +118,23 @@ class RecipeTreeCanvasTest {
                 ui.beginFrame();
                 canvas.beginFrame();
                 canvas.options(false, null);
-                canvas.draw(null, row, plan, folds, false, 0, 0, 284, 410, -1, -1, false, chosen::set, station::set);
+                canvas.draw(null, row, plan, folds, false, 0, 73, 284, 337, -1, -1, false, chosen::set, station::set);
+                canvas.drawStatus(0, 0, 284, 36, -1, -1, folds);
+                canvas.drawToolbar(0, 39, 284, -1, -1, folds);
             };
             draw.run();
             var box = viewport.get();
-            assertTrue(ui.handleMouseClicked(box.cx(), box.y() - 12, 0));
+            assertEquals(73, box.y());
+            assertTrue(ui.handleMouseClicked(box.cx(), 18, 0));
             assertTrue(folds.isEmpty());
             assertNull(chosen.get());
             assertNull(station.get());
             draw.run();
+            assertTrue(ui.handleMouseClicked(box.cx(), box.cy(), 2));
+            assertEquals(PLATE, subtree.get().target);
+            assertTrue(subtree.get().hasRoutePin(PLATE));
+            assertNull(chosen.get());
+            assertNull(station.get());
             assertTrue(ui.handleMouseClicked(box.cx(), box.cy(), 0));
             assertSame(plate, chosen.get());
             assertNull(station.get());
@@ -134,8 +144,16 @@ class RecipeTreeCanvasTest {
             assertSame(plate, station.get());
             assertNull(chosen.get());
             assertFalse(canvas.wheel(box.cx(), box.y() - 12, 120));
+            long initialZoom = canvas.zoomPercent();
             assertTrue(canvas.wheel(box.cx(), box.cy(), 120));
+            long manualZoom = canvas.zoomPercent();
+            assertTrue(manualZoom > initialZoom);
+            // While the plan is being refreshed the details panel can change height twice.
+            canvas.beginFrame();
+            canvas.draw(null, row, plan, folds, false, 0, 0, 284, 386, -1, -1, true, chosen::set, station::set);
+            assertEquals(manualZoom, canvas.zoomPercent());
             draw.run();
+            assertEquals(manualZoom, canvas.zoomPercent());
             assertTrue(ui.handleMouseClicked(box.cx(), box.cy(), 0));
             assertSame(plate, chosen.get());
 

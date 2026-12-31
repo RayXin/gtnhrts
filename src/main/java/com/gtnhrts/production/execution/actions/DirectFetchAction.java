@@ -2,8 +2,8 @@ package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.FailureLog;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
@@ -58,20 +58,26 @@ public final class DirectFetchAction implements IExecutionStep {
 
     // Each visit receives exactly the previous visit's remainder. This is measured in items or mB,
     // never in stacks, physical fluid carriers, cached stock, or the player's pre-existing inventory.
+    public boolean tryAcceptBeforeWindowLoss(Minecraft mc) {
+        return visit != null && visit.tryAcceptBeforeWindowLoss(mc);
+    }
+
     int remaining() {
         return visit == null ? requested : visit.remainingUnits(target);
     }
 
-    boolean inventoryMatches(int before, int now) {
-        return (long) now - before == requested - remaining();
+    public long received() {
+        return (long) requested - remaining() + (visit == null ? 0 : visit.directSurplus());
     }
 
-    public int received() { return requested - remaining(); }
+    boolean inventoryMatches(int before, int now) {
+        return (long) now - before == received();
+    }
 
     public String progress() {
         int left = remaining();
         String unit = target.isFluid() ? " mB" : "";
-        return target.displayName + zhEn(" · 确认实收 ", " · Received ") + (requested - left) + unit
+        return target.displayName + zhEn(" · 确认实收 ", " · Received ") + received() + unit
                 + zhEn(" · 未取 ", " · Remaining ") + left + unit;
     }
 

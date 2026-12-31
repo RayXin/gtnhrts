@@ -10,6 +10,15 @@ import com.cleanroommc.modularui.widgets.ListWidget;
 import com.cleanroommc.modularui.widgets.SliderWidget;
 import com.cleanroommc.modularui.widgets.ToggleButton;
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionHistory;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.GtCraftToolsTest;
 import com.gtnhrts.production.recipe.ItemKey;
@@ -43,7 +52,7 @@ class CommanderWidgetTest {
         screen.getPanelManager().dispose();
     }
 
-    @Test void escapeProtectsEditedOrdersAndCancelRestoresTheDraftForItemsAndFluids() {
+    @Test void escapeDiscardsAnEditedItemOrFluidQuantityImmediately() {
         for (var key : List.of(ItemKey.of("minecraft:paper"), ItemKey.fluid("water"))) {
             var ui = new LiquidWidgets();
             var picker = new LiquidOverlays();
@@ -52,18 +61,11 @@ class CommanderWidgetTest {
             picker.handleKeyTyped(ui, '3', Keyboard.KEY_3, false, false, null);
             assertEquals("73", picker.getQuantityInputValue());
             picker.handleKeyTyped(ui, '\0', Keyboard.KEY_ESCAPE, false, false, null);
-            assertTrue(picker.isOpen());
+            assertFalse(picker.isOpen());
             assertFalse(picker.isQuantityPickerOpen());
-            picker.scroll(1, false, false);
-            picker.handleKeyTyped(ui, '\r', Keyboard.KEY_RETURN, false, false, null);
-            assertTrue(picker.isOpen());
-            assertFalse(picker.isQuantityPickerOpen());
-            picker.handleKeyTyped(ui, '\0', Keyboard.KEY_ESCAPE, false, false, null);
-            assertTrue(picker.isQuantityPickerOpen());
-            assertEquals("73", picker.getQuantityInputValue());
-            assertEquals(OrderSheet.INPUT, ui.getFocusedInputId());
-            picker.close(ui);
+            assertNull(ui.getFocusedInputId());
             picker.openQuantityPickerHeadless(ui, key, null);
+            assertNotEquals("73", picker.getQuantityInputValue());
             picker.handleKeyTyped(ui, '\0', Keyboard.KEY_ESCAPE, false, false, null);
             assertFalse(picker.isOpen());
         }
@@ -349,20 +351,174 @@ class CommanderWidgetTest {
                     Mockito.verify(events).adjust(-1);
                     Mockito.verify(events).adjust(1);
                     int bodyW = bounds.w() - 2 * bounds.pad();
-                    boolean stacked = bodyW < 320;
+                    boolean stacked = bodyW < 358;
                     int editOffset = stacked ? 48 : 14;
                     click(screen, bounds.x() + bounds.pad() + 24, bounds.bottom() - bounds.pad() - editOffset);
                     Mockito.verify(events).editPattern();
-                    int treeX = bounds.x() + bounds.pad() + (stacked ? bodyW - 24
-                            : Math.min(108, Math.max(82, bodyW * 27 / 100)) + 24);
+                    int treeX = bounds.x() + bounds.pad() + (stacked ? bodyW - 24 : bodyW * 3 / 8);
                     click(screen, treeX, bounds.bottom() - bounds.pad() - editOffset);
                     Mockito.verify(events).openTree();
+                    Mockito.verify(events, Mockito.never()).enqueue();
+                    int queueX = bounds.x() + bounds.pad() + (stacked ? bodyW / 4 : bodyW * 5 / 8);
+                    click(screen, queueX, bounds.bottom() - bounds.pad() - 14);
+                    Mockito.verify(events).enqueue();
                     Mockito.verify(events, Mockito.never()).submit();
                     // The time and bottleneck should not obstruct the primary control on a confirmed plan.
                     click(screen, bounds.right() - bounds.pad() - 24, bounds.bottom() - bounds.pad() - 14);
                     Mockito.verify(events, Mockito.times(ready ? 1 : 0)).submit();
                     click(screen, bounds.right() - bounds.pad() - 14, bounds.y() + 15);
                     Mockito.verify(events).close();
+                } finally { close(screen); }
+            }
+        }
+    }
+
+    @Test void patternEditorQueuesOneItemOrTheTypedAmountWithoutOpeningPreviewOrSaving() {
+        try (var loader = Mockito.mockStatic(Loader.class);
+             var player = Mockito.mockStatic(MCHelper.class);
+             var clock = Mockito.mockStatic(Minecraft.class);
+             var sound = Mockito.mockStatic(Interactable.class);
+             var source = Mockito.mockStatic(InGameRecipeSource.class);
+             var stations = Mockito.mockStatic(StationRegistry.class);
+             var service = Mockito.mockStatic(CraftingUiApi.class);
+             var icons = Mockito.mockStatic(ItemKeyAdapter.class)) {
+            var index = Mockito.mock(InGameRecipeSource.class);
+            source.when(InGameRecipeSource::get).thenReturn(index);
+            Mockito.when(index.isIndexed()).thenReturn(true);
+            var storage = Mockito.mock(StationRegistry.class);
+            stations.when(StationRegistry::get).thenReturn(storage);
+            var api = Mockito.mock(CraftingUiApi.class);
+            service.when(CraftingUiApi::get).thenReturn(api);
+            var product = ItemKey.of("test:wire");
+            var step = new RecipeStep("draw", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 12,
+                    List.of(IngredientSpec.consumed(ItemKey.of("test:ingot"), 1)), List.of(), false, product, 4, List.of());
+            Mockito.when(api.treeRecipeChoices(product)).thenReturn(new ProductionPlanner.StationChoices(List.of(step), 1));
+            var queue = new ProductionQueue();
+            Mockito.when(api.enqueueOnly(Mockito.any(), Mockito.eq(false))).thenAnswer(call ->
+                    queue.enqueueDraft(call.getArgument(0), false) >= 0);
+            var host = Mockito.mock(LiquidCommanderScreen.class);
+            var fields = new LiquidWidgets();
+            var editor = new PatternEditor(fields, message -> {}, host);
+            var pin = PinnedRecipeSpec.encodeIndexedChoice(step);
+            editor.load(product, pin);
+            var bounds = new CommanderBounds(22, 34, 628, 520);
+            var screen = CommanderWindow.mount(new GuiScreen(), fields, bounds, 1180, 640,
+                    "gtnhrts.light", k -> editor.build(k, k.body));
+            try {
+                int x = bounds.right() - bounds.pad() - 42;
+                int y = bounds.bottom() - bounds.pad() - 24;
+                click(screen, x, y);
+                assertEquals(1, queue.size());
+                assertEquals(1, queue.getSelectedEntry().getCount(), "one item, even if the recipe outputs four");
+                assertTrue(editor.inline());
+                var amount = fields.registerInput("pattern_order_amount", "", "", 64);
+                amount.value = "37";
+                click(screen, x, y);
+                assertEquals(2, queue.size());
+                assertEquals(37, queue.getSelectedEntry().getCount());
+                assertEquals(pin, queue.getSelectedEntry().getPinnedRecipeOverride());
+                assertTrue(editor.inline());
+                var tree = new ProductionQueue.QueueEntry(product, null, 13, pin);
+                var input = ItemKey.of("test:ingot");
+                tree.setRoutePin(input, "test:child");
+                editor.editTree(tree, pin);
+                Mockito.when(api.enqueueOnly(Mockito.any(), Mockito.eq(true))).thenAnswer(call ->
+                        queue.enqueueDraft(call.getArgument(0), true) >= 0);
+                click(screen, x, y);
+                assertEquals(3, queue.size());
+                assertEquals(13, queue.getSelectedEntry().getCount());
+                assertTrue(queue.getSelectedEntry().hasRoutePin(input));
+                Mockito.verify(host, Mockito.never()).openQuantityPicker(Mockito.any(), Mockito.any(), Mockito.any());
+                Mockito.verify(api, Mockito.never()).enqueueDraftOrStart(Mockito.any());
+            } finally { close(screen); }
+        }
+    }
+
+    @Test void switchingHistoryOnlyReplacesTheRightColumn() {
+        var queue = Mockito.spy(new ProductionQueue());
+        var patterns = java.util.stream.IntStream.range(0, 80)
+                .mapToObj(i -> new ProductionQueue.Pattern(ItemKey.of("test:part" + i).canonicalKey(),
+                        "workbench", false, true, false)).toList();
+        Mockito.doReturn(patterns).when(queue).patternChoices();
+        for (int i = 0; i < 4; i++) {
+            queue.addOrIncrement(ItemKey.of("test:done" + i, 0, "成品" + i), null, 4);
+            queue.finishEntry(queue.getEntries().get(0).entryId, ProductionHistory.Result.COMPLETED);
+        }
+        for (int i = 0; i < 24; i++) queue.addOrIncrement(ItemKey.of("test:order" + i), null, 1);
+        try (var production = Mockito.mockStatic(ProductionQueue.class, Mockito.CALLS_REAL_METHODS);
+             var stacks = Mockito.mockStatic(ItemKeyAdapter.class);
+             var loader = Mockito.mockStatic(Loader.class);
+             var player = Mockito.mockStatic(MCHelper.class);
+             var clock = Mockito.mockStatic(Minecraft.class);
+             var sound = Mockito.mockStatic(Interactable.class)) {
+            production.when(ProductionQueue::get).thenReturn(queue);
+            var fields = new LiquidWidgets();
+            var host = Mockito.mock(LiquidCommanderScreen.class);
+            var board = new OrderBoard(host);
+            var entries = CraftingUiApi.get().getQueueEntries();
+            board.update(entries, null, null);
+            var window = new CommanderBounds(60, 24, 846, 660);
+            var frame = CommanderFrame.fit(window, true);
+            var layout = HomeLayout.fit(frame.body(), false);
+            for (int step = 0; step < 3; step++) {
+                var screen = CommanderWindow.mount(new GuiScreen(), fields, window, 1180, 720, "gtnhrts.light",
+                        k -> board.overview(k.inFrame(frame), false, "", () -> {}));
+                try {
+                    var widgets = screen.getMainPanel().getChildren();
+                    var lists = widgets.stream().filter(CommanderWidgets.VirtualRows.class::isInstance)
+                            .map(CommanderWidgets.VirtualRows.class::cast).toList();
+                    assertEquals(step == 1 ? 2 : 1, lists.size());
+                    var orders = lists.get(0);
+                    var box = orders.getArea();
+                    assertEquals(window.x() + layout.queue().x() + HomeLayout.PAD, box.x);
+                    assertEquals(layout.queue().h() - HomeLayout.FRAME, box.height);
+                    assertTrue(orders.getChildren().size() < entries.size());
+                    if (step == 0) {
+                        orders.getScrollData().scrollTo(orders.getScrollArea(), HomeLayout.pendingPitch() * 3);
+                        orders.onUpdate();
+                    }
+                    assertEquals(3, orders.index(0));
+                    if (step == 1) {
+                        var history = lists.get(1).getArea();
+                        assertTrue(history.x > box.x + box.width);
+                        assertTrue(widgets.stream().noneMatch(VirtualGrid.class::isInstance));
+                        var row = orders.getChildren().get(0);
+                        Mockito.when(host.pointerX()).thenReturn(box.x + 44);
+                        try (var draw = Mockito.mockStatic(CommanderWidgets.class);
+                             var icons = Mockito.mockStatic(com.gtnhrts.ui.glass.RtsIcons.class)) {
+                            row.drawBackground(screen.getContext(), row.getWidgetTheme(screen.getCurrentTheme()));
+                        }
+                        click(screen, box.x + 44, box.y + 12);
+                        Mockito.verify(host).showEntry(entries.get(3));
+                    } else {
+                        var recent = widgets.stream().filter(w -> w instanceof ListWidget && w != orders)
+                                .findFirst().orElseThrow();
+                        var grid = widgets.stream().filter(VirtualGrid.class::isInstance).findFirst().orElseThrow();
+                        assertTrue(recent.getArea().x > box.x + box.width);
+                        assertTrue(recent.getChildren().size() > 1, "Recent items wrap within the 30% column");
+                        assertEquals(4, recent.getChildren().stream().mapToInt(line -> line.getChildren().size()).sum());
+                        for (var line : recent.getChildren()) {
+                            var last = line.getChildren().get(line.getChildren().size() - 1).getArea();
+                            assertTrue(last.x + last.width <= recent.getArea().x + recent.getArea().width);
+                        }
+                        assertTrue(grid.getArea().x > box.x + box.width);
+                        assertTrue(grid.getArea().y > recent.getArea().y + recent.getArea().height);
+                        if (step == 2) {
+                            // A recycled tile only accepts clicks after its visible item has been bound.
+                            var tile = grid.getChildren().get(0);
+                            try (var draw = Mockito.mockStatic(CommanderWidgets.class)) {
+                                tile.drawBackground(screen.getContext(), tile.getWidgetTheme(screen.getCurrentTheme()));
+                            }
+                            click(screen, tile.getArea().x + 15, tile.getArea().y + 15);
+                            Mockito.verify(host).orderPattern(SavedPattern.all().get(0));
+                        }
+                    }
+                    if (step < 2) {
+                        var tabs = widgets.stream().filter(w -> w.getArea().height == HomeLayout.TABS
+                                && w.getChildren().size() == 2).findFirst().orElseThrow();
+                        var tab = tabs.getChildren().get(1 - step).getArea();
+                        click(screen, tab.x + tab.width / 2, tab.y + tab.height / 2);
+                    }
                 } finally { close(screen); }
             }
         }

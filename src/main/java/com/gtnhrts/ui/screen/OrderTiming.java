@@ -10,7 +10,7 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 
 /** Shared labels for the NEI order sheet and live queue. All durations are game ticks. */
-public final class OrderTiming {
+final class OrderTiming {
     private OrderTiming() {}
 
     static boolean live(ProductionPlan plan) {
@@ -23,7 +23,7 @@ public final class OrderTiming {
         return running != null && running.getPlan() == plan ? running.timeline() : plan.timeline();
     }
 
-    public static String duration(long ticks) {
+    static String duration(long ticks) {
         return clock(ticks <= 0 ? 0 : 1 + (ticks - 1) / 20);
     }
 
@@ -51,12 +51,24 @@ public final class OrderTiming {
         };
     }
 
-    private static String machine(ProductionPlan.PlannedStage stage) {
+    static String productMachine(ProductionPlan plan) {
+        var root = plan.rootTree;
+        if (root != null && root.isKitRoot()) return "";
+        for (int i = plan.stages.size() - 1; i >= 0; i--) {
+            var stage = plan.stages.get(i);
+            if (root != null && root.recipe != null
+                    ? root.recipe.physical().sameIndexedRecipe(stage.recipe.physical())
+                    : stage.recipe.primaryOutput.matches(plan.target)) return machine(stage);
+        }
+        return root != null && root.recipe != null ? RtsI18n.machineName(root.recipe.machineId) : "";
+    }
+
+    static String machine(ProductionPlan.PlannedStage stage) {
         return stage.station != null && stage.station.displayName != null && !stage.station.displayName.isBlank()
                 ? stage.station.displayName : RtsI18n.machineName(stage.recipe.machineId);
     }
 
-    public static String bottleneck(ProductionPlan plan, ProductionTimeline time) {
+    static String bottleneck(ProductionPlan plan, ProductionTimeline time) {
         int index = time.bottleneck();
         if (index < 0) return "";
         var stage = plan.stages.get(index);

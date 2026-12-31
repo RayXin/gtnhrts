@@ -15,6 +15,7 @@ import com.cleanroommc.modularui.api.widget.IWidget;
 import com.cleanroommc.modularui.widgets.layout.Flow;
 import com.gtnhrts.production.lines.ProductionLineStore;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
+import com.gtnhrts.ui.glass.CommanderSkin;
 import com.gtnhrts.ui.screen.DeviceCatalog.Category;
 import com.gtnhrts.ui.screen.DeviceCatalog.Device;
 import com.gtnhrts.ui.screen.DeviceCatalog.Group;
@@ -31,6 +32,7 @@ import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageAccessConfig.Access;
 import com.gtnhrts.world.StorageAccessConfig.AreaScope;
 import com.gtnhrts.world.StorageAccessConfig.WorkArea;
+import com.gtnhrts.world.StorageAccessConfig.RemovedArea;
 import com.gtnhrts.world.WorldStation;
 import com.gtnhrts.compat.ServerUtilitiesClaims;
 import net.minecraft.client.Minecraft;
@@ -49,7 +51,7 @@ import static com.gtnhrts.ui.screen.CommanderWidgets.*;
 /** Selection, drawer visibility, group navigation and batch checks are independent. */
 final class WorkAreaPage {
     enum Tab { MACHINES, STORAGE, AREAS, STATUS }
-    private enum View { DEVICES, REMOVED, BASES, LEGACY }
+    private enum View { DEVICES, REMOVED, BASES, LEGACY, BLOCKED_AREAS }
     private View view = View.DEVICES;
     private final FacilityEditor editor;
     private final Map<Tab, DeviceBrowser> active = new java.util.EnumMap<>(Tab.class);
@@ -66,6 +68,9 @@ final class WorkAreaPage {
 
     private Tab tab = Tab.MACHINES;
     private StorageListRow renaming;
+    private RemovedArea editingArea;
+    private List<RemovedArea> blockedAreas = List.of();
+    private List<String> blockedCounts = List.of();
     private LiquidWidgets.TextInput rename;
     private LiquidWidgets.TextInput priorityInput;
     private StorageOptionsEditor storageEditor;
@@ -114,7 +119,7 @@ final class WorkAreaPage {
         if (storageEditor != null) { closeStorageOptions(); return true; }
         if (batch != null) { batch = null; return true; }
         if (renaming != null) { cancelRename(); return true; }
-        if (view == View.BASES || view == View.LEGACY) {
+        if (view == View.BASES || view == View.LEGACY || view == View.BLOCKED_AREAS) {
             show(view == View.LEGACY && listsFromBases && !areas.isEmpty() ? View.BASES : previousView);
             return true;
         }
@@ -179,7 +184,7 @@ final class WorkAreaPage {
         ui.setScrollOffset("workspace_list", 0);
         portEditor = false;
         controller = null;
-        renaming = null;
+        cancelRename();
         restoreSearch();
         ui.setScrollOffset("wa_rows", 0);
         refreshAt = 0;
@@ -244,6 +249,7 @@ final class WorkAreaPage {
             clearStock();
         }
         areas = rules.getWorkAreas();
+        blockedAreas = rules.removedAreaRules();
         allLines = ProductionLineStore.get().forEditing();
         removedLines = tab == Tab.AREAS ? lineApi.getRemovedLines() : List.of();
         marks = StorageListRow.all(storage, rules);
@@ -313,10 +319,22 @@ final class WorkAreaPage {
             if (line.machinePos != null) proxyByMachine.put(line.machinePos, line);
             for (var peer : line.setup.peers()) proxyByMachine.put(peer, line);
             String title = lineTitle(line);
-            for (var port : line.inputPorts) if (!port.isAe2()) ioPortOwner.put(port.pos, zhEn("进料口 · ", "Input · ") + title);
-            for (var port : line.outputPorts) if (!port.isAe2()) ioPortOwner.put(port.pos, zhEn("出料口 · ", "Output · ") + title);
+            for (var port : line.inputPorts) if (!port.isAe2()) ioPortOwner.put(port.pos,
+                    (port.tank ? zhEn("进料罐 · ", "Input tank · ") : zhEn("进料箱 · ", "Input chest · ")) + title);
+            for (var port : line.outputPorts) if (!port.isAe2()) ioPortOwner.put(port.pos,
+                    (port.tank ? zhEn("出料罐 · ", "Output tank · ") : zhEn("出料箱 · ", "Output chest · ")) + title);
+            for (var pos : line.bufferChests) ioPortOwner.put(pos, zhEn("缓冲箱 · ", "Buffer · ") + title);
         }
 
+        if (view == View.BLOCKED_AREAS) blockedCounts = blockedAreas.stream().map(area -> {
+            int machines = 0, boxes = 0;
+            for (var row : stations) {
+                if (!area.region().contains(row.station().pos) && !area.region().contains(row.partner())) continue;
+                if (row.storage()) boxes++;
+                else machines++;
+            }
+            return machines + zhEn(" 台机器 · ", " machines · ") + boxes + zhEn(" 个容器", " containers");
+        }).toList();
         areaCounts = areas.stream().map(area -> {
             int devices = 0, boxes = 0;
             for (var row : stations) {
@@ -373,6 +391,8 @@ final class WorkAreaPage {
         if (showingStatus()) return status.layoutKey();
         refresh();
         if (storageEditor != null) return storageEditor.key();
+        if (view == View.BLOCKED_AREAS)
+            return new AreaView(view, blockedAreas, blockedCounts, editingArea, renaming, revision);
         if (view == View.BASES || view == View.LEGACY)
             return new AreaView(view, areas, areaCounts, marks, renaming, revision);
         if (portEditor) return new Ports(controller, choices, List.copyOf(portRows), Map.copyOf(selectedPorts),
@@ -433,6 +453,7 @@ final class WorkAreaPage {
             stockLowerBound = false;
             return;
         }
+        com.gtnhrts.world.WorkshopObservations.get().checkStorage(pos);
         var details = registry.storageDetails(pos, RtsUiApi.world().getPlayerFeet());
         stockStatus = Status.of(details);
         stockLowerBound = details.lowerBound();
@@ -494,8 +515,8 @@ final class WorkAreaPage {
         }
         k.mouseButton(actions.left(32), "", Icon.REFRESH, Style.TEXT,
                 (scanning ? zhEn("正在查找设备 · ", "Scanning · ") : "")
-                        + zhEn("左键原地刷新设备，不开箱 · 右键检查库存，可能走近开箱",
-                        "Left: refresh in place · Right: check stock, may walk and open containers"),
+                        + zhEn("左键原地刷新设备，不开箱 · 右键检查全部库存，可能走近开箱",
+                        "Left: refresh in place · Right: check all stock, may walk and open containers"),
                 mouse -> {
                     if (mouse == 0 && claimsReady()) rescan();
                     if (mouse == 1) checkStock(mx, my);
@@ -547,7 +568,7 @@ final class WorkAreaPage {
             return;
         }
         if (storageEditor != null) { storageEditor.build(k); return; }
-        if (view == View.BASES || view == View.LEGACY) { limits(k); return; }
+        if (view == View.BASES || view == View.LEGACY || view == View.BLOCKED_AREAS) { limits(k); return; }
         if (portEditor) { ports(k); return; }
         if (editor.active()) { editor.build(k); return; }
         var b = k.body;
@@ -686,7 +707,7 @@ final class WorkAreaPage {
     }
 
     boolean stepSelection(int delta) {
-        if (batch != null || tab == Tab.AREAS || showingStatus() || view == View.BASES || view == View.LEGACY || editor.active() || portEditor
+        if (batch != null || tab == Tab.AREAS || showingStatus() || view == View.BASES || view == View.LEGACY || view == View.BLOCKED_AREAS || editor.active() || portEditor
                 || ui.hasFocusedInput() || browser().drawer.selected() == null) return false;
         var result = browser().result();
         var next = result == null ? null : result.neighbor(browser().drawer.selected(), delta);
@@ -778,9 +799,10 @@ final class WorkAreaPage {
                 new LiquidWidgets.MenuOption(zhEn("其他设备 · 自定义样板", "Other devices · Custom pattern"),
                         zhEn("选好进出料的容器，再填入原料和产物", "Choose input and output containers, then enter the recipe"),
                         Icon.PATTERN, false, false, false, inThisWorld(editor::startCustom)),
-                action(zhEn("持续生产 · 选择输出箱或储罐", "Continuous output · Chest or tank"),
+                action(zhEn("持续生产 · 选择出料口", "Continuous production · Output"),
                         Icon.LINE_CONTINUOUS, () -> editor.startAtOutput(null)),
                 action(zhEn("框选生产区域", "Select production area"), Icon.LINE_AREA, editor::startArea),
+                action(zhEn("单独保护缓冲箱", "Protect buffer chests"), Icon.LOCK, editor::startBuffers),
                 LiquidWidgets.MenuOption.action(zhEn("维护 ›", "Maintenance ›"),
                         Icon.WRENCH, true, inThisWorld(this::maintenanceMenu))));
     }
@@ -811,7 +833,7 @@ final class WorkAreaPage {
         if (!(mc.currentScreen instanceof LiquidCommanderScreen screen)) return;
         screen.confirm(new ActionConfirmation(summary,
                 zhEn("按需走近开箱 · 按 " + key + " 停止", "Open as needed · " + key + " to stop"),
-                zhEn("检查库存", "Check stock"), false, () -> {
+                zhEn("检查全部库存", "Check all stock"), false, () -> {
             if (world != mc.theWorld || mc.thePlayer == null || !claimsReady()) return;
             if (TaskManager.get().terminalBusy()) {
                 toast.accept(zhEn("请等当前任务结束再检查库存", "Finish the current task before checking stock"));
@@ -889,11 +911,18 @@ final class WorkAreaPage {
         var bar = k.body.top(32);
         var list = k.body.below(41);
         k.icon(bar.left(32), Icon.CHEVRON_LEFT, zhEn("返回", "Back"), this::back);
-        if (legacy && renaming != null) {
+        if (renaming != null) {
             k.content(bar.after(39).before(80), (x,y,w,h,mx,my) -> ui.drawTextInputWithIcon(rename, x,y,w,h,Icon.EDIT));
             k.icon(bar.before(36).right(32), Icon.CHECK, zhEn("保存名称", "Save name"), this::saveRename);
             k.icon(bar.right(32), Icon.CLOSE, zhEn("取消", "Cancel"), this::cancelRename);
             k.title(list.top(40), markLabel(renaming) + "  " + renaming.coordinates());
+            return;
+        }
+        if (view == View.BLOCKED_AREAS) {
+            k.title(bar.after(40), zhEn("拉黑区域 ", "Blocked areas ") + blockedAreas.size());
+            if (blockedAreas.isEmpty()) empty(k, list, zhEn("没有拉黑区域", "No blocked areas"));
+            else k.list("wa_rows", list, blockedAreas.size(),
+                    i -> blockedRow(k, blockedAreas.get(i), blockedCounts.get(i), list.w() - 9));
             return;
         }
         var machines = DeviceAccess.restriction(rules, false);
@@ -927,7 +956,7 @@ final class WorkAreaPage {
         int scopeWidth = Math.min(108, width / 4);
         var p = k.colors;
         String name = StorageListRow.areaName(area.region(), index);
-        String detail = (area.noFlight() ? zhEn("禁飞  ", "No flight  ") : "") + areaCounts.get(index) + "    " + StorageListRow.bounds(area.region());
+        String detail = areaCounts.get(index) + "    " + StorageListRow.bounds(area.region());
         row.child(k.action(width - 97 - scopeWidth, height, (w,h,over) -> {
             strong(name, 5,2,w - 10,22,13,area.enabled() ? p.ink : p.muted);
             text(detail,5,24,w - 10,21,11,p.muted);
@@ -943,10 +972,6 @@ final class WorkAreaPage {
             var names = scopes();
             for (var scope : AreaScope.values()) options.add(LiquidWidgets.MenuOption.item(names[scope.ordinal()],
                     scope == area.scope(), inThisWorld(() -> editArea(area, scope, area.enabled()))));
-            options.add(LiquidWidgets.MenuOption.item(zhEn("区内禁止自动飞行", "Disable flight in this area"),
-                    area.noFlight(), inThisWorld(() -> {
-                        if (rules.toggleNoFlight(area)) changed(zhEn("工作区已更新", "Area updated"));
-                    })));
             popup(name, options);
         }));
         row.child(k.action(63,height,(w,h,over) -> {
@@ -962,6 +987,37 @@ final class WorkAreaPage {
         return row;
     }
 
+    private void toggleArea(RemovedArea area, boolean enabled, boolean fetch, boolean deposit) {
+        boolean denyMachines = enabled && !area.storage() && !area.enabled();
+        boolean denyStorage = enabled && (!fetch && (!area.enabled() || area.allowFetch())
+                || !deposit && (!area.enabled() || area.allowDeposit()));
+        if (denyMachines && occupiedDevices(false).stream().anyMatch(area.region()::contains)
+                || denyStorage && occupiedDevices(true).stream().anyMatch(area.region()::contains)) {
+            toast.accept(zhEn("区域内有设备正在使用，请稍后重试", "Devices in this area are in use. Try again later."));
+            return;
+        }
+        if (rules.updateRemovedArea(area, enabled, fetch, deposit)) rescan();
+        else changed(zhEn("区域未更新，请刷新后重试", "Area unchanged. Refresh and try again."));
+    }
+
+    private IWidget permission(CommanderWidgets k, RemovedArea area, boolean fetch, int width) {
+        boolean checked = fetch ? area.allowFetch() : area.allowDeposit();
+        return k.action(width, 36, (w,h,over) -> {
+            var p = k.colors;
+            CommanderSkin.inputBox(p, 5, 10, 16, 16, over, false);
+            if (checked) com.gtnhrts.ui.glass.RtsIcons.draw(Icon.CHECK, 13, 18, 13, area.enabled() ? p.accent : p.muted);
+            strong(fetch ? zhEn("可取", "Take") : zhEn("可存", "Store"), 25, 0, w - 26, h, 12,
+                    area.enabled() ? p.ink : p.muted);
+            if (over) k.tooltip((fetch ? zhEn("允许从区内仓储取料", "Allow taking from storage in this area")
+                    : zhEn("允许向区内仓储存货", "Allow depositing into storage in this area"))
+                    + (area.enabled() ? zhEn("，其他限制仍有效", " · Other rules still apply")
+                    : zhEn("，恢复后生效", " · Applies on resume")));
+        }, b -> {
+            if (b == 0) inThisWorld(() -> toggleArea(area, area.enabled(), fetch ? !checked : area.allowFetch(),
+                    fetch ? area.allowDeposit() : !checked)).run();
+        });
+    }
+
     private IWidget icon(CommanderWidgets k, Icon symbol, String label, Runnable event) {
         return k.action(34,48,(w,h,over) -> {
             int color = over ? symbol == Icon.TRASH ? k.colors.trmDanger() : k.colors.accent : k.colors.muted;
@@ -972,6 +1028,7 @@ final class WorkAreaPage {
 
     private void cancelRename() {
         renaming = null;
+        editingArea = null;
         ui.setFocusedInputId(null);
     }
 
@@ -1046,9 +1103,9 @@ final class WorkAreaPage {
             return;
         }
         rules.ensureLoadedCurrent();
-        boolean ok = worldId != null && worldId.equals(rules.worldId()) && renaming.rename(rules, rename.value);
-        renaming = null;
-        ui.setFocusedInputId(null);
+        boolean ok = worldId != null && worldId.equals(rules.worldId()) && (editingArea == null
+                ? renaming.rename(rules, rename.value) : rules.renameRemovedArea(editingArea, rename.value));
+        cancelRename();
         changed(ok ? zhEn("名称已保存", "Name saved") : zhEn("列表有变化，请重新选择", "List changed. Select the entry again."));
     }
 
@@ -1243,7 +1300,7 @@ final class WorkAreaPage {
                     zhEn("上次记录 · 只读", "Last seen · Read only") + " ×" + result.count(), 2, 0, w - 4, h, 12, k.colors.muted));
             return;
         }
-        var regions = rules.removedAreas(boxes);
+        var regions = blockedAreas;
         var mode = DeviceAccess.restriction(rules, boxes);
         boolean showRemoved = removed || result.removedCount() > 0 || !regions.isEmpty();
         int end = !showRemoved ? 0 : bar.w() < 350 ? 88 : 118;
@@ -1252,18 +1309,8 @@ final class WorkAreaPage {
         if (showRemoved) k.button(bar.right(end), button, null, Style.TEXT, null, () -> show(removed ? View.DEVICES : View.REMOVED));
         var rest = bar.before(end + 3);
         if (removed && !regions.isEmpty()) {
-            k.button(rest.right(126), zhEn("解除区域拉黑 ", "Unblock area ") + regions.size(), Style.OUTLINE, () -> {
-                var options = new ArrayList<LiquidWidgets.MenuOption>();
-                for (var region : regions) options.add(action(StorageListRow.bounds(region), () ->
-                        confirm(zhEn("解除这个区域的拉黑？", "Unblock this area?"), StorageListRow.bounds(region),
-                                zhEn("保留其他限制和产线保护", "Keep saved rules and line protection"), Icon.UNLOCK, () -> {
-                                    if (rules.removedAreas(boxes).contains(region)) {
-                                        rules.setRemovedArea(region, boxes, false);
-                                        rescan();
-                                    }
-                                })));
-                popup(zhEn("选择要解除拉黑的区域", "Choose an area to unblock"), options);
-            });
+            k.button(rest.right(126), zhEn("拉黑区域 ", "Blocked areas ") + regions.size(), Style.OUTLINE,
+                    () -> show(View.BLOCKED_AREAS));
             rest = rest.before(130);
         } else if (!removed) {
             if (mode != DeviceAccess.NONE || !marks.isEmpty() || !areas.isEmpty()) {
@@ -1545,7 +1592,7 @@ final class WorkAreaPage {
         }
         if (boxes) {
             if (!row.fetch() || rules.isManuallyBlocked(pos)) return;
-            stockDetails(k, b);
+            stockDetails(k, b, pos);
         } else {
             if (canConfigure(device)) k.button(action, proxy == null ? zhEn("设置产线", "Set up line")
                     : zhEn("编辑产线", "Edit line"), Style.PRIMARY, inThisWorld(() -> configure(device)));
@@ -1559,7 +1606,7 @@ final class WorkAreaPage {
         else editLine(proxy);
     }
 
-    private void stockDetails(CommanderWidgets k, CommanderBounds b) {
+    private void stockDetails(CommanderWidgets k, CommanderBounds b, BlockPos3 pos) {
         var p = k.colors;
         String title = switch (stockStatus) {
             case HISTORICAL -> zhEn("上次库存", "Last stock");
@@ -1567,8 +1614,14 @@ final class WorkAreaPage {
             default -> zhEn("库存记录", "Stock record");
         };
         k.title(b.top(26).before(116), title);
-        k.button(b.top(26).right(112), zhEn("检查库存", "Check stock"), Icon.SCAN_STORAGE, Style.OUTLINE,
-                zhEn("逐个打开工作范围内的容器", "Visit each container in range"), () -> checkStock(mx, my));
+        k.button(b.top(26).right(112), zhEn("检查此处", "Check here"), Icon.SCAN_STORAGE, Style.OUTLINE,
+                zhEn("仅检查当前选中的容器", "Check only this container")
+                        + (stockStatus == Status.RESTRICTED ? "" : "\n" + com.gtnhrts.client.ObservationText.storage(pos)
+                        + com.gtnhrts.client.ObservationText.tank(pos)), inThisWorld(() -> {
+                    if (!claimsReady()) return;
+                    nextStock = 0;
+                    toast.accept(RtsUiApi.crafting().startStorageIndex(pos).message);
+                }));
         var list = b.below(30);
         if (stock.isEmpty()) {
             empty(k, list, switch (stockStatus) {
@@ -1729,7 +1782,8 @@ final class WorkAreaPage {
 
     static String lineMode(ProductionLine line) {
         if (line.machinePos != null) return formatExternalIoBrief(line);
-        if (line.outputPorts.isEmpty()) return zhEn("区域保护", "Protected area");
+        if (line.outputPorts.isEmpty()) return line.region == null && !line.bufferChests.isEmpty()
+                ? zhEn("缓冲箱 × ", "Buffers × ") + line.bufferChests.size() : zhEn("区域保护", "Protected area");
         return line.blackBoxRecipes.isEmpty() ? zhEn("持续生产", "Continuous production") : zhEn("按批加工", "Batch production");
     }
 
@@ -1825,7 +1879,7 @@ final class WorkAreaPage {
         }
         var center = b.below(38).above(41);
         var graph = center.above(center.h() > 185 ? 53 : 0);
-        var anchor = center.h() > 185 && (line.machinePos != null || line.region != null
+        var anchor = center.h() > 185 && (line.machinePos != null || line.region != null || !line.bufferChests.isEmpty()
                 || line.inputPorts.stream().anyMatch(port -> !port.isAe2())
                 || line.outputPorts.stream().anyMatch(port -> !port.isAe2())) ? line.getAnchorPos() : null;
         if (graph.h() >= 74) LineDiagram.build(k, graph, line, node -> {
@@ -1929,6 +1983,7 @@ final class WorkAreaPage {
         var parts = new ArrayList<String>();
         if (!pl.setup.peers().isEmpty()) parts.add((1 + pl.setup.peers().size()) + zhEn(" 台", " machines"));
         if (inN + outN > 0) parts.add(inText + "/" + outText);
+        if (!pl.bufferChests.isEmpty()) parts.add(zhEn("缓冲箱 ×", "Buffers ×") + pl.bufferChests.size());
         if (!pl.setup.supplies().isEmpty()) parts.add(zhEn("保留物品 ×", "Supplies ×") + pl.setup.supplies().size());
         if (pl.setup.circuit() >= 0) parts.add(zhEn("电路 #", "Circuit #") + pl.setup.circuit());
         if (!pl.setup.outputs().isEmpty()) parts.add(zhEn("指定产物", "Dedicated"));
@@ -2077,5 +2132,67 @@ final class WorkAreaPage {
     private void resetDeviceDetails() {
         ui.setScrollOffset("workspace_info", 0);
         nextStock = 0;
+    }
+
+    private IWidget blockedRow(CommanderWidgets k, RemovedArea area, String counts, int width) {
+        var r = area.region();
+        String type = area.storage() ? zhEn("仓储区", "Storage") : zhEn("机器区", "Machines");
+        String key = "blocked:" + area.storage() + ":" + System.identityHashCode(r);
+        String title = type + " · " + r.label;
+        String bounds = StorageListRow.bounds(r);
+        var card = new com.cleanroommc.modularui.widget.ParentWidget<>().size(width, 88).invisible();
+        var header = Flow.row().size(width,48);
+        header.child(k.action(width - 102,48,(w,h,over) -> {
+            boolean located = ProjectionRenderer.isLocated(Minecraft.getMinecraft(), key);
+            if (located) rect(0,4,3,40,1,k.colors.accent);
+            strong(title,6,1,w - 10,22,13,located ? k.colors.accent : area.enabled() ? k.colors.ink : k.colors.muted);
+            text(bounds,6,23,w - 10,21,11,k.colors.muted);
+            if (over) ui.deferTooltip(title, bounds + " · " + counts, mx, my);
+        },null));
+        header.child(icon(k, Icon.TARGET, zhEn("定位或取消高亮", "Locate or clear highlight"), inThisWorld(() -> {
+            var mc = Minecraft.getMinecraft();
+            if (ProjectionRenderer.isLocated(mc, key)) ProjectionRenderer.clearLocatedMark();
+            else {
+                ProjectionRenderer.locate(mc, key, r, false);
+                Builder3DHud.GlobalToastBus.post(title + "  " + bounds);
+                if (mc.currentScreen instanceof LiquidCommanderScreen screen) screen.requestAnimatedClose();
+            }
+        })));
+        header.child(icon(k, Icon.EDIT, zhEn("重命名", "Rename"), inThisWorld(() -> {
+            editingArea = area;
+            renaming = new StorageListRow(area.storage() ? Kind.BLACKLIST : Kind.MACHINE_DENY, null, r);
+            rename.value = r.label;
+            ui.setFocusedInputId(rename.id);
+            rename.caretPos = rename.value.length();
+            rename.allSelected = true;
+        })));
+        header.child(icon(k, Icon.TRASH, zhEn("解除拉黑", "Unblock"), () ->
+                confirm(title + " " + bounds, zhEn("解除区域拉黑", "Unblock area"),
+                        zhEn("其他区域和单点限制不变", "Keep other areas and individual blocks"), Icon.TRASH, () -> {
+                            if (!rules.deleteRemovedArea(area)) {
+                                changed(zhEn("区域未删除，请刷新后重试", "Refresh and try again."));
+                                return;
+                            }
+                            if (ProjectionRenderer.isLocated(Minecraft.getMinecraft(), key)) ProjectionRenderer.clearLocatedMark();
+                            rescan();
+                        })));
+        card.child(header);
+        var controls = Flow.row().size(width, 36).pos(0, 48);
+        int cell = Math.min(74, width / 4);
+        controls.child(k.action(width - 3 * cell, 36, (w,h,over) -> {
+            text(counts, 6, 0, w - 9, h, 11, k.colors.muted);
+            if (over) k.tooltip(counts);
+        }, null));
+        controls.child(permission(k, area, true, cell));
+        controls.child(permission(k, area, false, cell));
+        controls.child(k.action(cell, 36, (w,h,over) -> {
+            rect(2,4,w - 4,h - 8,4,over ? k.colors.hover : k.colors.surface);
+            center(area.enabled() ? zhEn("暂停", "Pause") : zhEn("恢复", "Resume"), 0,0,w,h,12,
+                    area.enabled() ? k.colors.ink : k.colors.accent);
+        }, b -> {
+            if (b == 0) inThisWorld(() -> toggleArea(area, !area.enabled(), area.allowFetch(), area.allowDeposit())).run();
+        }));
+        card.child(controls);
+        return card;
     }
 }

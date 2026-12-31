@@ -4,7 +4,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.gtnhrts.building.projection.BuildReview;
 import com.gtnhrts.navigation.NavigationEngine;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.JobRecoveryManager;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
@@ -17,7 +17,7 @@ import com.gtnhrts.production.execution.actions.OvenCookAction;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.MachineVisitAction;
 import com.gtnhrts.production.execution.actions.StorageDepositAction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
+import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -301,7 +301,7 @@ public final class Harness {
 
     public static void step(IExecutionStep action, IExecutionStep.Status state) {
         if (!tasks.owns(action) || state == IExecutionStep.Status.RUNNING) return;
-        int count = action instanceof DirectFetchAction f ? f.received()
+        int count = action instanceof DirectFetchAction f ? Math.toIntExact(f.received())
                 : action instanceof DropPickup pickup ? pickup.received()
                 : action instanceof MachineVisitAction v ? v.received()
                 : action instanceof MoveStackAction m ? m.received()

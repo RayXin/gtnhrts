@@ -53,7 +53,7 @@ final class ToolShelf {
         var bar = frame.rail();
         var layout = layout(bar.h(), pins.size());
         int pitch = layout.pitch();
-        int inset = bar.w() >= 50 ? 7 : 3;
+        int inset = frame.expanded() ? 4 : bar.w() >= 50 ? 7 : 3;
         var next = bar.inset(inset, 0);
         boolean toolOpen = TOOLS.contains(active) && !pins.subList(0, layout.visible()).contains(active);
         for (var page : Route.PRIMARY) {
@@ -87,7 +87,11 @@ final class ToolShelf {
             if (selected) rect(0, cy - h / 5, 3, 2 * (h / 5), 1, p.accent);
             int ink = selected ? p.trmAccentText() : over ? p.ink : p.muted;
             RtsIcons.draw(page.icon, named ? 18 : w / 2d, h / 2d, Math.min(21, h - 6), ink);
-            if (named) label(page.label(), 34, 0, w - 38, h, 12, ink, selected, -1);
+            if (named) {
+                String name = page.label();
+                int size = com.gtnhrts.client.RtsI18n.isChinese() && name.length() > 4 ? 10 : 12;
+                label(name, 32, 0, w - 36, h, size, ink, selected, -1);
+            }
             if (over) k.tooltip(page.label() + (unpin == null ? "" : zhEn(" · 右键取消钉选", " · Right-click to unpin")));
         }, mouse -> {
             if (mouse == 0) go.accept(page);
@@ -144,10 +148,9 @@ final class ToolShelf {
 
     private static String hint(Route tool) {
         return switch (tool) {
-            case PLANNING -> zhEn("任务路线、备料与生产", "Quest routes, materials and production");
-            case WORLD -> zhEn("投影建造、拆除、寻路", "Build, dismantle or navigate");
+            case WORLD -> zhEn("投影建造、逐格拆除、扳手连接", "Projections, demolition and wrench");
             case BLUEPRINTS -> zhEn("保存、预览、放置建筑", "Capture, preview and place blueprints");
-            case ORESIM -> zhEn("矿脉、油田、结构", "Veins, oil and structures");
+            case ORESIM -> zhEn("坐标寻路、矿脉、油田、地表石油", "Coordinates, veins, oilfields and surface oil");
             case SPECIAL -> zhEn("作物、养蜂、神秘时代、血魔法", "Crops, bees, Thaumcraft, Blood Magic");
             case TINKERS -> zhEn("造工具、换部件", "Assemble tools or replace parts");
             case AI -> zhEn("用对话下指令", "Give instructions in chat");

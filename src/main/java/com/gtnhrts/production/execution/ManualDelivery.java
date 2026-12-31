@@ -1,18 +1,23 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.JobRecoveryManager.RecoverySnapshot;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.ContainerHopper;
 import net.minecraft.inventory.IInventory;
+import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
+import net.minecraft.tileentity.TileEntityHopper;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -28,8 +33,9 @@ public final class ManualDelivery {
 
     private BlockPos3 requested, pos;
     private Object connection;
-    private TileEntityChest tile;
-    private ContainerChest chest;
+    private TileEntity tile;
+    private Container chest;
+    private IInventory storage;
     private RecoverySnapshot order;
     private int number, waited;
     private final Set<Short> pending = new HashSet<>();
@@ -42,6 +48,7 @@ public final class ManualDelivery {
         requested = pos = null;
         connection = tile = null;
         chest = null;
+        storage = null;
         order = null;
         before = after = null;
         pending.clear();
@@ -52,23 +59,51 @@ public final class ManualDelivery {
         BlockPos3 clicked = requested;
         reset();
         if (clicked == null || snapshot == null || snapshot.pendingDeliveries.isEmpty()
-                || window == null || window.getClass() != ContainerChest.class || mc.theWorld == null
-                || !mc.theWorld.blockExists(clicked.x, clicked.y, clicked.z)
-                || !(mc.theWorld.getTileEntity(clicked.x, clicked.y, clicked.z) instanceof TileEntityChest)) return;
+                || window == null || mc.theWorld == null || !mc.theWorld.blockExists(clicked.x, clicked.y, clicked.z)) return;
+        var host = mc.theWorld.getTileEntity(clicked.x, clicked.y, clicked.z);
+        if (!storageTile(mc, clicked, host)) return;
         BlockPos3 partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, clicked);
-        var lower = ((ContainerChest) window).getLowerChestInventory();
-        if (lower.getSizeInventory() != (partner == null ? 27 : 54)) return;
+        if (host.getClass() == TileEntityHopper.class) {
+            // 联机窗口使用独立的客户端库存，读取窗口里的五格才能看见玩家手动拿放。
+            if (!(window instanceof ContainerHopper) || window.inventorySlots.size() < 5) return;
+            var inventory = window.getSlot(0).inventory;
+            if (inventory == null || inventory.getSizeInventory() != 5) return;
+            for (int i = 1; i < 5; i++) if (window.getSlot(i).inventory != inventory) return;
+            storage = inventory;
+        } else if (window instanceof ContainerChest box) {
+            storage = box.getLowerChestInventory();
+            int expected = partner == null ? ((IInventory) host).getSizeInventory() : 54;
+            if (storage == null || expected <= 0 || storage.getSizeInventory() != expected) return;
+        } else {
+            // Modded slot GUIs must expose the clicked inventory itself. Virtual ME slots
+            // and drawer icons aren't storage counts and require explicit confirmation.
+            if (!(host instanceof IInventory inventory) || partner != null) return;
+            boolean found = false;
+            for (Object entry : window.inventorySlots) {
+                if (!(entry instanceof net.minecraft.inventory.Slot slot)) return;
+                if (slot.inventory == mc.thePlayer.inventory) continue;
+                if (slot.inventory != inventory) return;
+                found = true;
+            }
+            if (!found) return;
+            storage = inventory;
+        }
         pos = StationRegistry.DoubleChestPolicy.isCanonicalHalf(clicked, partner) ? clicked : partner;
-        tile = (TileEntityChest) mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        tile = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
         connection = mc.getNetHandler();
-        chest = (ContainerChest) window;
+        chest = window;
         order = snapshot;
+    }
+
+    private static boolean storageTile(Minecraft mc, BlockPos3 pos, TileEntity tile) {
+        return tile instanceof IInventory && !tile.isInvalid() && (tile instanceof TileEntityChest
+                || tile.getClass() == TileEntityHopper.class && !GtMachineInspector.transitHopper(mc.theWorld, pos, tile)
+                || StationRegistry.StorageTilePolicy.isGenericStorageClassName(tile.getClass().getName()));
     }
 
     static boolean permitted(Minecraft mc, BlockPos3 pos, ItemKey item) {
         if (!mc.theWorld.blockExists(pos.x, pos.y, pos.z)
-                || !(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) instanceof TileEntityChest tile)
-                || tile.isInvalid()) return false;
+                || !storageTile(mc, pos, mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) return false;
         var partner = StationRegistry.findPairedDoubleChestPos(mc.theWorld, pos);
         var access = StorageAccessConfig.get();
         var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
@@ -96,9 +131,9 @@ public final class ManualDelivery {
         var result = new LinkedHashMap<ItemKey, Counts>();
         for (var delivery : order.pendingDeliveries) {
             ItemKey item = delivery.item();
-            if (!item.isSmelteryFluid() && permitted(mc, pos, item))
+            if (!item.isSmelteryFluid() && (permitted(mc, pos, item) || order.liveOutput(mc, delivery, pos) != null))
                 result.put(item, new Counts(JobRecoveryManager.countTargetInInventory(mc, item),
-                        count(chest.getLowerChestInventory(), item)));
+                        count(storage, item)));
         }
         return result;
     }
@@ -130,6 +165,11 @@ public final class ManualDelivery {
     synchronized boolean observing() { return chest != null; }
 
     synchronized RecoverySnapshot tick(Minecraft mc, RecoverySnapshot current) {
+        return tick(mc, current, null, null);
+    }
+
+    synchronized RecoverySnapshot tick(Minecraft mc, RecoverySnapshot current, ProductionJob paused,
+                                       java.util.function.Supplier<RecoverySnapshot> checkpoint) {
         if (chest == null) return current;
         if (order != current || mc.getNetHandler() != connection || tile == null || tile.isInvalid()
                 || !mc.theWorld.blockExists(pos.x, pos.y, pos.z)
@@ -140,11 +180,27 @@ public final class ManualDelivery {
         }
         if (!pending.isEmpty()) return current;
         if (after != null) {
-            current = current.withDeliveries(current.pendingDeliveries.stream().map(delivery -> {
+            boolean received = false;
+            var deliveries = new java.util.ArrayList<JobRecoveryManager.Delivery>();
+            for (var delivery : current.pendingDeliveries) {
                 Counts start = before.get(delivery.item()), end = after.get(delivery.item());
-                if (start == null || end == null || !permitted(mc, pos, delivery.item())) return delivery;
-                return delivery.transferred(pos, start.bag, end.bag, start.chest, end.chest);
-            }).toList());
+                if (start == null || end == null) {
+                    deliveries.add(delivery);
+                    continue;
+                }
+                if (paused != null && end.bag > start.bag && paused.lineTransfersSettled()) {
+                    int gained = end.bag - start.bag;
+                    var run = order.manualPickup(mc, delivery, pos, start.chest, end.chest, gained);
+                    if (run != null) {
+                        paused.manualTransfer(run, pos, delivery.item(), gained, false);
+                        received = true;
+                    }
+                }
+                deliveries.add(permitted(mc, pos, delivery.item())
+                        ? delivery.transferred(pos, start.bag, end.bag, start.chest, end.chest) : delivery);
+            }
+            current = current.withDeliveries(deliveries);
+            if (received) current = checkpoint.get().preserveDeliveries(current);
             order = current;
             after = null;
         }

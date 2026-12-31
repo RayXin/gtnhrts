@@ -44,6 +44,14 @@ final class MultiblockTransfers {
         return found;
     }
 
+    /** 四联高炉可在同一订单内共仓。只要有本单之外的控制器或无法确认空闲，就不抽走它的料。 */
+    static boolean idleInputOwners(List<WorldStation> members, BlockPos3 hatch,
+                                   java.util.Set<BlockPos3> bound, Predicate<WorldStation> idle) {
+        return verifiedOwners(members, hatch, Port.INPUT_HATCH, idle)
+                && bound.stream().allMatch(p -> members.stream().anyMatch(m ->
+                        m.pos.equals(p) && attached(m, hatch, Port.INPUT_HATCH)));
+    }
+
     /** 允许自动整理和消耗，不允许在另一条总线发现同种料就认作已投。 */
     static boolean accountedFor(Map<ItemKey, Integer> previous, Map<ItemKey, Integer> current) {
         for (var item : current.entrySet()) {
@@ -55,15 +63,25 @@ final class MultiblockTransfers {
 
     /** A fast recipe may start and finish before its activity flag reaches the client. */
     static boolean matched(int requested, int playerDelta, int portDelta, boolean witnessed, int batchSize) {
-        if (playerDelta <= 0 || playerDelta > requested) return false;
+        return matched(requested, playerDelta, portDelta, witnessed, batchSize, 0);
+    }
+
+    static boolean matched(int requested, int playerDelta, int portDelta, boolean witnessed, int batchSize,
+                           int confirmedTopUpLimit) {
+        if (playerDelta > requested)
+            return witnessed && requested > 0 && playerDelta <= confirmedTopUpLimit && portDelta <= requested;
+        if (playerDelta <= 0) return false;
         long missing = (long) playerDelta - portDelta;
         return missing == 0 || (witnessed && batchSize > 0 && missing > 0 && missing % batchSize == 0);
     }
 
     static boolean matchedFluid(int requested, int amount, int witnessed, int movement, boolean pouring,
                                 boolean shared, boolean active, int batchSize) {
-        if (amount <= 0 || amount != witnessed || amount > requested) return false;
-        if (!shared && !pouring && batchSize > 0) return true; // verified conversion at a private live output
+        if (amount <= 0 || amount != witnessed) return false;
+        // 私有输出仓只按已验证的容器装量变化记账，副产液可能没有固定批量。
+        if (!shared && !pouring) return true;
+        // 同一窗口的空满容器转换已证实投量，管道和其他控制器可同时改变仓内液位。
+        if (pouring && (shared || active)) return amount <= requested;
         return matched(requested, amount, movement, !shared || active, batchSize);
     }
 

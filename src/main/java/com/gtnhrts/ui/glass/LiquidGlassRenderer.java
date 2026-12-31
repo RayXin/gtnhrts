@@ -866,12 +866,12 @@ public final class LiquidGlassRenderer {
     }
 
     /** 密集库存和单格使用相同的 UV，视口内的所有底槽只提交一批。 */
-    static void drawSlotGrid(int columns, int pitch, int count, int insetY) {
+    static void drawSlotGrid(int columns, int pitch, int count, int insetY, int tint) {
         if (columns <= 0 || pitch <= 2 || count <= 0 || activeAlpha <= .004f) return;
         var region = SkinSprite.SLOT.local;
-        double u0 = region.u(0), v0 = region.v(0), u1 = region.u(region.parts()), v1 = region.v(region.parts());
+        double u0 = region.minU(), v0 = region.minV(), u1 = region.maxU(), v1 = region.maxV();
         Tessellator t = Tessellator.instance;
-        beginSkin(SkinAtlas.active().getGlTextureId(), modulateAlpha(0xFFFFFFFF));
+        beginSkin(SkinAtlas.active().getGlTextureId(), modulateAlpha(tint));
         for (int i = 0; i < count; i++) {
             int x = i % columns * pitch + 1;
             int y = i / columns * pitch + 1 - insetY;
@@ -893,7 +893,7 @@ public final class LiquidGlassRenderer {
         var r = sprite.local;
         int parts = r.parts();
         if (parts == 1 || w == h && sprite == SkinSprite.SLOT) {
-            emitRegion(t, x, y, x + w, y + h, r.u(0), r.v(0), r.u(parts), r.v(parts));
+            emitRegion(t, x, y, x + w, y + h, r.minU(), r.minV(), r.maxU(), r.maxV());
             return;
         }
         double y0 = y, v0 = r.v(0);

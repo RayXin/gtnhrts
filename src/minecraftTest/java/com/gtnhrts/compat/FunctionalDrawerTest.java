@@ -2,9 +2,28 @@ package com.gtnhrts.compat;
 
 import com.gtnhrts.compat.FunctionalDrawer.Slot;
 import com.gtnhrts.compat.FunctionalDrawer.View;
+import com.gtnhrts.compat.StorageDrawerBridge.TakeResult;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.api.Rotation;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.world.BlockPos3;
+import net.minecraft.block.Block;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.multiplayer.PlayerControllerMP;
+import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.entity.player.PlayerCapabilities;
+import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.util.Vec3;
 import net.minecraftforge.fluids.Fluid;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.IFluidContainerItem;
@@ -12,14 +31,76 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static com.gtnhrts.production.recipe.FluidCarrierChoice.score;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
 class FunctionalDrawerTest {
     private static final String TILE = "com.hfstudio.functionalstorage.common.tile.";
     private final Item item = new Item();
     private static final Fluid WATER = new Fluid("water");
+
+    @Test void fullModdedHotbarUsesAnOrdinaryItemAndRestoresTheOriginalHand() {
+        var mc = mock(Minecraft.class);
+        var player = mc.thePlayer = mock(EntityClientPlayerMP.class);
+        var bag = player.inventory = new InventoryPlayer(player);
+        player.capabilities = new PlayerCapabilities();
+        player.capabilities.isFlying = true;
+        mc.theWorld = mock(WorldClient.class);
+        mc.playerController = mock(PlayerControllerMP.class);
+        when(mc.getNetHandler()).thenReturn(mock(NetHandlerPlayClient.class));
+        var pos = new BlockPos3(40, 65, 25);
+        var tile = mock(TileEntity.class);
+        var block = mock(Block.class);
+        when(tile.getBlockType()).thenReturn(block);
+        var tool = new Item() {
+            @Override public boolean onBlockStartBreak(ItemStack stack, int x, int y, int z, EntityPlayer player) {
+                throw new AssertionError("Never invoke the tool hook");
+            }
+        };
+        for (int i = 0; i < 9; i++) bag.mainInventory[i] = new ItemStack(tool);
+        var hit = new MovingObjectPosition(40, 65, 25, 4, Vec3.createVectorHelper(40, 65.5, 25.5));
+        try (var drawers = mockStatic(FunctionalDrawer.class, CALLS_REAL_METHODS);
+             var nav = mockStatic(NavigationEngine.class)) {
+            nav.when(NavigationEngine::get).thenReturn(mock(NavigationEngine.class, RETURNS_DEEP_STUBS));
+            drawers.when(() -> FunctionalDrawer.aim(mc, pos, tile, 0))
+                    .thenReturn(new InputOverrideHandler.AimHit(new Rotation(0, 0), hit));
+            assertEquals(TakeResult.NO_HAND, FunctionalDrawer.take(mc, pos, tile, 0, false));
+            bag.mainInventory[4] = new ItemStack(new Cell());
+            bag.mainInventory[7] = new ItemStack(new Item() {});
+            when(block.getPlayerRelativeBlockHardness(player, mc.theWorld, 40, 65, 25)).thenReturn(1.0f);
+            assertEquals(TakeResult.INSTANT_BREAK, FunctionalDrawer.take(mc, pos, tile, 0, false));
+            assertEquals(0, bag.currentItem);
+            player.openContainer = new ContainerChest(bag, new InventoryBasic("other", false, 9));
+            player.openContainer.windowId = 1;
+            assertEquals(TakeResult.WINDOW, FunctionalDrawer.take(mc, pos, tile, 0, false));
+            player.openContainer = null;
+            bag.setItemStack(new ItemStack(item));
+            assertEquals(TakeResult.CURSOR, FunctionalDrawer.take(mc, pos, tile, 0, false));
+            bag.setItemStack(null);
+            player.capabilities.isCreativeMode = true;
+            assertEquals(TakeResult.CREATIVE, FunctionalDrawer.take(mc, pos, tile, 0, false));
+            player.capabilities.isCreativeMode = false;
+            verifyNoInteractions(mc.playerController);
+            var hands = new java.util.ArrayList<Integer>();
+            doAnswer(call -> hands.add(bag.currentItem)).when(mc.playerController).clickBlock(40, 65, 25, 4);
+            when(block.getPlayerRelativeBlockHardness(player, mc.theWorld, 40, 65, 25)).thenReturn(0f);
+            assertEquals(TakeResult.SENT, FunctionalDrawer.take(mc, pos, tile, 0, false));
+            when(block.getPlayerRelativeBlockHardness(player, mc.theWorld, 40, 65, 25))
+                    .thenAnswer(call -> bag.currentItem == 4 ? 1.1f : -1f);
+            assertEquals(TakeResult.SENT, FunctionalDrawer.take(mc, pos, tile, 0, false));
+            bag.mainInventory[8] = null;
+            assertEquals(TakeResult.SENT, FunctionalDrawer.take(mc, pos, tile, 0, false));
+            assertEquals(List.of(4, 7, 8), hands);
+            assertEquals(0, bag.currentItem);
+            verify(mc.playerController, times(3)).resetBlockRemoving();
+        }
+    }
+
+    @Test void flyingVantageCannotUseTheWandsTemporaryReachAfterSwitchingHands() {
+        assertEquals(4.5D, FunctionalDrawer.takeReach(12.5));
+        assertEquals(4D, FunctionalDrawer.takeReach(4));
+    }
 
     private static FluidStack water(int amount) {
         var sample = mock(FluidStack.class);
@@ -53,6 +134,83 @@ class FunctionalDrawerTest {
                 else stack.getTagCompound().setInteger("amount", fluid.amount - drained);
             }
             return water(drained);
+        }
+    }
+
+    @Test void portableTankUsesOnlyTheAddedVolumeAndNeverMutatesTheOriginal() {
+        var tank = new Cell() {
+            @Override public int getCapacity(ItemStack stack) { return 4_000_000; }
+            @Override public int fill(ItemStack stack, FluidStack resource, boolean commit) {
+                int before = stack.hasTagCompound() ? getFluid(stack).amount : 0;
+                int added = Math.min(resource.amount, getCapacity(stack) - before);
+                if (commit) super.fill(stack, water(before + added), true);
+                return added;
+            }
+        };
+        var empty = new ItemStack(tank, 1, 120);
+        var partial = empty.copy();
+        tank.fill(partial, water(2_109_000), true);
+        var small = new ItemStack(new Cell());
+        var original = com.gtnhrts.RtsConfig.preferredFluidContainer;
+        try (var adapter = org.mockito.Mockito.mockStatic(com.gtnhrts.production.recipe.ItemKeyAdapter.class,
+                org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            adapter.when(() -> com.gtnhrts.production.recipe.ItemKeyAdapter.getCachedRegistryId(tank))
+                    .thenReturn("gregtech:gt.blockmachines");
+            adapter.when(() -> com.gtnhrts.production.recipe.ItemKeyAdapter.getCachedRegistryId(small.getItem()))
+                    .thenReturn("IC2:itemFluidCell");
+            adapter.when(() -> com.gtnhrts.production.recipe.ItemKeyAdapter.isBulkFluidCarrier(
+                    org.mockito.ArgumentMatchers.any())).thenAnswer(call ->
+                    call.<ItemStack>getArgument(0).getItem() == tank);
+            assertEquals(35_216, com.gtnhrts.production.execution.TankContainerFill.bulkFillAmount(
+                    empty, water(35_216), 4_608, false));
+            assertEquals(1_152_000, com.gtnhrts.production.execution.TankContainerFill.bulkFillAmount(
+                    partial, water(1_152_000), 1_152_000, false));
+            var result = partial.copy();
+            tank.fill(result, water(1_152_000), true);
+            var exchange = UnifiedStorageBridge.FluidExchange.verified(partial, result, water(1_152_000), 1_152_000, false);
+            assertEquals(1_152_000, exchange.amount());
+            var full = new FunctionalDrawer.Tank(0, water(1), 1_152_000, 1_152_000, false);
+            var drawers = new FunctionalDrawer.Tanks(List.of(full), false, false);
+            assertEquals(1_152_000, drawers.withdrawal(full, partial, 1_152_000).amount());
+            assertNull(drawers.withdrawal(full, partial, 4_608));
+            assertNull(new FunctionalDrawer.Tanks(List.of(full), false, true).withdrawal(full, partial, 1_152_000));
+            var unfilled = new FunctionalDrawer.Tank(0, water(1), 500_000, 4_000_000, false);
+            var storage = new FunctionalDrawer.Tanks(List.of(unfilled), false, false);
+            var plan = storage.planWithdrawal(unfilled, partial, 500_000);
+            assertNotNull(plan);
+            assertEquals(2_109_000, plan.refill().poured());
+            assertNull(tank.getFluid(plan.refill().intermediate()));
+            assertEquals(2_609_000, plan.refill().drained());
+            assertEquals(500_000, plan.net().amount());
+            assertEquals(2_609_000, tank.getFluid(plan.net().output()).amount);
+            assertNull(storage.withdrawal(unfilled, partial, 499_999));
+            assertNull(new FunctionalDrawer.Tanks(List.of(unfilled), false, true).withdrawal(unfilled, partial, 500_000));
+            assertNull(new FunctionalDrawer.Tanks(List.of(unfilled), true, false).withdrawal(unfilled, partial, 500_000));
+            var nearlyFull = new FunctionalDrawer.Tank(0, water(1), 3_000_000, 4_000_000, false);
+            var direct = new FunctionalDrawer.Tanks(List.of(nearlyFull), false, false)
+                    .planWithdrawal(nearlyFull, partial, 1_891_000);
+            assertNull(direct.refill(), "native insertion requires the whole 2,109,000 L");
+            assertEquals(1_891_000, direct.net().amount());
+            var shortFill = partial.copy();
+            tank.fill(shortFill, water(100_000), true);
+            assertEquals(100_000, exchange.partialResult(shortFill).amount());
+            assertEquals(2_109_000, tank.getFluid(partial).amount);
+            assertFalse(empty.hasTagCompound());
+            for (String setting : List.of("AUTO", "missing:tank@5", "gregtech:gt.blockmachines@120")) {
+                com.gtnhrts.RtsConfig.preferredFluidContainer = setting;
+                assertTrue(score(partial, 1_152_000, 1_152_000) > score(empty, 1_152_000, 1_152_000));
+                assertTrue(score(empty, 35_216, 4_608) > score(small, 1000, 4_608));
+            }
+            com.gtnhrts.RtsConfig.preferredFluidContainer = "AUTO";
+            assertTrue(com.gtnhrts.production.recipe.FluidCarrierChoice.tankScore(empty, 8000, 2000, true)
+                    < score(small, 1000, 2000));
+            com.gtnhrts.RtsConfig.preferredFluidContainer = "TANK";
+            assertTrue(com.gtnhrts.production.recipe.FluidCarrierChoice.tankScore(empty, 8000, 1000, true)
+                    > score(small, 1000, 1000));
+            com.gtnhrts.RtsConfig.preferredFluidContainer = "UFC";
+            assertTrue(score(small, 1000, 4_608) > score(empty, 35_216, 4_608));
+        } finally {
+            com.gtnhrts.RtsConfig.preferredFluidContainer = original;
         }
     }
 

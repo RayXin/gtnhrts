@@ -1,10 +1,21 @@
 package com.gtnhrts.production.execution.actions;
 
-import com.gtnhrts.production.execution.HeadlessContainerHelper.LatePopupPolicy;
+import com.gtnhrts.interaction.open.StorageOpenPolicy;
+import com.gtnhrts.world.PortableGrid;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper.LatePopupPolicy;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StorageOpenPolicyTest {
+    @Test void backpackArrivingAfterSevenSecondsStillBelongsToTheSameRequest() {
+        for (var grid : java.util.List.of(PortableGrid.WORN, PortableGrid.BACKPACK)) {
+            int ticks = WalkAndOpenAction.portableWaitTicks(grid);
+            long budget = LatePopupPolicy.storageBudgetMs(ticks);
+            assertTrue(ticks > 140 && LatePopupPolicy.isPending(5000L, 12000L, budget));
+            assertFalse(LatePopupPolicy.isPending(5000L, 5001L + budget, budget));
+        }
+    }
+
     @Test
     void delayedWindowIsAssociatedOnlyWithTheLongerStorageAttempt() {
         long start = 5000L, arrival = start + 4000L;
@@ -34,5 +45,28 @@ class StorageOpenPolicyTest {
         assertEquals(200, slow.timeout(0));
         assertEquals(200, slow.timeout(5));
         assertFalse(slow.retry(6, false));
+    }
+
+    @Test void fullCoverVisitRequestsOneSafeDetourAndNeverLoops() {
+        var space = new WalkAndOpenAction.CoverSpace();
+        assertTrue(WalkAndOpenAction.CoverSpace.FULL.contains("请腾出一格"));
+        var running = IExecutionStep.Status.RUNNING;
+        var failed = IExecutionStep.Status.FAILED;
+        assertEquals(failed, space.blocked(false, true, true));
+        assertEquals(failed, space.blocked(true, false, true));
+        assertEquals(failed, space.blocked(true, true, false));
+        assertEquals(running, space.blocked(true, true, true));
+        assertEquals(failed, space.blocked(true, true, true));
+        space.ready();
+        assertEquals(running, space.blocked(true, true, true));
+    }
+
+    @Test void coverOffloadLeavesToolsCarriersFuelAndAllOrderInputsInPlace() {
+        assertTrue(StorageDepositAction.coverJunk(9, false, false, false, false, false));
+        assertFalse(StorageDepositAction.coverJunk(8, false, false, false, false, false));
+        assertFalse(StorageDepositAction.coverJunk(36, false, false, false, false, false));
+        for (int i = 0; i < 5; i++) {
+            assertFalse(StorageDepositAction.coverJunk(35, i == 0, i == 1, i == 2, i == 3, i == 4));
+        }
     }
 }

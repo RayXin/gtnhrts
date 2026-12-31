@@ -22,6 +22,13 @@ class Ae2StockIntegrationTest {
         StorageAccessConfig.get().clearMemory();
     }
 
+    @Test void railcraftVoidChestDestroysItemsAndCannotBeAStore() {
+        String type = "mods.railcraft.common.blocks.machine.beta.TileChestVoid";
+        assertFalse(StationRegistry.StorageTilePolicy.isGenericStorageClassName(type));
+        assertTrue(StationRegistry.StorageTilePolicy.excluded(type + "/Railcraft:machine.beta"));
+        assertTrue(StationRegistry.StorageTilePolicy.isGenericStorageClassName(type + "Other"));
+    }
+
     @Test void installedDisksNeverAppearAsLooseStockButTheSameItemStoredNormallyDoes() {
         String type = "appeng.tile.storage.TileDrive";
         var cell = ItemKey.of("ae2fc:fluid_storage1");
@@ -102,6 +109,25 @@ class Ae2StockIntegrationTest {
         assertFalse(registry.hasCachedStorage(b));
         assertTrue(registry.hasCachedStorage(c));
         assertEquals(Map.of(iron, 64), registry.terminalStock());
+    }
+
+    @Test void interruptedWithdrawalsKeepOtherMaterialsAcrossMirrorsUntilACompleteReadback() {
+        var grid = new Object();
+        var oil = ItemKey.fluid("oil");
+        var stock = Map.of(iron, 10, tin, 5, oil, 2000);
+        registry.publishNetwork(a, grid, stock, Map.of(), Map.of(oil, 2000L), "", 1);
+        registry.publishNetwork(b, grid, stock, Map.of(), Map.of(oil, 2000L), "", 2);
+        read(c, new Object(), 7, 3);
+        registry.reserveAe2(b, Map.of(iron, 3), false);
+        registry.reserveAe2Fluid(a, oil, 500);
+        assertEquals(Map.of(iron, 14, tin, 5, oil, 1500), registry.terminalStock());
+        assertEquals(registry.terminalStock(), registry.collectAvailableStock(null));
+        assertEquals(1500L, registry.ae2Fluids(b).get(oil));
+        registry.reserveAe2(a, Map.of(iron, 9), false);
+        assertEquals(7, registry.terminalStock().get(iron));
+        assertEquals(5, registry.terminalStock().get(tin));
+        read(b, grid, 0, 4);
+        assertEquals(Map.of(iron, 7), registry.terminalStock());
     }
 
     @Test void wirelessSlotChangesPreserveSameLinkButReplacementOrRemovalClearsIt() {

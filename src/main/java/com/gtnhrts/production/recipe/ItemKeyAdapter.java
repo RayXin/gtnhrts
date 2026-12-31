@@ -358,6 +358,13 @@ public final class ItemKeyAdapter {
         return readContainedFluid(stack, ItemKeyAdapter::registeredFluid);
     }
 
+    /** gt_cellfl 的流体键不含容器种类和装量。用原配方的物品输出格识别实物。 */
+    public static ItemStack primaryCell(RecipeStep recipe) {
+        if (!recipe.primaryFluidInCells() || !(recipe.productSource() instanceof gregtech.api.util.GTRecipe gt)
+                || gt.mOutputs == null || recipe.primaryOutputSlotIndex >= gt.mOutputs.length) return null;
+        return gt.mOutputs[recipe.primaryOutputSlotIndex];
+    }
+
     static FluidStack readContainedFluid(ItemStack stack, java.util.function.Function<ItemStack, FluidStack> registered) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();
@@ -381,10 +388,12 @@ public final class ItemKeyAdapter {
     }
 
     private static FluidStack registeredFluid(ItemStack stack) {
-        FluidStack regFs = FluidContainerRegistry.getFluidForFilledItem(stack);
-        if (regFs != null && regFs.getFluid() != null && regFs.amount > 0) {
-            return regFs;
-        }
+        try {
+            FluidStack regFs = FluidContainerRegistry.getFluidForFilledItem(stack);
+            if (regFs != null && regFs.getFluid() != null && regFs.amount > 0) {
+                return regFs;
+            }
+        } catch (LinkageError | RuntimeException ignored) {}
         if (GtMachineInspector.isGregTechLoaded()) {
             try {
                 FluidStack gtFs = GTUtility.getFluidForFilledItem(stack, true);
@@ -489,7 +498,7 @@ public final class ItemKeyAdapter {
                 && getContainerCapacity(stack) > 1000;
     }
 
-    private static boolean isGtLargeFluidCell(String id, int meta) {
+    public static boolean isGtLargeFluidCell(String id, int meta) {
         return "gregtech:gt.metaitem.01".equalsIgnoreCase(id) && meta >= 32405 && meta <= 32420;
     }
 
@@ -521,6 +530,30 @@ public final class ItemKeyAdapter {
             return drained != null && drained.isFluidEqual(probe) && drained.amount == filled;
         } catch (LinkageError | RuntimeException ignored) {}
         return false;
+    }
+
+    /** 仓库同键大罐的实测装量只用于模拟。普通 toStack 会按物品上限装满。 */
+    public static void visitRefillableTanks(ItemKey key, int count, java.util.function.ObjIntConsumer<ItemStack> visit) {
+        if (key == null || key.bulkContents().isEmpty()
+                || key.bulkContents().stream().mapToLong(ItemKey.CarriedCell::count).sum() > count) return;
+        String name = MatchLogic.extractFluidNameFromKey(key);
+        int suffix = key.registryId.indexOf("#fluid=");
+        if (name == null || suffix < 1) return;
+        var empty = ItemKey.of(key.registryId.substring(0, suffix), key.meta);
+        for (var cell : key.bulkContents()) {
+            if (cell.amount() >= cell.capacity()) continue;
+            var stack = toStack(empty);
+            if (!isBulkFluidCarrier(stack) || getContainerCapacity(stack) != cell.capacity()) continue;
+            try {
+                var sample = toFluidStack(ItemKey.fluid(name), cell.amount());
+                if (sample == null || ((IFluidContainerItem) stack.getItem()).fill(stack, sample, true) != cell.amount()) continue;
+                var held = getContainedFluid(stack);
+                if (held == null || !sample.isFluidEqual(held) || held.amount != cell.amount()) continue;
+            } catch (RuntimeException | LinkageError unsupported) {
+                continue;
+            }
+            visit.accept(stack, cell.count());
+        }
     }
 
     public static boolean canSupplyMachineFluid(ItemStack stack) {
@@ -733,7 +766,11 @@ public final class ItemKeyAdapter {
                 }
             } catch (Throwable ignored) {}
         }
-        return FluidContainerRegistry.isEmptyContainer(stack);
+        try {
+            return FluidContainerRegistry.isEmptyContainer(stack);
+        } catch (LinkageError | RuntimeException ignored) {
+            return false;
+        }
     }
 
     /**

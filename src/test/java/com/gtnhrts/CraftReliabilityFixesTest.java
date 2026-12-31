@@ -13,7 +13,7 @@ import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.ActiveMachineRun;
 import com.gtnhrts.production.execution.GtnhToolMatchLogic;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import com.gtnhrts.production.execution.ProductionJob;
 import com.gtnhrts.production.execution.TaskManager;
@@ -26,7 +26,7 @@ import com.gtnhrts.production.execution.actions.StorageDepositAction;
 import com.gtnhrts.production.execution.actions.StorageFetchAction;
 import com.gtnhrts.production.execution.actions.TinkersSmelteryAction;
 import com.gtnhrts.production.execution.actions.UseItemOnBlockAction;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.IRecipeSource;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
@@ -924,9 +924,9 @@ class CraftReliabilityFixesTest {
                 true, true, true));
     }
 
-    /** [FIX-010] 验证濒临损坏 GT 工具允许完成最后 1 次单批合成、箱内优先提取高耐久健康工具，以及归仓去重仅保留最优单把工具。 */
+    /** [FIX-010] 验证濒临损坏 GT 工具允许完成最后 1 次单批合成、箱内优先提取高耐久健康工具，保留自带工具。 */
     @Test
-    void gtMetaToolSingleCraftDrainBestChestSlotAndDepositSingleToolDeduplication() {
+    void gtMetaToolSingleCraftDrainBestChestSlotAndToolProtection() {
         // 1. GT 元工具濒临损坏区间（剩余 1..4 次合成）仍允许单批 (safeBatchCap=1) 用尽直至自然碎裂，不足 1 次合成则彻底禁用
         assertTrue(ToolSet1710.DurabilityPolicy.isGtToolDurabilityLow(5600L, 6400L, 400, 5));
         assertTrue(ToolSet1710.DurabilityPolicy.canCompleteSingleGtCraft(5600L, 6400L, 400),
@@ -950,33 +950,15 @@ class CraftReliabilityFixesTest {
         assertEquals(3, bestChestIdx, "Must pick the freshest tool slot in one click instead of pulling worn tools first");
         assertEquals(-1, StorageFetchAction.ToolSlotPolicy.selectBestToolSlotIndex(new long[]{-1L, -1L}));
 
-        // 3. StorageDepositAction 对背包内 7 把研钵 (@24) 与 3 把锻造锤 (@12) 去重：每种工具仅保护 1 把最高耐久槽位，其余全部优先卸入箱子
+        // 3. 工具耐久用于选料，腾槽时不按耐久淘汰副本。
         assertTrue(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("gregtech:gt.metatool.01", 1, false, false));
         assertTrue(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("TConstruct:pickaxe#tic=2,1,2", 1, false, false));
         assertFalse(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("IC2:itemFluidCell", 64, false, true));
         assertFalse(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("minecraft:cobblestone", 64, false, false));
 
-        List<StorageDepositAction.EvictionPolicy.ToolSlotCandidate> invTools = Arrays.asList(
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(11, "gregtech:gt.metatool.01:24", wornUsableScore, false, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(14, "gregtech:gt.metatool.01:24", healthyFlintScore, false, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(19, "gregtech:gt.metatool.01:24", healthyIronScore, false, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(22, "gregtech:gt.metatool.01:24", unusableScore, true, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(38, "gregtech:gt.metatool.01:12", healthyIronScore, false, true),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(25, "gregtech:gt.metatool.01:12", healthyIronScore, false, false),
-                new StorageDepositAction.EvictionPolicy.ToolSlotCandidate(28, "gregtech:gt.metatool.01:12", wornUsableScore, false, false)
-        );
-        java.util.Set<Integer> keptToolSlots = StorageDepositAction.EvictionPolicy.selectSingleBestProtectedToolSlots(invTools);
-        assertEquals(2, keptToolSlots.size(), "Must keep at most 1 Mortar (@24) and 1 Hard Hammer (@12) in inventory");
-        assertTrue(keptToolSlots.contains(19), "Must keep the single highest-durability Mortar (slot 19)");
-        assertTrue(keptToolSlots.contains(38), "Tie in durability must prefer hotbar Hammer (slot 38) over main inventory");
-
-        int stackClutter = StorageDepositAction.EvictionPolicy.scoreCandidate(false, false, true, 64, false, false, false, false);
-        int duplicateMortar = StorageDepositAction.EvictionPolicy.scoreCandidate(false, false, true, 1, false, false, false, true);
-        int fluidCells = StorageDepositAction.EvictionPolicy.scoreCandidate(false, false, true, 64, false, true, false, false);
-        int keptBestMortar = StorageDepositAction.EvictionPolicy.scoreCandidate(true, false, true, 1, false, false, false, false);
-        assertTrue(stackClutter < duplicateMortar);
-        assertTrue(duplicateMortar < fluidCells, "Duplicate/worn GT MetaTools must be offloaded ahead of fluid cells and normal tools");
-        assertEquals(Integer.MAX_VALUE, keptBestMortar);
+        assertTrue(StorageDepositAction.EvictionPolicy.isReusableSingleToolId("minecraft:iron_pickaxe", 1, true, false));
+        assertEquals(Integer.MAX_VALUE, StorageDepositAction.EvictionPolicy.scoreCandidate(
+                true, false, true, 1, true, false, false));
     }
 
     /** [FIX-011] 验证 GT 蒸汽单方块排气口朝向识别兼容正面朝向，且绝不因客户端未同步的 0 蒸汽缓存值误拒可用蒸汽机器。 */
@@ -4251,6 +4233,8 @@ class CraftReliabilityFixesTest {
         assertFalse(ProductionJob.StorageFullGuardPolicy.tryNextDepositChest(false, 0));
         assertEquals(30, ProductionJob.StorageFullGuardPolicy.depositTarget(28, 2, 32));
         assertEquals(5, ProductionJob.StorageFullGuardPolicy.depositTarget(2, 3, 12));
+        assertEquals(4, ProductionJob.StorageFullGuardPolicy.depositTarget(3, 1, 5));
+        assertEquals(4, ProductionJob.StorageFullGuardPolicy.depositTarget(3, 1, 4));
     }
 
     @Test
@@ -6002,25 +5986,7 @@ class CraftReliabilityFixesTest {
         assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 332, 4, -275),
                 "控制器正前方外部坐标 (Z=-275) 不属于高炉结构包络");
 
-        // 6. [FIX-074]：漏斗/熔炉/导管自动化缓存箱识别与同仓房同类物品自动归箱亲和度优先
-        // 箱子在 (10, 65, 10)：正下方 (10, 64, 10) 的漏斗抽箱子，上方 (10, 66, 10) 朝下 (meta=0) 的漏斗灌箱子，西侧 (9, 65, 10) 朝东 (meta=5) 的漏斗灌箱子
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isHopperBoundToChest(10, 65, 10, 10, 64, 10, 0));
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isHopperBoundToChest(10, 65, 10, 10, 66, 10, 0));
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isHopperBoundToChest(10, 65, 10, 9, 65, 10, 5));
-        // 西侧 (9, 65, 10) 但朝北 (meta=2) 指向别处的漏斗未与该箱绑定
-        assertFalse(StationRegistry.AutomationBufferChestPolicy
-                .isHopperBoundToChest(10, 65, 10, 9, 65, 10, 2));
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isAutomatedMachineOrPipeNeighborClass("net.minecraft.tileentity.TileEntityFurnace"));
-        assertTrue(StationRegistry.AutomationBufferChestPolicy
-                .isAutomatedMachineOrPipeNeighborClass("crazypants.enderio.conduit.TileConduitBundle"));
-        assertFalse(StationRegistry.AutomationBufferChestPolicy
-                .isAutomatedMachineOrPipeNeighborClass("tconstruct.tools.logic.CraftingStationLogic"),
-                "匠魂工作站旁紧贴的普通材料箱必须允许正常存入，不得误判为自动化机器缓存箱");
-
+        // 6. 同仓房归仓优先级。漏斗去向和缓冲箱独立绑定由 LineChestRoleTest 覆盖。
         // 同仓房（距离差 <= 6 格）内：距离稍远 3 格但已存有 2 种待归仓同类物品的箱子，必须优先于脚边空杂物箱被选中
         BlockPos3 nearEmptyChest = new BlockPos3(2, 64, 0);
         BlockPos3 sortedRoomChest = new BlockPos3(5, 64, 0);

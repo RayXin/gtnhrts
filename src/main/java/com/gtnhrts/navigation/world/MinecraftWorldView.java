@@ -3,11 +3,14 @@ package com.gtnhrts.navigation.world;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.pathing.ActionCosts;
 import com.gtnhrts.navigation.pathing.IWorldView;
 import com.gtnhrts.navigation.pathing.MobilityMath;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.HazardPolicy;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockDoor;
 import com.gtnhrts.features.mining.automation.MiningArea;
@@ -42,16 +45,21 @@ public final class MinecraftWorldView implements IWorldView {
     private final boolean allowPlace;
     private final boolean allowSprint;
     private final boolean allowFlight;
+    private final double flightSpeedMultiplier;
+    private final double bodyHeight;
+    private final boolean holdsAltitude;
     private final int maxFallHeight;
     private final double placePenalty;
     private final GtnhMobilityInspector.MobilityProfile mobility;
+    private final HazardPolicy protection;
     private final java.util.Set<Long> hazardousBlocks;
+    private final java.util.Set<Long> flightObstacles;
 
     private MinecraftWorldView(World world, EntityPlayerSP player, Map<Long, Chunk> snapshot,
                                boolean allowBreak, boolean allowPlace, boolean allowSprint,
                                int maxFallHeight, double placePenalty, boolean allowFlight,
                                GtnhMobilityInspector.MobilityProfile mobility,
-                               java.util.Set<Long> hazardousBlocks) {
+                               java.util.Set<Long> hazardousBlocks, java.util.Set<Long> flightObstacles, HazardPolicy protection) {
         this.world = world;
         this.player = player;
         this.chunkSnapshot = snapshot;
@@ -60,9 +68,17 @@ public final class MinecraftWorldView implements IWorldView {
         this.allowSprint = allowSprint;
         this.maxFallHeight = maxFallHeight;
         this.allowFlight = allowFlight;
+        this.bodyHeight = player.boundingBox.maxY - player.boundingBox.minY;
+        this.holdsAltitude = player.capabilities.allowFlying || mobility.isHoverMode || mobility.isCopterPack;
+        // 推力背包通常沿用原版空中移动系数，不能按创造飞行的速度估算平路。
+        this.flightSpeedMultiplier = player.capabilities.allowFlying
+                ? Math.max(.5, player.capabilities.getFlySpeed() / .05F)
+                : Math.max(.5, player.jumpMovementFactor / .05F);
         this.placePenalty = placePenalty;
         this.mobility = mobility;
-        this.hazardousBlocks = hazardousBlocks != null ? hazardousBlocks : java.util.Collections.emptySet();
+        this.protection = protection;
+        this.hazardousBlocks = hazardousBlocks;
+        this.flightObstacles = flightObstacles;
     }
 
     /**
@@ -92,14 +108,31 @@ public final class MinecraftWorldView implements IWorldView {
         }
         boolean canSprint = RtsConfig.allowSprint && player.getFoodStats().getFoodLevel() > 6;
         GtnhMobilityInspector.MobilityProfile mob = GtnhMobilityInspector.inspect(player);
-        java.util.Set<Long> hazards = GtMachineInspector.collectHazardousTilePositions(world, snapshot.values());
+        var pipes = new java.util.HashSet<Long>();
+        var protection = HotItemSafetyHelper.navigationProtection(player);
+        var hazards = GtMachineInspector.collectHazardousTilePositions(world, snapshot.values(), pipes, protection);
         return new MinecraftWorldView(world, player, snapshot, allowBreak, allowPlace,
                 canSprint, allowFlight ? mob.maxSafeFallHeight : Math.min(3, mob.maxSafeFallHeight),
-                20.0, allowFlight, mob, hazards);
+                20.0, allowFlight, mob, hazards, pipes, protection);
     }
 
     private static boolean door(Block block) {
         return block instanceof BlockDoor || block instanceof BlockFenceGate;
+    }
+
+    /** Extra Utilities 的天域、超凡、深色天域玻璃仅对未潜行的玩家无碰撞。3～5 是反向型。 */
+    public static boolean etherealGlass(Block block) {
+        return block != null && block != Blocks.air && (block.getClass().getName().equals(
+                "com.rwtema.extrautils.block.BlockEtherealStone")
+                || "tile.extrautils:etherealglass".equalsIgnoreCase(block.getUnlocalizedName()));
+    }
+
+    public static boolean uprightPassage(World world, int x, int y, int z) {
+        return etherealGlass(world.getBlock(x,y,z)) && world.getBlockMetadata(x,y,z) < 3;
+    }
+
+    @Override public boolean requiresUpright(int x, int y, int z) {
+        return etherealGlass(getBlock(x,y,z)) && getMeta(x,y,z) < 3;
     }
 
     private static boolean solidCube(Block block) {
@@ -126,6 +159,15 @@ public final class MinecraftWorldView implements IWorldView {
 
             public boolean blocksSight(int x, int y, int z) {
                 return solidCube(world.getBlock(x,y,z));
+            }
+
+            public boolean isSafeGround(int x, int y, int z) {
+                if (!InputOverrideHandler.isStandableTile(world,x,y,z) || world.getBlock(x,y-1,z) == Blocks.farmland
+                        || world.getTileEntity(x,y-1,z) instanceof gregtech.api.metatileentity.BaseMetaPipeEntity)
+                    return false;
+                Block feet = world.getBlock(x,y,z);
+                return feet != Blocks.ladder && feet != Blocks.vine && !feet.getMaterial().isLiquid()
+                        && !world.getBlock(x,y+1,z).getMaterial().isLiquid();
             }
         };
     }
@@ -154,6 +196,12 @@ public final class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public int surfaceHeight(int x, int z) {
+        Chunk chunk = getChunk(x, z);
+        return chunk == null ? 0 : chunk.getHeightValue(x & 15, z & 15);
+    }
+
+    @Override
     public boolean isSoulSand(int x, int y, int z) { return getBlock(x, y, z) == Blocks.soul_sand; }
 
     @Override
@@ -179,9 +227,18 @@ public final class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public boolean isPlainFloor(int x, int y, int z) {
+        if (!isLoaded(x,z) || getBlock(x,y,z) != Blocks.air || getBlock(x,y+1,z) != Blocks.air) return false;
+        Block floor = getBlock(x,y-1,z);
+        return floor != null && floor.isNormalCube() && floor.slipperiness <= .61f && canWalkOn(x,y-1,z)
+                && !isDangerous(x,y,z) && !isDangerous(x,y+1,z);
+    }
+
+    @Override
     public boolean canWalkOn(int x, int y, int z) {
         Block block = getBlock(x, y, z);
         if (block == Blocks.air || block == null) return false;
+        if (etherealGlass(block) && getMeta(x,y,z) < 3) return false;
         if (isDangerous(x, y, z)) return false;
         Material mat = block.getMaterial();
         if (mat == Material.air || mat == Material.water || mat == Material.lava || mat == Material.fire) {
@@ -225,10 +282,7 @@ public final class MinecraftWorldView implements IWorldView {
         if (block instanceof BlockFenceGate) {
             return true;
         }
-        String unloc = block.getUnlocalizedName();
-        if (unloc != null && unloc.toLowerCase().contains("etherealglass")) {
-            return true; // 玩家可直接穿过更多实用设备（ExtraUtils）的虚灵玻璃（标准 GTNH 超净间出入口）
-        }
+        if (etherealGlass(block)) return getMeta(x,y,z) < 3;
         Material mat = block.getMaterial();
         if (!mat.blocksMovement()) {
             return true;
@@ -402,6 +456,20 @@ public final class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public boolean isFlightHazard(int x, int y, int z) {
+        if (flightObstacles.isEmpty() && hazardousBlocks.isEmpty()) return false;
+        long key = GtMachineInspector.packBlockPos(x,y,z);
+        return flightObstacles.contains(key) || hazardousBlocks.contains(key);
+    }
+
+    @Override public boolean isFlightConduit(int x, int y, int z) {
+        return !flightObstacles.isEmpty() && flightObstacles.contains(GtMachineInspector.packBlockPos(x,y,z));
+    }
+
+    @Override public double bodyHeight() { return bodyHeight; }
+    @Override public boolean holdsAltitude() { return holdsAltitude; }
+
+    @Override
     public boolean isDangerous(int x, int y, int z) {
         if (!hazardousBlocks.isEmpty()
                 && hazardousBlocks.contains(GtMachineInspector.packBlockPos(x, y, z))) {
@@ -410,14 +478,12 @@ public final class MinecraftWorldView implements IWorldView {
         Block b = getBlock(x, y, z);
         if (b == null) return false;
         Material mat = b.getMaterial();
-        return mat == Material.lava
-                || mat == Material.fire
+        return protection.dangerousHeat(mat == Material.lava || mat == Material.fire || b == Blocks.fire)
                 || mat == Material.portal
                 || b == Blocks.portal
                 || b == Blocks.end_portal
                 || b == Blocks.cactus
-                || b == Blocks.web
-                || b == Blocks.fire;
+                || b == Blocks.web;
     }
 
     @Override
@@ -568,6 +634,9 @@ public final class MinecraftWorldView implements IWorldView {
     public boolean hasStepAssist() {
         return mobility != null && mobility.hasStepAssist;
     }
+
+    @Override
+    public double flightSpeedMultiplier() { return flightSpeedMultiplier; }
 
     @Override
     public double movementSpeedMultiplier() {

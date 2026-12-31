@@ -15,6 +15,7 @@ import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
 import com.gtnhrts.features.mining.seedcracker.SeedResolution;
 import com.gtnhrts.features.mining.seedcracker.VeinEvidence;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -87,9 +88,11 @@ public final class MiningManager {
     private final OreMiningController miner = new OreMiningController(this);
     private final ExplorationRadar radar = new ExplorationRadar(this);
     private final VeinDetector detector = new VeinDetector();
+    private final SurfaceOilNavigation surfaceOil = new SurfaceOilNavigation(this);
 
     public ExplorationRadar radar() { return radar; }
     public VeinDetector detector() { return detector; }
+    public SurfaceOilNavigation surfaceOil() { return surfaceOil; }
 
     private final ConcurrentHashMap<Long, List<PredictedOre>> chunkOreCache = new ConcurrentHashMap<>(256);
     private final ConcurrentHashMap<Long, CachedVeinRoll> veinRollCache = new ConcurrentHashMap<>(256);
@@ -399,6 +402,7 @@ public final class MiningManager {
 
     private synchronized void leaveServer() {
         detector.reset();
+        surfaceOil.reset();
         radar.reset();
         miner.stop(false);
         seedCracker.cancel();
@@ -418,6 +422,7 @@ public final class MiningManager {
 
     private synchronized void enterDimension(World world, String worldKey, int dimId) {
         detector.reset();
+        surfaceOil.reset();
         if (!worldKey.equals(currentWorldKey)) {
             leaveServer();
             currentWorldKey = worldKey;
@@ -476,6 +481,7 @@ public final class MiningManager {
         if (event.phase != TickEvent.Phase.END) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
+            surfaceOil.reset();
             // 传送期间客户端可能临时没有世界或玩家。网络连接仍在时保留尚未保存的矿脉种子。
             if (!currentWorldKey.isEmpty() && (connection == null || !connection.isChannelOpen())) leaveServer();
             return;
@@ -506,6 +512,7 @@ public final class MiningManager {
         radar.tick(mc);
         if (MiningConfig.detectVeins && Loader.isModLoaded("gregtech"))
             detector.tick(mc, dimensionName, seedCracker.getScanner());
+        surfaceOil.tick(mc);
 
         // 2. 当 ESP 透视或自动挖矿机需要时，在玩家周围增量填充 OreSim 区块预测缓存
         boolean simulate = MiningConfig.espEnabled && (!MiningConfig.detectVeins || MiningConfig.showFluidFields);
@@ -515,7 +522,7 @@ public final class MiningManager {
 
         // 3. 若 种子导引挖矿机处于激活状态，则推进其状态机
         if (miner.isActive() && !com.gtnhrts.production.execution.TaskManager.get().fieldCareActive()
-                && com.gtnhrts.production.execution.HeadlessContainerHelper.canUsePlayerInventory(mc)) {
+                && com.gtnhrts.interaction.window.HeadlessContainerHelper.canUsePlayerInventory(mc)) {
             try {
                 miner.tick(mc);
             } catch (RuntimeException | LinkageError error) {

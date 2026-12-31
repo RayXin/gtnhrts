@@ -18,9 +18,31 @@ class MultiblockTransfersTest {
     private static final BlockPos3 DRAIN = new BlockPos3(1, 67, 1);
 
     private static WorldStation furnace(int x) {
+        return furnace(x, new BlockPos3(x, 64, 1));
+    }
+
+    private static WorldStation furnace(int x, BlockPos3 hatch) {
         return WorldStation.gtMultiblock(new BlockPos3(x, 64, 0), "gt.recipe.blastfurnace", "EBF",
                 3, 1000, 2801, false, List.of(), List.of(FEED), List.of(new BlockPos3(x, 64, 2)),
-                List.of(new BlockPos3(x, 64, 1)), List.of(DRAIN));
+                List.of(hatch), List.of(DRAIN));
+    }
+
+    @Test void fourFurnacesCanClearOldOxygenOnlyAtAnIdleInputOwnedByThisOrder() {
+        var first = new BlockPos3(-1, 64, 1);
+        var second = new BlockPos3(3, 64, 1);
+        var a = furnace(0, first);
+        var b = furnace(2, first);
+        var c = furnace(4, second);
+        var d = furnace(6, second);
+        var members = List.of(a, b, c, d);
+        var bound = java.util.Set.of(a.pos, b.pos);
+        assertTrue(idleInputOwners(members, first, bound, ignored -> true));
+        assertTrue(idleInputOwners(members, first, bound, m -> m != d));
+        assertFalse(idleInputOwners(members, first, bound, m -> m != b));
+        assertFalse(idleInputOwners(List.of(a, c, d), first, bound, ignored -> true));
+        assertFalse(idleInputOwners(members, DRAIN, bound, ignored -> true));
+        assertTrue(matchedFluid(1000, 1000, 1000, 1000, false, true, false, 0));
+        assertFalse(matchedFluid(1000, 1000, 1000, 0, false, true, false, 0));
     }
 
     @Test void controllerNeverActsAsItsOwnOrAnotherMachinesPort() {
@@ -36,10 +58,10 @@ class MultiblockTransfersTest {
 
     @Test void openingBarrelChangesOnlyLidBit() {
         for (int face = 0; face < 6; face++) {
-            assertTrue(OpeningInventory.lidOpened(face, face | 8, 27, 27));
-            assertFalse(OpeningInventory.lidOpened(face, face | 8, 27, 54));
-            assertFalse(OpeningInventory.lidOpened(face, (face ^ 1) | 8, 27, 27));
-            assertFalse(OpeningInventory.lidOpened(face, face, 27, 27));
+            assertTrue(OpeningInventory.sameBarrelState(face, face | 8));
+            assertTrue(OpeningInventory.sameBarrelState(face | 8, face));
+            assertTrue(OpeningInventory.sameBarrelState(face, face));
+            assertFalse(OpeningInventory.sameBarrelState(face, (face ^ 1) | 8));
         }
     }
 
@@ -110,6 +132,15 @@ class MultiblockTransfersTest {
         assertFalse(matched(64, -1, -1, false, 1));
     }
 
+    @Test void onlyConfirmedTopOffCanUseMoreThanTheOriginalBusSpace() {
+        assertTrue(matched(44, 50, 44, true, 5, 64));
+        assertTrue(matched(44, 64, -20, true, 5, 64));
+        assertFalse(matched(44, 50, 45, true, 5, 64));
+        assertFalse(matched(44, 50, 44, true, 5, 0));
+        assertFalse(matched(44, 50, 44, false, 5, 64));
+        assertFalse(matched(44, 65, 44, true, 5, 64));
+    }
+
     @Test void immediateConsumptionAndConcurrentOutputRequireWholeBatchesOnThisPort() {
         assertTrue(matched(20, 20, 0, true, 5));
         assertTrue(matched(20, 20, -5, true, 5));
@@ -122,14 +153,19 @@ class MultiblockTransfersTest {
     @Test void privateHatchesSettleBeforeActiveFlagButSharedOrReclaimedStocksNeedProof() {
         assertTrue(matchedFluid(1000, 1000, 1000, 0, true, false, false, 500));
         assertFalse(matchedFluid(1000, 1000, 1000, 100, true, false, false, 500));
-        assertFalse(matchedFluid(1000, 1000, 1000, 0, true, true, false, 500));
+        assertTrue(matchedFluid(1000, 1000, 1000, 0, true, true, false, 500));
         assertTrue(matchedFluid(1000, 1000, 1000, 0, true, true, true, 500));
         for (int delta : new int[]{-17, 6, 823, 1050}) {
+            assertTrue(matchedFluid(1000, 1000, 1000, delta, true, true, false, 0));
+            assertTrue(matchedFluid(1000, 1000, 1000, delta, true, false, true, 500));
+            assertFalse(matchedFluid(1000, 1000, 0, delta, true, true, true, 0));
+            assertFalse(matchedFluid(1000, 1001, 1001, delta, true, true, true, 0));
             assertTrue(matchedFluid(1000, 1000, 1000, delta, false, false, false, 500));
-            assertFalse(matchedFluid(1000, 1000, 1000, delta, false, false, true, 0));
+            assertTrue(matchedFluid(1000, 1000, 1000, delta, false, false, true, 0));
             assertFalse(matchedFluid(1000, 1000, 1000, delta, false, true, false, 500));
             assertFalse(matchedFluid(1000, 1000, 0, delta, false, false, true, 500));
-            assertFalse(matchedFluid(900, 1000, 1000, delta, false, false, true, 500));
+            assertTrue(matchedFluid(900, 1000, 1000, delta, false, false, true, 500));
+            assertFalse(matchedFluid(900, 1000, 1000, delta, false, true, true, 500));
         }
     }
 

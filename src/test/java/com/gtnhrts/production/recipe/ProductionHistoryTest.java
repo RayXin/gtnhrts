@@ -16,6 +16,29 @@ class ProductionHistoryTest {
     private final ItemKey chest = ItemKey.of("minecraft:chest", 0, "箱子");
     private final ItemKey wood = ItemKey.of("minecraft:planks");
 
+    @Test void recentCraftsOnlyShowFinishedOrdersInNewestFirstOrder() {
+        var queue = new ProductionQueue();
+        queue.useQueueWorld(folder.resolve("recent.json").toFile());
+        var shelf = ItemKey.of("minecraft:bookshelf", 0, "书架");
+        queue.addOrIncrement(chest, null, 2);
+        queue.finishEntry(queue.getSelectedEntry().entryId, Result.COMPLETED);
+        queue.addOrIncrement(wood, null, 8);
+        queue.finishEntry(queue.getSelectedEntry().entryId, Result.FAILED);
+        queue.addOrIncrement(shelf, null, 4);
+        queue.finishEntry(queue.getSelectedEntry().entryId, Result.COMPLETED);
+        queue.addOrIncrement(shelf, null, 32);
+        queue.finishEntry(queue.getSelectedEntry().entryId, Result.CANCELLED);
+
+        var history = queue.history();
+        var recent = history.completed();
+        assertEquals(List.of(shelf, chest), recent.stream().map(ProductionHistory.Row::target).toList());
+        assertEquals(4, recent.get(0).count());
+        assertEquals(4, history.rows().size());
+        history.forget(recent.get(0));
+        assertEquals(1, history.completed().size());
+        assertEquals(3, history.rows().size());
+    }
+
     @Test void cancelledOrderReopensAsADetachedCopyWithEveryManualChoice() {
         var queue = new ProductionQueue();
         var world = folder.resolve("订单.json").toFile();
@@ -49,6 +72,26 @@ class ProductionHistoryTest {
         assertNotEquals(copy.entryId, row.draft().entryId);
         assertEquals(16, row.draft().getCount());
         assertEquals("saw", opened.getEffectivePinnedRecipes(row.draft()).get(wood.canonicalKey()));
+    }
+
+    @Test void historyShowsTheRecordedMethodAndStepCountButNeverReusesAPlan() {
+        var queue = new ProductionQueue();
+        var file = folder.resolve("history.json").toFile();
+        queue.useQueueWorld(file);
+        var recipe = new RecipeStep("box", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                List.of(IngredientSpec.consumed(wood, 8)), null, true, chest, 1, List.of());
+        var stage = new ProductionPlan.PlannedStage(0, recipe, null, 1, 1, Map.of(wood, 8), List.of());
+        var root = new RecipeTreeNode(chest, 1, 0, 1, recipe, null, 1, false, false, "", List.of());
+        queue.addOrIncrement(chest, null, 1);
+        var entry = queue.getSelectedEntry();
+        entry.setLastPlan(ProductionPlan.ok(chest, 1, List.of(stage), Map.of(wood, 8), Map.of(wood, 8), root));
+        queue.finishEntry(entry.entryId, Result.COMPLETED);
+        var reopened = new ProductionQueue();
+        reopened.useQueueWorld(file);
+        var row = reopened.history().rows().get(0);
+        assertEquals("vanilla:crafting_table", row.machineId());
+        assertEquals(1, row.plannedSteps());
+        assertNull(row.draft().getLastPlan());
     }
 
     @Test void repeatedFailuresDoNotCreateCopiesOrDuplicateTheLiveOrder() {

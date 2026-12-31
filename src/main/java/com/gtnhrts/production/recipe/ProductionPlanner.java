@@ -88,6 +88,16 @@ public final class ProductionPlanner {
                                       ItemKey autoFluidCellKey, BlockPos3 origin,
                                       Consumer<ProductionPlan> onDiagnostic,
                                       BooleanSupplier cancelled) {
+        return planWithPreview(target, count, produceAdditional, initialStock, availableStations, recipeSource,
+                pinnedRecipes, autoFluidCellKey, origin, onDiagnostic, cancelled, Map.of());
+    }
+
+    public static ProductionPlan planWithPreview(ItemKey target, int count, boolean produceAdditional,
+                                      Map<ItemKey, Integer> initialStock, List<WorldStation> availableStations,
+                                      IRecipeSource recipeSource, Map<String, String> pinnedRecipes,
+                                      ItemKey autoFluidCellKey, BlockPos3 origin,
+                                      Consumer<ProductionPlan> onDiagnostic,
+                                      BooleanSupplier cancelled, Map<ItemKey, Integer> recovered) {
         Map<ItemKey, Integer> initialCopy = copyPositiveStock(initialStock);
         if (target == null || count <= 0) {
             ItemKey safeTarget = target != null ? target : ItemKey.of("unknown");
@@ -98,12 +108,73 @@ public final class ProductionPlanner {
                     RtsI18n.tr("gtnhrts.plan.invalid_target_desc", "Invalid production target or count"));
         }
 
-        recipeSource = ToolReplacement.forOrder(target, count, pinnedRecipes, recipeSource, initialCopy);
+        // 只隔离本单明确要求重做的初始现货。保留真实快照供界面显示，后续工序仍能用本单产物。
+        var fresh = ProductionQueue.freshInputs(pinnedRecipes);
+        Map<ItemKey, Integer> usable = initialCopy;
+        if (!fresh.isEmpty()) {
+            usable = new LinkedHashMap<>(initialCopy);
+            usable.replaceAll((item, countInStock) -> {
+                for (var key : fresh) if (item.matches(key))
+                    return Math.min(countInStock, recovered.getOrDefault(item, 0));
+                return countInStock;
+            });
+            usable.values().removeIf(n -> n <= 0);
+        }
+        var kit = ProductionQueue.kitTargets(pinnedRecipes);
+        var needs = new LinkedHashMap<ItemKey, Integer>();
+        if (!kit.isEmpty()) {
+            usable = new LinkedHashMap<>(usable);
+            // Confirmed receipts are already finished products. Keep them out of the ingredient pool.
+            for (var part : kit.entrySet()) {
+                var item = part.getKey();
+                int total = Math.multiplyExact(part.getValue(), count);
+                int done = Math.min(total, recovered.getOrDefault(item, 0));
+                if (done > 0) usable.computeIfPresent(item, (k, n) -> Math.max(0, n - done));
+                if (done < total) needs.put(item, total - done);
+            }
+        }
+        recipeSource = ToolReplacement.forOrder(target, count, pinnedRecipes, recipeSource, usable);
         boolean manualTree = pinnedRecipes != null && pinnedRecipes.containsKey(ProductionQueue.MANUAL_TREE_KEY);
         if (manualTree) recipeSource = manualTreeSource(recipeSource, pinnedRecipes);
-        ReachabilityMap reachability = recipeSource.computeReachability(initialCopy, availableStations);
-        RecipeSearch state = new RecipeSearch(initialCopy, availableStations, recipeSource,
+        ReachabilityMap reachability = recipeSource.computeReachability(usable, availableStations);
+        RecipeSearch state = new RecipeSearch(usable, availableStations, recipeSource,
                 pinnedRecipes, reachability, origin, cancelled);
+        if (!kit.isEmpty()) {
+            // A diagnostic and a real search each get one inventory for the entire kit.
+            RecipeTreeNode diagnostic = null;
+            if (onDiagnostic != null) {
+                diagnostic = state.diagnoseKit(target, count, needs);
+                onDiagnostic.accept(PlanDiagnostics.failure(target, count, count, true, initialCopy, diagnostic));
+                state.restartSearchTimer();
+            }
+            var root = state.solveKit(target, count, needs);
+            if (root == null && diagnostic == null) {
+                var clean = new RecipeSearch(usable, availableStations, recipeSource, pinnedRecipes,
+                        reachability, origin, cancelled);
+                diagnostic = clean.diagnoseKit(target, count, needs);
+            }
+            if (root == null && !diagnostic.missing) {
+                // A later part may require the only stock used by an earlier alternative. Replay the
+                // joint diagnostic choice before giving up, without relaxing any manual constraints.
+                state = state.forReplay(PlanDiagnostics.replaySource(diagnostic));
+                root = state.solveKit(target, count, needs);
+            }
+            if (root != null) {
+                if (!recovered.isEmpty()) {
+                    var remaining = root.children.iterator();
+                    var all = new ArrayList<RecipeTreeNode>();
+                    for (var part : kit.entrySet()) {
+                        int total = part.getValue() * count;
+                        int n = needs.getOrDefault(part.getKey(), 0);
+                        all.add(n == 0 ? RecipeTreeNode.fromStock(part.getKey(), total, false)
+                                : remaining.next().withDelivered(total - n));
+                    }
+                    root = RecipeTreeNode.kit(target, count, all);
+                }
+                return state.finishPlan(target, count, root, autoFluidCellKey, initialCopy, availableStations, recipeSource);
+            }
+            return PlanDiagnostics.failure(target, count, count, true, initialCopy, diagnostic);
+        }
         int needed = count;
         if (!produceAdditional) {
             int have = state.countMatching(target);
@@ -124,14 +195,14 @@ public final class ProductionPlanner {
         // 刚按清单补过料时，先用现在的机器、真实库存和最新配方复核原路线。失效就继续正常求解。
         RefillRoutes refills = recipeSource.refillRoutes();
         RefillRoutes.Hint hint = refills == null ? null
-                : refills.lookup(target, needed, pinnedRecipes, initialCopy, availableStations);
+                : refills.lookup(target, needed, pinnedRecipes, usable, availableStations);
         if (hint != null && hint.replay.stillAvailable(recipeSource)) {
             RecipeSearch guided = state.forReplay(hint.replay);
             RecipeTreeNode filled = guided.solveSelectedRoute(target, needed, hint.choices);
             if (filled != null) {
                 // 补料后可能已有普通炉或耐用工具，限时复查自动选中的备用路线。
                 // 仍不可行时保留原来通过验证的方案。
-                if (guided.usedAutomaticFallback(pinnedRecipes)) {
+                if (state.hasCostRoute(target) || guided.usedAutomaticFallback(pinnedRecipes)) {
                     RecipeTreeNode alternative = state.solveShortRoute(target, needed);
                     if (alternative != null) {
                         return state.finishPlan(target, count, alternative, autoFluidCellKey, initialCopy,
@@ -154,7 +225,7 @@ public final class ProductionPlanner {
             int depthFromStock = reachability.getDepth(target);
             if (depthFromStock >= 0 && depthFromStock <= 4) {
                 // 一条深链耗尽预算后，从原库存重新核对短链；可达性只引导搜索，全部工序仍需实际规划成功。
-                RecipeSearch shortSearch = new RecipeSearch(initialCopy, availableStations, recipeSource,
+                RecipeSearch shortSearch = new RecipeSearch(usable, availableStations, recipeSource,
                         pinnedRecipes, reachability, origin, cancelled);
                 RecipeTreeNode shortTree = shortSearch.solveShortRoute(target, needed, depthFromStock);
                 if (shortTree != null) {
@@ -202,6 +273,15 @@ public final class ProductionPlanner {
      * 整单缺料时按同一份库存、做法和设备重新试算。不能拿某一项原料的比例去缩放整棵树，
      * 多道工序可能共用材料或整批产出。只提供已完整通过规划的数量，开工时照常复核。
      */
+    public static int smallerOrder(ProductionPlan failed, List<WorldStation> stations, IRecipeSource recipes,
+                                   Map<String, String> pins, ItemKey cell, BlockPos3 feet,
+                                   Map<ItemKey, Integer> recovered, BooleanSupplier cancelled) {
+        if (!failed.materialShortage()) return 0;
+        return smallerOrder(failed.targetCount, quantity ->
+                planWithPreview(failed.target, quantity, true, failed.initialStockSnapshot, stations,
+                        recipes, pins, cell, feet, null, cancelled, recovered).success, cancelled);
+    }
+
     public static int smallerOrder(int requested, java.util.function.IntPredicate canMake, BooleanSupplier cancelled) {
         if (requested <= 1 || cancelled.getAsBoolean() || !canMake.test(1)) return 0;
         int possible = 1, upper = requested;
@@ -216,9 +296,9 @@ public final class ProductionPlanner {
 
     /** 空白树只提供选配方的入口。未选成品时没有实际用料，不把成品本身列为缺料。 */
     static ProductionPlan waitingForSelection(ItemKey target, int count, int needed, Map<ItemKey, Integer> stock) {
-        String prompt = RtsI18n.zhEnf("%s 缺少样板，点「＋」为本单选择做法。", "No pattern for %s. Use + to choose a method for this order.", target.displayName);
+        String reason = PlanDiagnostics.missingPatternReason();
         return ProductionPlan.fail(target, count, stock, List.of(),
-                RecipeTreeNode.missingLeaf(target, needed, 0, false, prompt), prompt);
+                RecipeTreeNode.missingLeaf(target, needed, 0, false, reason), target.displayName + " · " + reason);
     }
 
     /**
@@ -277,18 +357,19 @@ public final class ProductionPlanner {
         return "gt.recipe.chemicalreactor".equals(step.machineId) ? 0 : 1;
     }
 
+    // 注册顺序只用于回查原配方。保留首项，避免重复项占用搜索预算。
+    static List<RecipeStep> uniqueRecipes(List<RecipeStep> recipes) {
+        if (recipes == null || recipes.isEmpty()) return List.of();
+        if (recipes.size() == 1 && recipes.get(0) != null) return recipes;
+        Map<String, RecipeStep> choices = new LinkedHashMap<>();
+        for (var step : recipes) if (step != null) choices.putIfAbsent(step.successfulRouteSignature(), step);
+        return choices.size() == recipes.size() ? recipes : List.copyOf(choices.values());
+    }
+
     /** 手动查缺口时也允许选择尚未备料、尚未建造对应机器的路线。 */
     public static List<RecipeStep> diagnosticRecipeChoices(ItemKey item, IRecipeSource source) {
-        Map<String, RecipeStep> choices = new LinkedHashMap<>();
-        List<RecipeStep> recipes = source.enabledProductionRecipes(item);
-        if (recipes != null) {
-            for (RecipeStep step : recipes) {
-                if (step != null && matchesTargetOrToolFamily(step.primaryOutput, item)) {
-                    choices.putIfAbsent(PinnedRecipeSpec.encodeIndexedChoice(step), step);
-                }
-            }
-        }
-        List<RecipeStep> ordered = new ArrayList<>(choices.values());
+        List<RecipeStep> ordered = new ArrayList<>(uniqueRecipes(source.enabledProductionRecipes(item)));
+        ordered.removeIf(step -> !matchesTargetOrToolFamily(step.primaryOutput, item));
         QuestRecipeHints hints = QuestRecipeHints.current();
         Comparator<RecipeStep> order = Comparator.comparingInt(hints::score).reversed();
         if (isMoltenPolyethylene(item)) {
@@ -305,6 +386,19 @@ public final class ProductionPlanner {
         public StationChoices {
             recipes = List.copyOf(recipes);
             stations = Map.copyOf(stations);
+        }
+
+        public RecipeStep selected(RecipeStep current, String pin) {
+            RecipeStep match = null;
+            boolean ambiguous = false;
+            for (var step : recipes) {
+                if (pin != null && !PinnedRecipeSpec.matchesExactRecipe(step, pin)) continue;
+                if (step.sameIndexedRecipe(current)) return step;
+                if (pin == null) continue;
+                if (match != null) ambiguous = true;
+                match = step;
+            }
+            return ambiguous ? null : match;
         }
 
         public StationChoices(List<RecipeStep> recipes, int matchingCount) {
@@ -1094,8 +1188,8 @@ public final class ProductionPlanner {
         }
 
         public static boolean isBetterCrafting3x3Station(WorldStation cand, WorldStation best, BlockPos3 origin) {
-            if (cand.isWirelessCraftingStation() != best.isWirelessCraftingStation())
-                return cand.isWirelessCraftingStation();
+            if (cand.craftingPriority() != best.craftingPriority())
+                return cand.craftingPriority() < best.craftingPriority();
             boolean candTc = cand.isTinkersCraftingStation();
             boolean bestTc = best.isTinkersCraftingStation();
             if (origin != null) {

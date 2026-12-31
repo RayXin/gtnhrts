@@ -48,7 +48,7 @@ public final class ParallelOrder {
                 || !StorageAccessConfig.get().isPublicStationPermitted(station,feet)) return false;
         var live = StationRegistry.get().getStationAt(pos);
         return live != null && live.type == station.type && live.metaTileId == station.metaTileId
-                && !MachineDispatch.busy(live,world);
+                && !MachineDispatch.running(live, world);
     }
 
     static boolean conflicts(ProductionPlan.PlannedStage candidate, ItemKey reserved) {

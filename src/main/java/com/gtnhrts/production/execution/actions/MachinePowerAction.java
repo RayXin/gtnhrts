@@ -1,9 +1,9 @@
 package com.gtnhrts.production.execution.actions;
 
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.execution.gui.MachineBattery;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;

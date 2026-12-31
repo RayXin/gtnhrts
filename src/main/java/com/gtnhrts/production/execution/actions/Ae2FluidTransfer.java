@@ -4,15 +4,16 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge.FluidExchange;
 import com.gtnhrts.compat.UnifiedStorageBridge.Ae2Snapshot;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.TaskManager;
-import com.gtnhrts.production.execution.gui.ClickPrediction;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.ClickPrediction;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.FluidCarrierChoice;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
@@ -62,7 +63,13 @@ final class Ae2FluidTransfer {
         return count;
     }
 
-    private static Slot landing(List<Slot> slots, Slot source, FluidExchange exchange) {
+    // A single tank returns to the very same slot. Never split a protected stack or take a parked hotbar loan.
+    static boolean canExchange(int index, ItemStack stack) {
+        return !TaskManager.isReservedProductionHotbarSlot(index) || index >= 0 && index < 9
+                && stack != null && stack.stackSize == 1 && ItemKeyAdapter.isBulkFluidCarrier(stack);
+    }
+
+    static Slot landing(List<Slot> slots, Slot source, FluidExchange exchange) {
         if (source.getStack().stackSize == 1) return source.isItemValid(exchange.output()) ? source : null;
         for (Slot slot : slots) {
             if (!slot.getHasStack() && !TaskManager.isReservedProductionHotbarSlot(slot.getSlotIndex())
@@ -82,14 +89,14 @@ final class Ae2FluidTransfer {
         for (Slot slot : slots) {
             ItemStack stack = slot.getStack();
             if (ProductionInventory.availableInStack(stack, pending) <= 0 || !slot.canTakeStack(mc.thePlayer)
-                    || TaskManager.isReservedProductionHotbarSlot(slot.getSlotIndex())) continue;
+                    || !canExchange(slot.getSlotIndex(), stack)) continue;
             var candidate = UnifiedStorageBridge.ae2FluidExchange(stack, request);
-            if (candidate == null || !candidate.fluid().equals(fluid) || !permitted.test(candidate.output())) continue;
+            if (candidate == null || candidate.amount() > amount || !candidate.fluid().equals(fluid)
+                    || !permitted.test(candidate.output())) continue;
             Slot empty = landing(slots, slot, candidate);
             if (empty == null) continue;
-            if (best == null || candidate.amount() > best.amount()
-                    || candidate.amount() == best.amount() && ItemKeyAdapter.isPartialFluidContainer(best.input())
-                    && !ItemKeyAdapter.isPartialFluidContainer(candidate.input())) {
+            if (best == null || FluidCarrierChoice.score(stack, candidate.amount(), amount)
+                    > FluidCarrierChoice.score(best.input(), best.amount(), amount)) {
                 source = slot;
                 dest = empty;
                 best = candidate;
@@ -99,7 +106,7 @@ final class Ae2FluidTransfer {
     }
 
     static Ae2FluidTransfer drain(Minecraft mc, Container open, GuiClickDriver clicks, int index, ItemStack expected) {
-        if (mc.thePlayer.inventory.getItemStack() != null || TaskManager.isReservedProductionHotbarSlot(index)) return null;
+        if (mc.thePlayer.inventory.getItemStack() != null || !canExchange(index, expected)) return null;
         var slots = ContainerSlotAdapter.inspect(open, null, null).playerSlots;
         for (Slot slot : slots) {
             if (slot.getSlotIndex() != index || !slot.canTakeStack(mc.thePlayer)
@@ -113,6 +120,17 @@ final class Ae2FluidTransfer {
     }
 
     ItemKey fluid() { return exchange.fluid(); }
+    // PICK/SEND 只整理了背包。WAIT 之后须有服务端返回的实物，禁止重放 ME 请求。
+    int afterClose(Minecraft mc) {
+        if (mc.thePlayer.inventory.getItemStack() != null) return -1;
+        if (phase == Phase.PICK || phase == Phase.SEND) return 0;
+        if (rejected) return count(mc, exchange.input()) == inputs && count(mc, exchange.output()) == outputs
+                && StorageFetchAction.countInPlayerMainInv(mc, fluid()) == held ? 0 : -1;
+        int delta = StorageFetchAction.countInPlayerMainInv(mc, fluid()) - held;
+        return count(mc, exchange.input()) == inputs - 1 && count(mc, exchange.output()) == outputs + 1
+                && delta == (exchange.deposit() ? -amount() : amount()) ? amount() : -1;
+    }
+
     int amount() { return rejected ? 0 : exchange.amount(); }
 
     String failure() {
@@ -201,20 +219,30 @@ final class Ae2FluidTransfer {
         ItemStack cursor = mc.thePlayer.inventory.getItemStack();
         switch (phase) {
             case PICK -> {
-                if (cursor != null || !ClickPrediction.same(exchange.input(), landing.getStack()))
-                    throw new ClickReceipts.Hold(RtsI18n.zhEn("ME 流体容器或光标已变化", "ME container or cursor changed"));
+                if (cursor != null || !ClickPrediction.same(exchange.input(), landing.getStack())
+                        || !landing.canTakeStack(mc.thePlayer)) {
+                    rejected = true;
+                    return true;
+                }
                 clicks.enqueueLeftClick(window, landing.slotNumber);
                 phase = Phase.SEND;
             }
             case SEND -> {
-                if (landing.getHasStack() || !ClickPrediction.same(exchange.input(), cursor)
-                        || count(mc, exchange.input()) != inputs - 1 || count(mc, exchange.output()) != outputs)
-                    throw new ClickReceipts.Hold(RtsI18n.zhEn("ME 流体操作前未能核实单个容器",
-                            "Could not confirm a single container before ME transfer"));
+                if (rejected || landing.getHasStack() || !ClickPrediction.same(exchange.input(), cursor)
+                        || count(mc, exchange.input()) != inputs - 1 || count(mc, exchange.output()) != outputs) {
+                    rejected = true;
+                    if (!clicks.ensureCursorEmpty(mc, window, false, landing)) {
+                        clicks.tick(mc);
+                        return false;
+                    }
+                    return true;
+                }
                 prior = UnifiedStorageBridge.readAe2Snapshot(mc, window);
                 if (prior.available() && prior.fluidChannel()) {
                     repository.sent(pos, prior);
                     if (UnifiedStorageBridge.sendAe2FluidExchange(mc, window, prior, exchange)) {
+                        if (!exchange.deposit())
+                            StationRegistry.get().reserveAe2Fluid(pos, fluid(), amount());
                         phase = Phase.WAIT;
                         return false;
                     }
@@ -258,7 +286,7 @@ final class Ae2FluidTransfer {
                     throw new ClickReceipts.Hold(RtsI18n.zhEn("ME 流体操作未确认，请核对网络和容器",
                             "Unconfirmed ME fluid transfer. Check the network and container"));
                 }
-                if (cursor == null && ClickPrediction.same(exchange.output(), landing.getStack())
+                if (afterClose(mc) > 0 || cursor == null && ClickPrediction.same(exchange.output(), landing.getStack())
                         && confirmed(prior, after, fluid(),
                         exchange.deposit() ? -amount() : amount(), StorageFetchAction.countInPlayerMainInv(mc, fluid()) - held,
                         count(mc, exchange.input()) - inputs, count(mc, exchange.output()) - outputs)) return true;

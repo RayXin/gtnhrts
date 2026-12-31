@@ -1,7 +1,8 @@
 package com.gtnhrts.production.execution;
 
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.gui.ChestWindowSync;
+import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -12,7 +13,9 @@ import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.Slot;
 import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -24,6 +27,22 @@ import static org.mockito.Mockito.*;
 
 class ManualDeliveryTest {
     @Test void acceptedManualMovesSurviveCloseAndRejectedOrUnrelatedClicksNeverSatisfyRecovery() {
+        exercise(new TileEntityChest());
+    }
+
+    @Test void terminalHopperCountsAPlayersAcceptedTransferFromItsFiveSyncedSlots() {
+        exercise(new net.minecraft.tileentity.TileEntityHopper());
+    }
+
+    @Test void syncedModdedStorageRequiresTheSameAcceptedTwoSidedTransfer() {
+        var iron = mock(IronChest.class);
+        when(iron.getSizeInventory()).thenReturn(27);
+        exercise(iron);
+    }
+
+    abstract static class IronChest extends net.minecraft.tileentity.TileEntity implements net.minecraft.inventory.IInventory {}
+
+    private void exercise(net.minecraft.tileentity.TileEntity tile) {
         var observer = new ManualDelivery();
         var mc = mock(Minecraft.class);
         var link = mock(NetHandlerPlayClient.class);
@@ -31,13 +50,27 @@ class ManualDeliveryTest {
         mc.theWorld = mock(WorldClient.class);
         mc.thePlayer = mock(EntityClientPlayerMP.class);
         var bag = mc.thePlayer.inventory = new InventoryPlayer(mc.thePlayer);
-        var chest = new InventoryBasic("chest", false, 27);
-        var window = new ContainerChest(bag, chest);
+        boolean hopper = tile instanceof net.minecraft.tileentity.TileEntityHopper;
+        int size = hopper ? 5 : 27;
+        var chest = new InventoryBasic("chest", false, size);
+        Container moves = hopper ? new net.minecraft.inventory.ContainerHopper(bag, chest) : new ContainerChest(bag, chest);
+        Container window = moves;
+        if (tile instanceof IronChest iron) {
+            when(iron.getStackInSlot(anyInt())).thenAnswer(call -> chest.getStackInSlot(call.getArgument(0)));
+            // A mod can expose its own Container with slots backed by the clicked tile.
+            window = new Container() {
+                {
+                    for (int i = 0; i < 27; i++) addSlotToContainer(new Slot(iron, i, 0, 0));
+                    for (int i = 0; i < 36; i++) addSlotToContainer(new Slot(bag, (i + 9) % 36, 0, 0));
+                }
+                @Override public boolean canInteractWith(net.minecraft.entity.player.EntityPlayer player) { return true; }
+            };
+        }
         window.windowId = 42;
         mc.thePlayer.openContainer = window;
-        var tile = new TileEntityChest();
         var pos = new BlockPos3(5, 63, 5);
         when(mc.theWorld.blockExists(5, 63, 5)).thenReturn(true);
+        if (hopper) when(mc.theWorld.blockExists(5, 62, 5)).thenReturn(true);
         when(mc.theWorld.getTileEntity(5, 63, 5)).thenReturn(tile);
         var access = mock(StorageAccessConfig.class);
         var stack = new ItemStack(new Item(), 20, 123);
@@ -65,7 +98,7 @@ class ManualDeliveryTest {
             ChestWindowSync.applied(window, 42, window.inventorySlots.size());
             assertSame(order, observer.tick(mc, order));
             assertEquals(20, original.missing(0, p -> true)); // preexisting stock
-            window.slotClick(27, 0, 1, mc.thePlayer);
+            moves.slotClick(size, 0, 1, mc.thePlayer);
             observer.sent(link, 42, (short) 2);
             observer.confirmed(new Object(), 42, (short) 2, true);
             observer.confirmed(link, 43, (short) 2, true);
@@ -84,12 +117,12 @@ class ManualDeliveryTest {
             observer.requested(pos);
             observer.opened(mc, window, stored);
             observer.tick(mc, stored);
-            window.slotClick(0, 0, 1, mc.thePlayer);
+            moves.slotClick(0, 0, 1, mc.thePlayer);
             observer.sent(link, 42, (short) 3);
             observer.confirmed(link, 42, (short) 3, true);
             var returned = observer.tick(mc, stored);
             assertEquals(original, returned.pendingDeliveries.get(0));
-            window.slotClick(62, 0, 1, mc.thePlayer);
+            moves.slotClick(size + 35, 0, 1, mc.thePlayer);
             observer.sent(link, 42, (short) 4);
             observer.confirmed(link, 42, (short) 4, false);
             assertSame(returned, observer.tick(mc, returned));

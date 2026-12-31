@@ -5,6 +5,7 @@ import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.production.lines.ProductionLine.PortBinding;
 import com.gtnhrts.production.lines.ProductionLine.PortRole;
 import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.navigation.FlightZone;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.MultiblockBinding;
@@ -38,6 +39,7 @@ public final class UnifiedBindDraft {
         RESTORE("解除拉黑", "Unblock", 0x37E39F),
         IO_INPUT("进料口", "Input", 0x4BB5FF),
         IO_OUTPUT("出料口", "Output", 0x37E39F),
+        IO_BUFFER("缓冲箱", "Buffer", 0xEEAF55),
         MB_CONTROLLERS("1. 选控制器", "1. Controllers", 0xBC93FF),
         MB_PORTS("2. 选仓室", "2. Buses/Hatches", 0x4BB5FF);
 
@@ -126,6 +128,53 @@ public final class UnifiedBindDraft {
     }
 
     public boolean selecting() { return selection != null; }
+
+    // 禁飞区沿用地面以上的净高，其余框选高度包含底面。
+    private int flightHeight;
+
+    public static UnifiedBindDraft selectFlightZone(FlightZone existing, Selection handler) {
+        var draft = select(Context.AREAS, Mode.SELECT, zhEn("禁飞区", "No-fly zone"), handler);
+        draft.flightHeight = existing == null ? FlightZone.DEFAULT_HEIGHT : existing.height();
+        if (existing != null) {
+            draft.area.setCornerA(existing.minX(), existing.floor(), existing.minZ());
+            draft.area.setCornerB(existing.maxX(), existing.floor(), existing.maxZ());
+            draft.adjustFlightHeight(0);
+        }
+        return draft;
+    }
+
+    public boolean flightZone() { return flightHeight > 0; }
+
+    public int previewTop(int groundA, int groundB) {
+        return Math.min(255, Math.max(Math.max(groundA, groundB), Math.min(groundA, groundB) + flightHeight));
+    }
+
+    public int height() { return flightZone() ? flightHeight : area.getHeight(); }
+
+    public boolean setHeight(String text) {
+        if (!flightZone()) return area.setHeight(text);
+        int height = AreaBoxSelection.parseHeight(text);
+        return height > 0 && adjustFlightHeight(height - flightHeight);
+    }
+
+    public boolean scrollHeight(double scroll, boolean bottom, boolean alt) {
+        if (!area.isReady()) return false;
+        if (!flightZone()) return area.adjustHeightFromScroll(scroll, bottom, alt);
+        int step = AreaBoxSelection.computeWheelStep(scroll, alt);
+        if (!bottom) return adjustFlightHeight(step);
+        area.adjustHeight(Math.min(step, flightHeight - 1), true);
+        flightHeight = area.getMaxY() - area.getMinY();
+        return true;
+    }
+
+    public boolean adjustFlightHeight(int delta) {
+        if (!flightZone() || !area.isReady()) return false;
+        int base = area.getMinY();
+        int minimum = Math.max(1, Math.max(area.getCornerA().y, area.getCornerB().y) - base);
+        flightHeight = Math.min(255 - base, Math.max(minimum, flightHeight + delta));
+        area.adjustHeight(base + flightHeight - area.getMaxY(), false);
+        return true;
+    }
 
     /** 点选主机只打开编辑器，不提交产线。批量操作、仓室修正仍需显式确认。 */
     public static UnifiedBindDraft machinePicker(Function<BlockPos3, UiActionResult> open) {
@@ -253,7 +302,7 @@ public final class UnifiedBindDraft {
             return UiActionResult.fail(zhEn("请选择实体物品箱", "Pick a physical chest"));
         }
         if (type != StationType.STORAGE) {
-            return UiActionResult.fail(zhEn("请选择物品箱（管道和漏斗无需点选）", "Pick a chest (skip pipes and hoppers)"));
+            return UiActionResult.fail(zhEn("请选择物品箱或末端漏斗，跳过中途转运的漏斗", "Pick a chest or a hopper at the end of the route"));
         }
         if (pos.equals(machinePos) || (partner != null && partner.equals(machinePos))) {
             return UiActionResult.fail(zhEn("进/出料口不能与机器本身重叠", "Port cannot overlap the machine"));
@@ -277,7 +326,11 @@ public final class UnifiedBindDraft {
             }
         }
         for (ProductionLine line : lines) {
-            if (line.id.equals(existingLineId)) continue;
+            if (line.id.equals(existingLineId)) {
+                if (line.isBufferChest(pos) || line.isBufferChest(partner))
+                    return UiActionResult.fail(zhEn("此箱已用作内部缓冲箱", "Chest already used as a buffer"));
+                continue;
+            }
             if (line.conflictsWithBinding(pos, partner, !isInput)) {
                 return UiActionResult.fail(zhEn("此处已被产线占用 · ", "Already used by ") + line.name);
             }
@@ -289,7 +342,12 @@ public final class UnifiedBindDraft {
 
     private UiActionResult pickInAreaContext(BlockPos3 pos) {
         if (area.isIdle()) area.setCornerA(pos.x, pos.y, pos.z);
-        else area.setCornerB(pos.x, pos.y, pos.z);
+        else {
+            if (flightZone() && Math.min(pos.y, area.getCornerA().y) >= 255)
+                return UiActionResult.fail(zhEn("请在世界顶层以下选地面", "Select ground below the build limit"));
+            area.setCornerB(pos.x, pos.y, pos.z);
+            if (flightZone()) adjustFlightHeight(0);
+        }
         return UiActionResult.ok(prompt());
     }
 
@@ -418,7 +476,7 @@ public final class UnifiedBindDraft {
         if (selecting()) {
             if (context == Context.AREAS) {
                 if (!area.isReady()) return UiActionResult.fail(zhEn("请选择两个对角点", "Select both corners"));
-                return confirmSelection(List.of(area.getCornerA(), area.getCornerB()));
+                return confirmSelection(List.of(area.getMinPos(), area.getMaxPos()));
             }
             var selected = context == Context.STORAGE ? storages : machines;
             if (selected.isEmpty()) return UiActionResult.fail(zhEn("请先选择设备", "Select a device"));
@@ -465,7 +523,8 @@ public final class UnifiedBindDraft {
                 old == null ? null : old.region, machinePos, inPorts, outPorts,
                 old == null ? Collections.emptyList() : old.blackBoxRecipes,
                 old == null ? Collections.emptyList() : old.passiveOutputs,
-                old == null || old.enabled, old == null ? ProductionLine.Setup.AUTO : old.setup);
+                old == null || old.enabled, old == null ? ProductionLine.Setup.AUTO : old.setup,
+                old == null ? List.of() : old.bufferChests);
         return ProductionLineUiApi.get().putLine(line);
     }
 
@@ -515,6 +574,11 @@ public final class UnifiedBindDraft {
     }
 
     public String prompt() {
+        if (flightZone()) {
+            if (area.isIdle()) return zhEn("点选地面的第一个角", "Pick the first corner on the ground");
+            if (!area.isReady()) return zhEn("点选地面的对角", "Pick the opposite corner on the ground");
+            return zhEn("滚轮调高度，Enter 保存", "Scroll to change height. Enter to save");
+        }
         if (openOnPick) return zhEn("左键点选机器，直接打开产线设置", "Click a machine to open its line settings");
         if (context == Context.AREAS) {
             if (area.isIdle()) return zhEn("选择起点 A", "Pick the first corner A");
@@ -531,12 +595,17 @@ public final class UnifiedBindDraft {
             case MB_CONTROLLERS -> zhEn("选择控制器，再用滚轮切换到仓室", "Pick controllers, then scroll to buses and hatches");
             case MB_PORTS -> zhEn("选择总线和流体仓，所有控制器就绪后保存", "Pick buses and hatches, then save when all controllers are ready");
             case IO_INPUT -> zhEn("选择一个或多个进料箱", "Pick one or more input chests");
-            case IO_OUTPUT -> zhEn("选择一个或多个出料箱", "Pick one or more output chests");
+            case IO_OUTPUT -> zhEn("选择最终收货的箱子或漏斗", "Pick the final chests or hoppers");
             default -> label;
         };
     }
 
     public String summaryLine() {
+        if (flightZone()) {
+            if (!area.isReady()) return prompt();
+            return area.getWidth() + " × " + area.getDepth() + zhEn("  ·  高 ", "  ·  Height ") + flightHeight
+                    + zhEn(" 格  ·  顶 Y=", "  ·  Top Y=") + area.getMaxY();
+        }
         if (openOnPick) return zhEn("原版熔炉、GT 单方块或多方块控制器", "Vanilla furnace, GT machine or controller");
         return switch (context) {
             case MACHINES -> {
@@ -549,10 +618,10 @@ public final class UnifiedBindDraft {
             }
             case STORAGE -> zhEn("已选容器 ×", "Selected containers ×") + storages.size();
             case AREAS -> {
+                if (area.isReady()) yield area.getMinPos() + " → " + area.getMaxPos()
+                        + "   " + area.getWidth() + "×" + area.getHeight() + "×" + area.getDepth();
                 String a = area.getCornerA() == null ? "—" : area.getCornerA().toString();
-                String b = area.getCornerB() == null ? "—" : area.getCornerB().toString();
-                String sz = area.isReady() ? "   " + area.getWidth() + "×" + area.getHeight() + "×" + area.getDepth() : "";
-                yield "A " + a + "   B " + b + sz;
+                yield "A " + a + "   B —";
             }
             case MULTIBLOCK -> {
                 int ready = 0;

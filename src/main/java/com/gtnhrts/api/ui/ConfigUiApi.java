@@ -1,6 +1,8 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.navigation.FlightSafety;
+import com.gtnhrts.navigation.MovementStrategy;
 
 /**
  * GTNH-RTS 运行时设置完整 UI API（修改后自动持久化至 {@code config/gtnhrts.cfg}）。
@@ -20,7 +22,9 @@ public final class ConfigUiApi {
         public final boolean allowPathBreakBlocks;
         public final boolean allowPathPlaceBlocks;
         public final boolean automationCamera = RtsConfig.automationCamera;
-        public final boolean autoTakeoff = RtsConfig.autoTakeoff;
+        public final MovementStrategy movementStrategy = RtsConfig.movementStrategy;
+        public final FlightSafety flightSafety = RtsConfig.flightSafety;
+        public final boolean autoTakeoff = movementStrategy.canTakeOff();
         public final boolean autoSleepAtNight = RtsConfig.autoSleepAtNight;
         public final boolean allowSprint;
         public final boolean freeLook;
@@ -142,7 +146,16 @@ public final class ConfigUiApi {
     }
 
     public void setAutoTakeoff(boolean enabled) {
-        RtsConfig.autoTakeoff = enabled;
+        setMovementStrategy(enabled ? MovementStrategy.SMART : MovementStrategy.WALK);
+    }
+
+    public void setMovementStrategy(MovementStrategy strategy) {
+        RtsConfig.movementStrategy = java.util.Objects.requireNonNull(strategy);
+        RtsConfig.save();
+    }
+
+    public void setFlightSafety(FlightSafety safety) {
+        RtsConfig.flightSafety = java.util.Objects.requireNonNull(safety);
         RtsConfig.save();
     }
 

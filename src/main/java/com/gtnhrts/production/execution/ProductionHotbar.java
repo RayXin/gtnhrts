@@ -1,9 +1,10 @@
 package com.gtnhrts.production.execution;
 
-import com.gtnhrts.ai.GoalRunner;
+import com.gtnhrts.compat.BogoSorterBridge;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.compat.tinkers.TinkersUpgrade;
-import com.gtnhrts.production.execution.gui.ClickReceipts;
-import com.gtnhrts.production.execution.gui.InventoryReturnSync;
+import com.gtnhrts.interaction.click.ClickReceipts;
+import com.gtnhrts.interaction.window.InventoryReturnSync;
 import com.gtnhrts.production.recipe.ToolReplacement;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
@@ -16,7 +17,7 @@ final class ProductionHotbar {
     private static final ItemStack[] lastVisible = new ItemStack[9];
     private static boolean watchingInventory;
     private static boolean inStep;
-    private static int borrowed = -1;
+    private static boolean sortAfterRestore;
     private static int selected, lastSelected, restoreIndex;
     // 工作台关闭后，服务端还可能补发产物和空单元的槽位。先等背包同步，再发换位点击。
     private static final int RESTORE_DELAY_TICKS = 4;
@@ -30,8 +31,8 @@ final class ProductionHotbar {
     static void beginStep(Minecraft mc) {
         if (owner != mc.thePlayer) {
             loan = null;
+            sortAfterRestore = false;
             owner = mc.thePlayer;
-            borrowed = -1;
             for (int i = 0; i < 9; i++) original[i] = ItemStack.copyItemStack(owner.inventory.mainInventory[i]);
             selected = owner.inventory.currentItem;
         } else if (owner.inventory.currentItem != lastSelected) {
@@ -61,9 +62,7 @@ final class ProductionHotbar {
         for (int i = 0; i < 9; i++) {
             if (isReserved(i)) reserved |= 1 << i;
         }
-        int candidate = HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(preferred, occupied, reserved);
-        if (isReserved(candidate) && occupied[candidate]) borrowed = candidate;
-        return candidate;
+        return HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(preferred, occupied, reserved);
     }
 
     static void recordSwap(int main, int hotbar, ItemStack displaced) {
@@ -96,7 +95,12 @@ final class ProductionHotbar {
         return true;
     }
 
+    static void orderCompleted() {
+        sortAfterRestore = true;
+    }
+
     static void forget() {
+        sortAfterRestore = false;
         loan = null;
         owner = null;
         inStep = false;
@@ -151,8 +155,8 @@ final class ProductionHotbar {
             for (int i = 9; i < 36; i++) {
                 // 空位临时装入的材料放回主背包；归还从合成格返回主背包的原工具。
                 if (original[slot] == null && inv[slot] != null && inv[i] == null
-                        || original[slot] != null && (slot == borrowed || original[slot].getMaxStackSize() == 1)
-                        && !sameItem(inv[slot], original[slot]) && sameItem(inv[i], original[slot])) {
+                        || original[slot] != null && original[slot].getMaxStackSize() == 1
+                        && !sameAfterCraft(inv[slot], original[slot]) && sameAfterCraft(inv[i], original[slot])) {
                     main = i;
                     break;
                 }
@@ -163,10 +167,25 @@ final class ProductionHotbar {
                 return;
             }
         }
+        // Wait for the last hotbar swap. Consecutive orders share one final main-inventory sort.
+        if (sortAfterRestore && com.gtnhrts.RtsConfig.sortAfterCrafting) {
+            if (ClickReceipts.live().unsettled() || InventoryReturnSync.waiting(owner)) return;
+            BogoSorterBridge.sortMainInventory(owner);
+        }
         forget();
     }
 
     private static boolean sameItem(ItemStack a, ItemStack b) {
         return a != null && b != null && a.isItemEqual(b) && ItemStack.areItemStackTagsEqual(a, b);
+    }
+
+    static boolean sameAfterCraft(ItemStack current, ItemStack original) {
+        if (sameItem(current, original)) return true;
+        if (current == null || original == null || !current.isItemEqual(original)
+                || !original.hasTagCompound() || !original.getTagCompound().hasKey("GT.ToolStats")) return false;
+        var key = com.gtnhrts.production.recipe.ItemKeyAdapter.fromStack(original);
+        return key != null && java.util.Objects.equals(
+                OrderStorageReturns.identityTags(key, current.getTagCompound()),
+                OrderStorageReturns.identityTags(key, original.getTagCompound()));
     }
 }

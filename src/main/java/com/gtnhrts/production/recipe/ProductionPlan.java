@@ -87,12 +87,30 @@ public final class ProductionPlan {
 
     /** 成品的配方没有匹配，且没有可以通过刷新仓储补足的原料。 */
     public boolean hasUnavailableOutputRecipe() {
-        return !success && missing.isEmpty() && rootTree != null && rootTree.missing && rootTree.recipe == null;
+        return !success && missing.isEmpty() && rootTree != null && rootTree.missing && rootTree.recipe == null && !rootTree.isKitRoot();
+    }
+
+    /** 未选成品做法时没有材料缺口，中间件的样板则记录在对应缺口上。 */
+    public boolean hasMissingPattern() {
+        return !success && ((hasUnavailableOutputRecipe() && PlanDiagnostics.missingPatternReason().equals(rootTree.statusNote))
+                || missing.stream().anyMatch(MissingRequirement::missingPattern));
     }
 
     /** 失败时展开的是一次诊断尝试，只有成功的计划才有可执行的工序。 */
     public boolean hasFailedRoute() {
-        return !success && rootTree != null && rootTree.recipe != null;
+        return !success && rootTree != null && (rootTree.recipe != null || rootTree.isKitRoot());
+    }
+
+    /** 现场未能读全时只给该次开工返回待核实的树，不能把这个状态写进共用的配方缓存。 */
+    public ProductionPlan awaitingStock(String reason) {
+        if (!materialShortage()) return this;
+        return fail(target, targetCount, initialStockSnapshot, List.of(), rootTree.unverifiedRoute(), reason);
+    }
+
+    public boolean materialShortage() {
+        return hasFailedRoute() && !rootTree.hasUnverifiedBranch && !missing.isEmpty()
+                && missing.stream().allMatch(gap -> gap.item != null && gap.missingCount > 0
+                && !gap.stationMissing && !gap.missingPattern() && !gap.unavailablePin());
     }
 
     public String availabilitySummary() {
@@ -100,6 +118,13 @@ public final class ProductionPlan {
             return gap.item.displayName + " · " + gap.reason;
         var tool = GtCraftTools.missingTool(rootTree);
         if (tool != null) {
+            if (tool.isLeaf() && initialStockSnapshot.entrySet().stream().anyMatch(entry ->
+                    entry.getValue() > 0 && ("gregtech:gt.Item_Toolbox".equalsIgnoreCase(entry.getKey().registryId)
+                    || "IC2:itemToolbox".equalsIgnoreCase(entry.getKey().registryId)))) {
+                String title = GtCraftTools.role(tool.item).title();
+                return com.gtnhrts.client.RtsI18n.zhEn("缺少可用的" + title + "，如果在工具箱里，请取出放入背包",
+                        "No usable " + title + ". If it is in a toolbox, move it to your inventory.");
+            }
             String need = PlanDiagnostics.collectLeafMissingRequirements(tool).stream()
                     .filter(m -> !m.item.equals(tool.item)).limit(4)
                     .map(m -> m.item.displayName + " ×" + m.missingCount)
@@ -153,6 +178,18 @@ public final class ProductionPlan {
 
     public final ItemKey target;
     public final int targetCount;
+    /** Physical deliverables only. The kit root never appears in a stock reservation. */
+    public final Map<ItemKey, Integer> products;
+
+    public boolean isProduct(ItemKey key) {
+        if (key == null) return false;
+        for (var product : products.keySet()) if (key.matches(product)) return true;
+        return false;
+    }
+
+    public String orderName() {
+        return rootTree != null && rootTree.isKitRoot() ? rootTree.item.displayName : target.displayName;
+    }
     public final boolean success;
     public final List<PlannedStage> stages;
     public final Map<ItemKey, Integer> baseResourcesUsed;
@@ -192,6 +229,11 @@ public final class ProductionPlan {
         this.initialStockSnapshot = Collections.unmodifiableMap(initialStockSnapshot);
         this.missing = Collections.unmodifiableList(missing);
         this.rootTree = rootTree;
+        if (rootTree != null && rootTree.isKitRoot()) {
+            var outputs = new LinkedHashMap<ItemKey, Integer>();
+            for (var child : rootTree.children) outputs.merge(child.item, child.requiredCount, Math::addExact);
+            products = Collections.unmodifiableMap(outputs);
+        } else products = target == null ? Map.of() : Map.of(target, targetCount);
         this.summary = summary;
         List<String> materials = new ArrayList<>();
         Set<String> stations = new LinkedHashSet<>();
@@ -330,7 +372,8 @@ public final class ProductionPlan {
         return new ProductionPlan(target, targetCount, true, stages, baseResourcesUsed,
                 initialStockSnapshot, Collections.emptyList(), rootTree,
                 com.gtnhrts.client.RtsI18n.trf("gtnhrts.plan.ready",
-                        "Plan ready: %d stage(s) to make %dx %s", stages.size(), targetCount, target.displayName) + warning,
+                        "Plan ready: %d stage(s) to make %dx %s", stages.size(), targetCount,
+                        rootTree != null && rootTree.isKitRoot() ? rootTree.item.displayName : target.displayName) + warning,
                 fluidCellBootstrapStageIndex);
     }
 

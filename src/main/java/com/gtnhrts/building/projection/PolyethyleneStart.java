@@ -2,13 +2,13 @@ package com.gtnhrts.building.projection;
 
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.ai.GoalRunner;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.actions.IExecutionStep;
 import com.gtnhrts.production.execution.actions.WalkAndOpenAction;
 import com.gtnhrts.production.execution.actions.WrenchConnectAction;
-import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.interaction.click.ContainerSlotAdapter;
 import com.gtnhrts.production.execution.gui.FluidGuiHelper;
-import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.interaction.click.GuiClickDriver;
 import com.gtnhrts.production.execution.gui.MachineBattery;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.StorageAccessConfig;

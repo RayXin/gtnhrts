@@ -18,18 +18,67 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 final class JobReservations {
+    com.gtnhrts.production.execution.actions.MachineInputLoans inputs;
     private final ProductionPlan plan;
     private final boolean[] completedStages;
     private final Map<Integer, ActiveMachineRun> runningStages;
+    private Map<ItemKey, Integer> earlierOrders = Map.of();
+    private Map<ItemKey, Integer> otherOrders = Map.of();
 
     JobReservations(ProductionPlan plan, boolean[] completedStages, Map<Integer, ActiveMachineRun> runningStages) {
         this.plan = plan;
         this.completedStages = completedStages;
         this.runningStages = runningStages;
+    }
+
+    void queueStock(Map<ItemKey, Integer> earlier, Map<ItemKey, Integer> others) {
+        earlierOrders = earlier;
+        otherOrders = others;
+    }
+
+    /** 只扣尚未投料的净需求。合批产物在真实收货前不能算进现货，也不重复预留已投进去的粉和气体。 */
+    Map<ItemKey, Integer> outstanding() {
+        Map<ItemKey, Integer> need = new LinkedHashMap<>(), future = new LinkedHashMap<>();
+        for (var stage : plan.stages) {
+            if (completedStages[stage.stageIndex]) continue;
+            var run = runningStages.get(stage.stageIndex);
+            if (run == null) stage.consumedInputs.forEach((k,n) -> allocate(need,future,k,n));
+            else {
+                run.remainingItemsToLoad.forEach((k,n) -> allocate(need,future,k,n));
+                run.remainingFluidsToLoad.forEach((k,n) -> allocate(need,future,k,n));
+            }
+            int left = stage.expectedOutputCount - (run == null ? 0 : run.collectedOutput);
+            if (left > 0) future.merge(stage.recipe.primaryOutput,left,StageSupplies::add);
+            if (stage.recipe.outputChance == 10000) for (var extra : stage.actualExtraOutputs()) {
+                int count = extra.count - (run == null ? 0 : run.receivedByproducts.getOrDefault(extra.item,0));
+                if (count > 0) future.merge(extra.item,count,StageSupplies::add);
+            }
+        }
+        plan.products.forEach((key, n) -> allocate(need, future, key, n));
+        return need;
+    }
+
+    private static void allocate(Map<ItemKey,Integer> need, Map<ItemKey,Integer> future, ItemKey key, int n) {
+        if (n <= 0 || key == null) return;
+        if (!key.isFluid() && !key.isSmelteryFluid()) {
+            hold(need, future, key, n, null, -1);
+            return;
+        }
+        int used = Math.min(n, future.getOrDefault(key,0));
+        if (used > 0) future.put(key, future.get(key) - used);
+        if (n > used) need.merge(key,n-used,StageSupplies::add);
+    }
+
+    Map<ItemKey,Integer> afterEarlierOrders(Map<ItemKey,Integer> stock) {
+        if (earlierOrders.isEmpty()) return stock;
+        var available = new LinkedHashMap<>(stock);
+        com.gtnhrts.production.recipe.ProductionQueue.deductBaseResources(available,earlierOrders);
+        return available;
     }
 
     /** 只重用本单已完成的单把工具配方。不能消耗后续工序预留的原料或临时换用其他材质。 */
@@ -54,6 +103,58 @@ final class JobReservations {
         return null;
     }
 
+    /** A staging visit and all in-flight machines share the same bag. Keep their unspent inputs even
+     * when the deposit picker relaxes its protection of distant future stages. */
+    private final Set<Integer> staged = new java.util.HashSet<>();
+
+    void staged(int index) {
+        if (index >= 0 && index < plan.stages.size()) staged.add(index);
+    }
+
+    void reserveSiblingFluids(ActiveMachineRun run) {
+        run.sharedFluidDemand.clear();
+        run.sharedFluidDemandMb.clear();
+        run.committedFluidDemandMb.clear();
+        for (var key : run.remainingFluidsToLoad.keySet()) {
+            int committed = Math.max(0, otherOrders.getOrDefault(key, 0));
+            int total = committed;
+            for (var stage : plan.stages) {
+                int index = stage.stageIndex;
+                if (index == run.stage.stageIndex || completedStages[index]) continue;
+                var active = runningStages.get(index);
+                var remaining = active == null ? stage.consumedInputs : active.remainingFluidsToLoad;
+                int need = remaining.getOrDefault(key, 0);
+                if (need <= 0) continue;
+                total = StageSupplies.add(total, need);
+                if (active != null || staged.contains(index)) committed = StageSupplies.add(committed, need);
+            }
+            if (total <= 0) continue;
+            String name = key.getFluidName().toLowerCase(Locale.ROOT);
+            run.sharedFluidDemand.add(name);
+            run.sharedFluidDemandMb.put(name, total);
+            if (committed > 0) run.committedFluidDemandMb.put(name, committed);
+        }
+    }
+
+    Set<ItemKey> loadingInputs(int... preparing) {
+        Set<ItemKey> keep = new java.util.LinkedHashSet<>();
+        otherOrders.forEach((key, n) -> { if (n > 0) keep.add(key); });
+        for (var run : runningStages.values()) {
+            keep.addAll(run.getRemainingTopUpDeficits().keySet());
+            keep.addAll(run.catalystsToLoad);
+        }
+        staged.removeIf(i -> completedStages[i] || runningStages.containsKey(i));
+        Set<Integer> pending = new java.util.HashSet<>(staged);
+        for (int i : preparing) pending.add(i);
+        for (int i : pending) {
+            if (i < 0 || i >= plan.stages.size() || completedStages[i] || runningStages.containsKey(i)) continue;
+            var stage = plan.stages.get(i);
+            keep.addAll(stage.consumedInputs.keySet());
+            keep.addAll(stage.requiredTools);
+        }
+        return keep;
+    }
+
     /**
      * 汇总未完成工序及最终目标仍需保留的原料与工具。
      * 对已启动的运行中机器仅计入尚未装入机器的剩余待投固体/流体/催化剂，对最终固体目标扣除未完工阶段即将产出的份额。
@@ -61,26 +162,29 @@ final class JobReservations {
     Map<ItemKey, Integer> protectedIngredients() {
         Map<ItemKey, Integer> reserved = new LinkedHashMap<>();
         Set<ItemKey> tools = new HashSet<>();
-        if (plan.target != null && plan.targetCount > 0) {
-            if (!plan.target.isFluid() && !plan.target.isSmelteryFluid()) {
+        for (var product : plan.products.entrySet()) {
+            var target = product.getKey();
+            int targetCount = product.getValue();
+            if (targetCount <= 0) continue;
+            if (!target.isFluid() && !target.isSmelteryFluid()) {
                 int remPlannedOut = 0;
                 for (int i = 0; i < plan.stages.size(); i++) {
                     if (completedStages[i]) continue;
                     ProductionPlan.PlannedStage s = plan.stages.get(i);
                     ItemKey out = s.recipe.primaryOutput;
-                    if (out != null && (out.matches(plan.target) || plan.target.matches(out))) {
+                    if (out != null && (out.matches(target) || target.matches(out))) {
                         ActiveMachineRun run = runningStages.get(i);
                         int alreadyCollected = run != null ? Math.max(0, run.collectedOutput) : 0;
                         remPlannedOut = StageSupplies.add(remPlannedOut, Math.max(0, s.expectedOutputCount - alreadyCollected));
                     }
                 }
                 int targetHold = FluidContainerReservationPolicy.computeEffectiveTargetSolidReservation(
-                        plan.targetCount, remPlannedOut);
+                        targetCount, remPlannedOut);
                 if (targetHold > 0) {
-                    reserved.merge(plan.target, targetHold, StageSupplies::add);
+                    reserved.merge(target, targetHold, StageSupplies::add);
                 }
             } else {
-                reserved.merge(plan.target, plan.targetCount, StageSupplies::add);
+                reserved.merge(target, targetCount, StageSupplies::add);
             }
         }
         for (int i = 0; i < plan.stages.size(); i++) {
@@ -116,6 +220,7 @@ final class JobReservations {
                 }
             }
         }
+        otherOrders.forEach((k,n) -> reserved.merge(k,n,StageSupplies::add));
         return reserved;
     }
 
@@ -127,6 +232,7 @@ final class JobReservations {
     /** 按工序顺序结算。后续返还的桶或单元不能抵扣开工时必需的那一只。 */
     Map<ItemKey, Integer> solidReservationsExcluding(int excludeStageIdx) {
         Map<ItemKey, Integer> reserve = new LinkedHashMap<>();
+        var owners = ProductionRecorder.observing() ? new ArrayList<ProductionRecorder.Hold>() : null;
         Map<ItemKey, Integer> future = new LinkedHashMap<>();
         Set<ItemKey> tools = new HashSet<>();
         for (int i = 0; i < plan.stages.size(); i++) {
@@ -142,7 +248,7 @@ final class JobReservations {
                 // 与实际备料使用同样的匹配顺序，防止前序产物先被通配需求占用。
                 if (!future.isEmpty() && sorted.size() > 1)
                     sorted.sort(Comparator.comparingInt(input -> StageSupplies.rank(input.getKey())));
-                for (var input : sorted) hold(reserve, future, input.getKey(), input.getValue());
+                for (var input : sorted) hold(reserve, future, input.getKey(), input.getValue(), owners, i);
             }
             // 排除本工序的需求时仍保留它对后续工序的供给。已收到的部分已经在现实库存中。
             ItemKey primary = stage.recipe.primaryOutput;
@@ -163,27 +269,41 @@ final class JobReservations {
                 if (left > 0) future.merge(key, left, StageSupplies::add);
             }
         }
-        hold(reserve, future, plan.target, plan.targetCount);
+        plan.products.forEach((key, n) -> hold(reserve, future, key, n, owners, -1));
+        ProductionRecorder.observe(r -> r.reservations("SOLID_RESERVE", excludeStageIdx, reserve, owners));
         return reserve;
     }
 
-    private static void hold(Map<ItemKey, Integer> reserve, Map<ItemKey, Integer> future, ItemKey key, int amount) {
+    private static void hold(Map<ItemKey, Integer> reserve, Map<ItemKey, Integer> future, ItemKey key, int amount,
+                             java.util.List<ProductionRecorder.Hold> owners, int stage) {
         if (key == null || amount <= 0 || key.isFluid() || key.isSmelteryFluid()) return;
         int produced = FluidContainerReservationPolicy.consumeMatchingReservation(future, key, amount);
         if (amount > produced) reserve.merge(key, amount - produced, StageSupplies::add);
+        if (owners != null && amount > produced) owners.add(new ProductionRecorder.Hold(stage, key.canonicalKey(), amount - produced));
+    }
+
+    Map<ItemKey, Integer> globalReservationsExcluding(int excludeStageIdx) {
+        Map<ItemKey, Integer> globalRes = solidReservationsExcluding(excludeStageIdx);
+        otherOrders.forEach((k,n) -> {
+            if (!k.isFluid() && !k.isSmelteryFluid()) globalRes.merge(k,n,StageSupplies::add);
+        });
+        return globalRes;
     }
 
     /** 箱子里已留足的物品无需随身携带。数量不足时，差额必须保留在背包里。 */
     Map<ItemKey, Integer> playerReservationsExcluding(int excludeStageIdx) {
-        Map<ItemKey, Integer> globalRes = solidReservationsExcluding(excludeStageIdx);
+        var globalRes = globalReservationsExcluding(excludeStageIdx);
         if (globalRes.isEmpty()) {
+            ProductionRecorder.observe(r -> r.reservations("CARRIED_RESERVE", excludeStageIdx, globalRes, null));
             return globalRes;
         }
         Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap = StationRegistry.get().getStorageContentsSnapshot();
         Map<ItemKey, Integer> allChestSolid = FluidContainerReservationPolicy
                 .collectAllOtherStoragesSolidStock(rawChestSnap, null);
-        return FluidContainerReservationPolicy
+        var local = FluidContainerReservationPolicy
                 .computeLocalSolidReservationsAfterElsewhereStock(globalRes, allChestSolid);
+        ProductionRecorder.observe(r -> r.reservations("CARRIED_RESERVE", excludeStageIdx, local, null));
+        return local;
     }
 
     /**
@@ -221,6 +341,7 @@ final class JobReservations {
     Map<ItemKey, Integer> playerStockForStage(Minecraft mc, ProductionPlan.PlannedStage stage) {
         if (mc == null || mc.thePlayer == null) return new LinkedHashMap<>();
         Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        if (inputs != null) inputs.subtract(inv);
         Map<ItemKey, Integer> remSolidReserve = playerReservationsForStage(stage);
         if (!remSolidReserve.isEmpty() && mc.thePlayer.inventory != null) {
             for (ItemStack st : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
@@ -244,14 +365,15 @@ final class JobReservations {
      */
     Map<ItemKey, Integer> availableStock(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return new LinkedHashMap<>();
-        return excludeReservedFluids(StationRegistry.get().planningStock(mc));
+        return excludeReservedFluids(afterEarlierOrders(StationRegistry.get().collectAvailableStock(mc.thePlayer)));
     }
 
     Map<ItemKey, Integer> stockAfterReturn(Minecraft mc, BlockPos3 origin) {
-        return excludeReservedFluids(StationRegistry.get().estimateStockAt(mc.thePlayer, origin));
+        return excludeReservedFluids(afterEarlierOrders(StationRegistry.get().estimateStockAt(mc.thePlayer, origin)));
     }
 
     private Map<ItemKey, Integer> excludeReservedFluids(Map<ItemKey, Integer> rawTotal) {
+        if (inputs != null) inputs.subtract(rawTotal);
         Map<ItemKey, Integer> remSolidReserve = reservedSolidItems();
         if (remSolidReserve.isEmpty()) return rawTotal;
         Map<ItemKey, Integer> out = new LinkedHashMap<>(rawTotal);
@@ -287,13 +409,17 @@ final class JobReservations {
      */
     Set<ItemKey> protectedDrainContainers(ProductionPlan.PlannedStage targetStage, boolean includeUpcoming) {
         DrainRequirements required = new DrainRequirements();
-        required.include(targetStage);
+        // For a known liquid the live slot allocation protects only the required stacks.
+        // Keep generic keys as a fallback for future stages and unknown input residues.
+        if (targetStage != null && !targetStage.recipe.hasTankOutput()) required.include(targetStage);
         for (ActiveMachineRun run : runningStages.values()) {
-            if (run != null) required.include(run.stage);
+            if (run != null && !run.stage.recipe.hasTankOutput()) required.include(run.stage);
         }
         if (includeUpcoming) {
             for (int index = 0; index < plan.stages.size(); index++) {
-                if (!completedStages[index]) required.include(plan.stages.get(index));
+                if (!completedStages[index] && !runningStages.containsKey(index)
+                        && !staged.contains(index) && plan.stages.get(index) != targetStage)
+                    required.include(plan.stages.get(index));
             }
         }
         var keep = new java.util.HashSet<>(EmptyDrainContainerPolicy.computeProtectedDrainContainerKeys(required.hasFluidWork,
@@ -305,6 +431,55 @@ final class JobReservations {
         return keep;
     }
 
+    /** Whole stacks are moved on deposit, so exclude every slot with a positive allocation. */
+    Set<Integer> drainSlots(Minecraft mc, ProductionPlan.PlannedStage target) {
+        var empties = new LinkedHashMap<ItemKey, Integer>();
+        for (var run : runningStages.values())
+            StageSupplies.fillContainers(run).forEach((key, count) -> empties.merge(key, count, StageSupplies::add));
+        if (empties.isEmpty() && staged.isEmpty() && (target == null || !target.recipe.hasTankOutput())
+                && runningStages.values().stream().noneMatch(run -> run.drainSupply.pending()
+                        || run.stage.recipe.hasTankOutput() || run.hasFluidReturns())) return Set.of();
+        var cargo = FluidContainers.cargo(mc, playerReservationsForStage(target));
+        var inventory = mc.thePlayer.inventory.mainInventory;
+        for (int slot = 0; !empties.isEmpty() && slot < ProductionInventory.limit(inventory); slot++) {
+            var stack = inventory[slot];
+            if (stack == null || stack.stackSize <= 0) continue;
+            int taken = FluidContainerReservationPolicy.consumeMatchingReservation(
+                    empties, ItemKeyAdapter.fromStack(stack), ProductionInventory.usable(stack));
+            if (taken > 0) cargo.reserve(slot, taken);
+        }
+        for (var run : runningStages.values()) {
+            var demand = FluidContainers.drainDemand(run.stage, run.collectedOutput);
+            if (run.borrowedMb > 0 && run.borrowedFluid != null)
+                demand.merge(ItemKey.fluid(run.borrowedFluid), run.borrowedMb, StageSupplies::add);
+            // 两个双向仓的余液需要分开抽取，清包时也不能合并成一只罐的容量。
+            boolean resupplyCovered = false;
+            if (run.hatchReturns.pending() && run.canTopUpSplitOxygen("oxygen")) {
+                var bag = mc.thePlayer.inventory.mainInventory;
+                for (var port : run.hatchReturns.ports()) {
+                    int due = run.hatchReturns.at(port).getOrDefault("oxygen", 0);
+                    if (due <= 0) continue;
+                    var original = run.partialHatchCarriers.get(port);
+                    cargo.allocate(Map.of(ItemKey.fluid("oxygen"), due), slot ->
+                            ItemKeyAdapter.isEmptyFluidContainer(bag[slot])
+                                    || original != null && ItemStack.areItemStacksEqual(bag[slot], original)
+                                    || run.reclaimedOxygenTank != null && ItemStack.areItemStacksEqual(bag[slot], run.reclaimedOxygenTank));
+                    if (!run.drainSupply.previous() && port.equals(run.drainSupply.port())) resupplyCovered = true;
+                }
+            }
+            if (!resupplyCovered) run.drainSupply.reserve(cargo, demand);
+            cargo.allocate(demand);
+        }
+        for (int index : staged) {
+            if (!completedStages[index] && !runningStages.containsKey(index)
+                    && (target == null || target.stageIndex != index))
+                cargo.allocate(FluidContainers.drainDemand(plan.stages.get(index), 0));
+        }
+        if (target != null && !runningStages.containsKey(target.stageIndex))
+            cargo.allocate(FluidContainers.drainDemand(target, 0));
+        return cargo.reserved().keySet();
+    }
+
     private static final class DrainRequirements {
         boolean hasFluidWork;
         boolean allowStandardCells;
@@ -313,7 +488,7 @@ final class JobReservations {
         void include(ProductionPlan.PlannedStage stage) {
             if (stage == null) return;
             boolean consumesFluid = FluidContainers.stageConsumesFluid(stage);
-            boolean producesFluid = stage.recipe.producesFluid();
+            boolean producesFluid = stage.recipe.hasTankOutput();
             hasFluidWork |= consumesFluid || producesFluid;
             if (producesFluid && FluidContainers.isStageOutputFluidThousandMultiple(stage.recipe)) {
                 allowStandardCells = true;

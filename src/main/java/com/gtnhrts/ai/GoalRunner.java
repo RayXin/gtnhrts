@@ -8,7 +8,7 @@ import com.gtnhrts.building.projection.GhostProjection;
 import com.gtnhrts.features.survival.SupplyTrip;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
-import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.SurplusDeposit;
 import com.gtnhrts.production.execution.actions.IExecutionStep;

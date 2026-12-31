@@ -10,6 +10,7 @@ import com.gtnhrts.features.mining.math.GtnhOreSimMath;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.BiomeObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.DungeonObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.GtnhVeinObs;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations.OilSpringObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureObs;
 import com.gtnhrts.features.mining.seedcracker.SeedObservations.StructureType;
 import gregtech.api.interfaces.IOreMaterial;
@@ -129,6 +130,26 @@ public final class WorldFeatureScanner {
     synchronized NaturalSurvey.Prepared naturalSamples() { return natural.prepare(); }
     public synchronized int originOres() { return natural.prepare().ores().originCount(); }
     public synchronized int rockSamples() { return natural.rockCount(); }
+    public synchronized List<OilSpringObs> getOilSprings() { return natural.springs(); }
+    public synchronized List<BlockPos3> surfaceOil() { return natural.surfaceOil(); }
+    public synchronized Block oilBlock() { return natural.oilBlock(); }
+
+    /** 找油只读已加载区块的高度图，不改完整地质扫描的进度或开关。 */
+    public synchronized boolean scanSurfaceOil(World world, int cx, int cz) {
+        if (lastDimId != 0 || world == null || world.provider == null || world.provider.dimensionId != lastDimId
+                || natural.oilBlock() == null || world.getChunkProvider() == null
+                || !world.getChunkProvider().chunkExists(cx, cz)) return false;
+        Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
+        if (chunk == null || !chunk.isChunkLoaded || chunk.isEmpty()) return false;
+        if (natural.observeOil(world, chunk)) surveyRevision++;
+        return true;
+    }
+
+    public synchronized boolean removeOilSpring(OilSpringObs spring) {
+        if (!natural.removeSpring(spring)) return false;
+        surveyRevision++;
+        return true;
+    }
     public synchronized boolean supportsSmallOres() { return lastDimId == 0 && natural.supportsOres(); }
     private final Set<DungeonObs> dungeons = new LinkedHashSet<>();
 

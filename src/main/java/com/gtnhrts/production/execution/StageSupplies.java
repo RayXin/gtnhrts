@@ -5,7 +5,6 @@ import com.gtnhrts.production.execution.actions.CauldronWashAction;
 import com.gtnhrts.production.execution.actions.MachineProcessAction;
 import com.gtnhrts.production.execution.actions.MultiblockProcessAction;
 import com.gtnhrts.production.lines.ProductionLineStore;
-import com.gtnhrts.production.recipe.InGameRecipeSource.CokeOvenBucketPolicy;
 import com.gtnhrts.production.recipe.GtCraftTools;
 import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
@@ -84,14 +83,24 @@ final class StageSupplies {
         return missing;
     }
 
+    /** 随身扳手可以兜底，但不能抵掉从仓库借一把的请求。已经借到或刚做出的工具优先复用。 */
+    static boolean preferBorrowed(ProductionPlan.PlannedStage stage, ItemKey tool, int carried, int personal) {
+        return carried > 0 && carried <= personal && !stage.consumedInputs.containsKey(tool)
+                && GtCraftTools.reusableSlot(stage.recipe, tool);
+    }
+
     /** 只收窄本次取料的候选副本。单仓耐久都不够时允许按原路线跨仓补齐。 */
     static void preferUsableTools(Map<BlockPos3, Map<ItemKey, Integer>> sources, Map<ItemKey, Integer> missing,
                                   ProductionPlan.PlannedStage stage) {
         if (stage == null || stage.requiredTools.isEmpty()
                 || !(stage.recipe.isCraftingRecipe() || stage.recipe.isTreeFarm())) return;
         for (ItemKey tool : stage.requiredTools) {
-            if (GtCraftTools.reusableSlot(stage.recipe, tool)) continue;
             if (!missing.containsKey(tool) || stage.consumedInputs.containsKey(tool)) continue;
+            if (GtCraftTools.reusableSlot(stage.recipe, tool)) {
+                for (var items : sources.values()) items.keySet().removeIf(key ->
+                        key.remainingCraftUses == 0 && key.matches(tool) && !stage.consumedInputs.containsKey(key));
+                continue;
+            }
             boolean knownFit = sources.values().stream().anyMatch(items -> items.entrySet().stream()
                     .anyMatch(entry -> entry.getValue() > 0 && entry.getKey().matches(tool)
                             && entry.getKey().remainingCraftUses >= stage.batches));
@@ -146,48 +155,68 @@ final class StageSupplies {
         return out;
     }
 
-    Map<ItemKey, Integer> forCollection(Minecraft mc, ActiveMachineRun run, Map<ItemKey, Integer> inventory) {
+    static Map<ItemKey, Integer> carriedTopUp(ActiveMachineRun run) {
         Map<ItemKey, Integer> pending = new LinkedHashMap<>();
         for (var req : topUpRequirements(run).entrySet()) {
             pending.put(req.getKey(), FluidContainers.waterCarryRequirement(run.stage, req.getKey(), req.getValue(), run));
         }
-        Map<ItemKey, Integer> deficits = deficits(inventory, pending,
-                run.usesMachineIo() && !run.needsDirectInputs() ? Collections.emptyList() : run.catalystsToLoad, run.stage.recipe.isTreeFarm() ? 1 : 0);
+        return pending;
+    }
+
+    static Map<ItemKey, Integer> topUpGaps(ActiveMachineRun run, Map<ItemKey, Integer> inventory,
+                                               Map<ItemKey, Integer> pending) {
+        return deficits(inventory, pending, run.usesMachineIo() && !run.needsDirectInputs()
+                ? Collections.emptyList() : run.catalystsToLoad, run.stage.recipe.isTreeFarm() ? 1 : 0);
+    }
+
+    // 空单元不投进反应釜。投齐原料后，取料和腾格仍要按尚未灌装的数量共用同一份需求。
+    static Map<ItemKey, Integer> fillContainers(ActiveMachineRun run) {
+        int left = run.stage.expectedOutputCount - run.collectedOutput;
+        if (left <= 0 || !run.stage.recipe.drainsOutputTank()) return Map.of();
+        var required = run.stage.recipe.inventoryOnlyContainer();
+        var containers = new LinkedHashMap<ItemKey, Integer>();
+        for (var key : run.stage.consumedInputs.keySet()) {
+            if (key.isFluid() || key.isSmelteryFluid()) continue;
+            if (required != null && !required.accepts(key)) continue;
+            var probe = ItemKeyAdapter.toStack(key);
+            if (probe != null && ItemKeyAdapter.isEmptyFluidContainer(probe))
+                containers.put(key, Math.min(16, left));
+        }
+        return containers;
+    }
+
+    Map<ItemKey, Integer> forCollection(Minecraft mc, ActiveMachineRun run, Map<ItemKey, Integer> inventory) {
+        var pending = carriedTopUp(run);
+        var deficits = topUpGaps(run, inventory, pending);
         // 余液按已经确认的实际多投量准备，恰好投了 18 L 的容器不需要再去找两只空单元。
-        boolean needsResidualReclaimCell = run.hasFluidReturns();
+        // 分仓补氧可重复使用同一只罐，回收时再按实际余量和容器补给。
+        boolean needsResidualReclaimCell = run.hasFluidReturns() && !run.canTopUpSplitOxygen("oxygen");
         boolean stalledMultiblockWithOutputHatches = !run.usesMachineIo() && run.isMultiblock()
                 && run.emptyCollectVisits >= 1
                 && run.assignedStation != null
                 && !run.assignedStation.outputHatches.isEmpty();
-        // 若为焦炉桶装杂酚油配方，在前往收取焦炭/杂酚油前自动按剩余桶数补取空铁桶或粘土桶
-        if (CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(run.stage.recipe.recipeId)) {
-            int remBuckets = Math.max(0, run.stage.expectedOutputCount - run.collectedOutput);
-            if (remBuckets > 0) {
-                for (Map.Entry<ItemKey, Integer> e : run.stage.consumedInputs.entrySet()) {
-                    ItemStack probe = ItemKeyAdapter.toStack(e.getKey());
-                    if (probe != null && ItemKeyAdapter.isEmptyFluidContainer(probe)) {
-                        int wantEmpty = Math.min(16, remBuckets);
-                        int haveEmpty = StorageCapacity.countMatching(inventory, e.getKey());
-                        if (haveEmpty < wantEmpty) {
-                            deficits.putIfAbsent(e.getKey(), wantEmpty - haveEmpty);
-                        }
-                    }
-                }
-            }
-        }
-        if (run.stage.recipe.producesFluid() || needsResidualReclaimCell || stalledMultiblockWithOutputHatches) {
-            int wantCells = run.stage.recipe.producesFluid()
+        fillContainers(run).forEach((key, count) -> {
+            int missing = count - StorageCapacity.countMatching(inventory, key);
+            if (missing > 0) deficits.merge(key, missing, Math::max);
+        });
+        if (run.stage.recipe.hasTankOutput() || needsResidualReclaimCell || stalledMultiblockWithOutputHatches) {
+            int wantCells = run.stage.recipe.hasTankOutput()
                     ? FluidContainers.drainCellTarget(run.stage, run.collectedOutput, true) : 1;
+            if (!needsResidualReclaimCell && !stalledMultiblockWithOutputHatches)
+                wantCells -= FluidContainers.returningCells(mc, pending);
             boolean allowStandardCells = !needsResidualReclaimCell
-                    && run.stage.recipe.producesFluid()
+                    && run.stage.recipe.hasTankOutput()
                     && (FluidContainers.isStageOutputFluidThousandMultiple(run.stage.recipe)
                     || ("railcraft:coke_oven".equals(run.stage.recipe.machineId) && run.stage.recipe.primaryOutput.isFluid()
                         && run.stage.expectedOutputCount - run.collectedOutput >= 1000));
             boolean allowBuckets = allowStandardCells
                     && !FluidContainers.stageConsumesFluid(run.stage)
                     && FluidContainers.canAnyBucketAcceptStageOutputFluids(run.stage.recipe);
-            FluidContainers.addEmptyFluidContainerDeficits(mc, deficits, wantCells,
-                    allowStandardCells && FluidContainers.acceptsStandardCell(run.stage.recipe), allowBuckets);
+            if (needsResidualReclaimCell || !FluidContainers.planLargeDrain(mc, run.stage, run.collectedOutput,
+                    deficits, reservations)) {
+                FluidContainers.addEmptyFluidContainerDeficits(mc, deficits, wantCells,
+                        allowStandardCells && FluidContainers.acceptsStandardCell(run.stage.recipe), allowBuckets, reservations.reservedSolidItems());
+            }
         }
         // 不以熄火推断缺燃料，正常烧完也会熄火。开窗确认后只给本炉尚未烧完的原料备燃料。
         if (run.assignedStation != null && run.assignedStation.type == StationType.VANILLA_FURNACE
@@ -197,6 +226,7 @@ final class StageSupplies {
             addVanillaFurnaceFuelDeficits(mc, deficits, run.assignedStation,
                     Math.min(remBatches, run.unlitFurnaceInputs), run.stage, run.remainingItemsToLoad, true);
         }
+        ProductionRecorder.observe(r -> r.supplies(run.stage.stageIndex, deficits));
         return deficits;
     }
 
@@ -207,15 +237,7 @@ final class StageSupplies {
         // 派发需要维护检修的 GT 多方块机器时，严格优先提取可重复使用的
         // GT 维护工具箱 / IC2 工具箱；仅当仓储中没有工具箱时才回退提取胶带（Duct Tape）。
         if (stage.station != null && stage.station.type == StationType.GT_MULTIBLOCK && mc.theWorld != null) {
-            BlockPos3 maintPos = stage.station.getMaintenanceHatchPos();
-            if (maintPos != null
-                    && GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, stage.station.pos, maintPos)
-                    && MultiblockProcessAction.findDuctTapeOrToolboxSlot(mc) < 0) {
-                ItemKey gtToolbox = ItemKey.of("gregtech:gt.Item_Toolbox", ItemKey.WILDCARD_META, "GT Maintenance Toolbox");
-                ItemKey ic2Toolbox = ItemKey.of("IC2:itemToolbox", ItemKey.WILDCARD_META, "IC2 Toolbox");
-                ItemKey ductTape = ItemKey.of("gregtech:gt.metaitem.01", 32764, "Duct Tape");
-                addFirstAvailable(deficits, gtToolbox, ic2Toolbox, ductTape);
-            }
+            addMaintenance(mc, stage.station, deficits, null);
             // 若多方块机器处于停机状态（红灯，例如更换仓室/线圈后），且玩家的软锤
             // 被收纳在工具箱内或已卸回仓储，则自动从仓储提取一把软锤（Soft Mallet）。
             if (GtMachineInspector.isMultiblockWorkDisabled(mc.theWorld, stage.station.pos)
@@ -242,9 +264,32 @@ final class StageSupplies {
             }
         }
 
-        // 原版熔炉燃料补充（焦煤 / 煤炭 / 烈焰棒 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算）
+        // 原版熔炉燃料补充（焦煤 / 煤炭 / 木炭 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算）
         if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
             addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage, stage.consumedInputs, false);
+        }
+    }
+
+    /** 电力高炉尚能工作时只顺路带工具，不让维修材料占用刚需取料名额。 */
+    static void addMaintenance(Minecraft mc, WorldStation station, Map<ItemKey, Integer> items,
+                               Map<ItemKey, Integer> optionalStock) {
+        var hatch = station.getMaintenanceHatchPos();
+        if (hatch == null || !GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, station.pos, hatch)
+                || MultiblockProcessAction.findDuctTapeOrToolboxSlot(mc) >= 0) return;
+        if (station.blast != null) {
+            var errors = GtMachineInspector.controllerErrors(mc.theWorld, station.pos, System.nanoTime() - 5_000_000_000L);
+            int mask = com.gtnhrts.world.ControllerStatus.MAINTENANCE_ERRORS;
+            boolean optional = errors == null || (errors & mask) != mask;
+            if (optional != (optionalStock != null)) return;
+        } else if (optionalStock != null) return;
+        ItemKey[] tools = {ItemKey.of("gregtech:gt.Item_Toolbox", ItemKey.WILDCARD_META, "GT Maintenance Toolbox"),
+                ItemKey.of("IC2:itemToolbox", ItemKey.WILDCARD_META, "IC2 Toolbox"),
+                ItemKey.of("gregtech:gt.metaitem.01", 32764, "Duct Tape")};
+        if (optionalStock == null) addFirstAvailable(items, tools);
+        else for (var tool : tools) {
+            if (StorageCapacity.countMatching(optionalStock, tool) <= 0) continue;
+            items.putIfAbsent(tool, 1);
+            break;
         }
     }
 
@@ -283,8 +328,11 @@ final class StageSupplies {
                 loadedBurnPerItem = TileEntityFurnace.getItemBurnTime(slot1);
             }
         }
-        return MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(
+        int deficitBurn = MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(
                 remainingSmelts, stage.recipe.durationTicks, activeBurnTicks, loadedCount, loadedBurnPerItem);
+        int observedBurn = activeBurnTicks, observedCount = loadedCount, observedPerItem = loadedBurnPerItem;
+        ProductionRecorder.observe(r -> r.fuel(stage.stageIndex, remainingSmelts, observedBurn, observedCount, observedPerItem, deficitBurn));
+        return deficitBurn;
     }
 
     /** An item can only burn in one furnace. Round up each oven independently and spend each stack once. */
@@ -365,7 +413,6 @@ final class StageSupplies {
                 ItemKey.of("Railcraft:fuel.coke", 0, "Coal Coke"),
                 ItemKey.of("gregtech:gt.metaitem.01", 32539, "Coal Coke"),
                 ItemKey.of("minecraft:coal", ItemKey.WILDCARD_META, "Coal"),
-                ItemKey.of("minecraft:blaze_rod", 0, "Blaze Rod"),
                 ItemKey.of("minecraft:log", ItemKey.WILDCARD_META, "Wood"),
                 ItemKey.of("minecraft:log2", ItemKey.WILDCARD_META, "Wood"),
                 ItemKey.of("minecraft:planks", ItemKey.WILDCARD_META, "Planks")

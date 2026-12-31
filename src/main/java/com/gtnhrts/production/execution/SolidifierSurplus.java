@@ -17,7 +17,7 @@ import java.util.function.Predicate;
  * 只能抵扣本单相同配方尚未开工的部分，不能在下一批再次要求这份熔液。
  */
 final class SolidifierSurplus {
-    private record Form(String recipe, ItemKey output, ItemKey fluid, int perItem, List<ItemKey> tools) {}
+    private record Form(String recipe, ItemKey output, ItemKey fluid, int perItem, int circuit, List<ItemKey> tools) {}
 
     private final Map<Form, Integer> extra = new HashMap<>();
 
@@ -28,11 +28,11 @@ final class SolidifierSurplus {
                 || recipe.primaryOutput.isFluid() || recipe.primaryOutputCount != 1
                 || recipe.outputChance < 10000 || !recipe.extraOutputs.isEmpty()
                 || stage.batches <= 0 || stage.batches != stage.expectedOutputCount
-                || stage.consumedInputs.size() != 1 || stage.requiredTools.isEmpty()) return null;
+                || stage.consumedInputs.size() != 1) return null;
         var input = stage.consumedInputs.entrySet().iterator().next();
         if (!input.getKey().isFluid() || input.getValue() <= 0 || input.getValue() % stage.batches != 0) return null;
         return new Form(recipe.recipeId, recipe.primaryOutput, input.getKey(),
-                input.getValue() / stage.batches, stage.requiredTools);
+                input.getValue() / stage.batches, recipe.requiredCircuit, stage.requiredTools);
     }
 
     void record(ActiveMachineRun run) {
@@ -44,7 +44,7 @@ final class SolidifierSurplus {
         // 以实际投液量为上限，避免把背包原有库存或机器常驻供液算作本单多做的数量。
         int funded = run.getPouredInputFluidMb(form.fluid().getFluidName()) / form.perItem();
         // 机内几升底液也可能凑够额外一炉。只有收货数与扣液量同时核实才能计入。
-        int surplus = run.extraCastConfirmed ? 1 : Math.min(run.collectedOutput, funded) - expected;
+        int surplus = run.extraCastItems() > 0 ? run.extraCastItems() : Math.min(run.collectedOutput, funded) - expected;
         if (surplus > 0) extra.merge(form, surplus, Integer::sum);
     }
 
