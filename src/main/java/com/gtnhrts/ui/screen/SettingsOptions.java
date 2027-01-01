@@ -10,7 +10,6 @@ import com.gtnhrts.navigation.FlightSafety;
 import com.gtnhrts.navigation.MovementStrategy;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.recipe.GtCraftTools;
-import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.core.settings.SettingsId;
 import com.gtnhrts.ui.core.settings.SettingsSectionId;
@@ -212,34 +211,9 @@ final class SettingsOptions {
     }
 
     private static void containers(SettingsRows r) {
-        var modes = java.util.List.of("AUTO", "UFC", "METAL", "TANK");
-        String selected = RtsConfig.preferredFluidContainer;
-        String note = SettingsRows.hint(PREFERRED_FLUID_CONTAINER);
-        if (!modes.contains(selected)) note = selected + " · " + note;
-        r.choice(PREFERRED_FLUID_CONTAINER, note,
-                new String[]{zhEn("自动", "Auto"), zhEn("通用单元", "UFC"),
-                    zhEn("金属大单元", "Metal"), zhEn("储罐", "Tank")},
-                modes.indexOf(selected), 0, index -> {
-                    RtsConfig.preferredFluidContainer = modes.get(index);
-                    RtsConfig.save();
-                });
-        var mc = Minecraft.getMinecraft();
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return;
-        var seen = new java.util.HashSet<String>();
-        for (var stack : mc.thePlayer.inventory.mainInventory) {
-            if (stack == null || !ItemKeyAdapter.canSupplyMachineFluid(stack)
-                    || !ItemKeyAdapter.isEmptyFluidContainer(stack) && !ItemKeyAdapter.isBulkFluidCarrier(stack)) continue;
-            String id = ItemKeyAdapter.getCachedRegistryId(stack.getItem());
-            if (id == null) continue;
-            String model = id + "@" + stack.getItemDamage();
-            if (!seen.add(model) || !model.equals(RtsConfig.normalizeFluidContainer(model))) continue;
-            r.link(PREFERRED_FLUID_CONTAINER, stack.getDisplayName(), model,
-                    selected.equals(model) ? zhEn("已选", "Selected") : zhEn("从背包选择", "Use from bag"), () -> {
-                        RtsConfig.preferredFluidContainer = model;
-                        RtsConfig.save();
-                        r.owner.changed();
-                    });
-        }
+        r.link(PREFERRED_FLUID_CONTAINER, zhEn("管理", "Manage"), r.owner::openCarriers);
+        if (r.query.isEmpty() && (RtsConfig.fluidCarrierOrder.customized()
+                || !"AUTO".equals(RtsConfig.preferredFluidContainer))) r.defaults.add(ItemPriorityPage::reset);
     }
 
     private static void crafting(SettingsRows r, Consumer<String> toast) {
@@ -257,6 +231,8 @@ final class SettingsOptions {
                     com.gtnhrts.api.ui.CraftingUiApi.get().requestQueuePreview();
                 });
         containers(r);
+        r.link(BACKPACKS, zhEn("管理", "Manage"), r.owner::openBackpacks);
+        if (r.query.isEmpty() && RtsConfig.backpacks.order.customized()) r.defaults.add(ItemPriorityPage::resetBackpacks);
         r.heading(zhEn("生产记录", "Production logs"));
         r.toggle(PRODUCTION_RECORDER, true,
                 () -> RtsConfig.productionRecorderEnabled,

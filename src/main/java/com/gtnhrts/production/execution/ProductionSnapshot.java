@@ -175,6 +175,60 @@ final class ProductionSnapshot {
         return Collections.unmodifiableMap(slots);
     }
 
+    private static Map<String, Integer> observed(List<com.gtnhrts.world.MachineReading.Content> values) {
+        if (values.isEmpty()) return null;
+        var items = new LinkedHashMap<ItemKey, Integer>();
+        for (var value : values) items.merge(value.key(), value.amount(), StageSupplies::add);
+        return amounts(items);
+    }
+
+    static Object observation(ActiveMachineRun run) {
+        var sample = run.reading();
+        var station = run.assignedStation;
+        var observations = com.gtnhrts.world.WorkshopObservations.get();
+        if (sample == null && station != null) sample = observations.sample(station);
+        var data = sample == null ? null : sample.current();
+        var work = data == null ? null : data.work();
+        var ports = new ArrayList<Object>();
+        for (boolean output : List.of(false, true)) {
+            for (var bay : run.bays(output, run.hudSince())) {
+                var stock = bay.stock();
+                ports.add(fields("pos", pos(bay.pos()), "input", !output,
+                        "waila", observations.response(bay.pos()),
+                        "source", stock == null ? null : stock.source(),
+                        "observedMs", stock == null ? null : stock.observedMs(),
+                        "complete", stock == null ? null : stock.complete(),
+                        "slots", bay.size().slots(), "tankMb", bay.size().tankMb(),
+                        "largestStack", bay.size().largestStack(),
+                        "visible", stock == null ? null : observed(stock.entries())));
+            }
+        }
+        var space = run.outputSpace(System.currentTimeMillis());
+        var controllers = new ArrayList<Object>();
+        if (station != null) for (var member : run.parallel == null ? List.of(station) : run.parallel.members) {
+            var p = member.getTelemetryPos();
+            var reading = observations.sample(member);
+            controllers.add(fields("pos", pos(p), "waila", observations.response(p),
+                    "progress", reading == null ? null : reading.current().work().progress(),
+                    "total", reading == null ? null : reading.current().work().total()));
+        }
+        return fields("source", data == null ? "UNKNOWN" : data.source().name(),
+                "controllers", controllers,
+                "observedMs", data == null ? null : data.observedMs(), "conflict", sample == null ? null : sample.conflict(),
+                "progress", work == null ? null : work.progress(), "total", work == null ? null : work.total(),
+                "active", work == null ? null : work.active(), "allowed", work == null ? null : work.allowed(),
+                "stuttering", work == null ? null : work.stuttering(), "outputBlocked", work == null ? null : work.outputBlocked(),
+                "ventBlocked", work == null ? null : work.ventBlocked(), "incomplete", data == null || data.structure() == null ? null : data.structure().incomplete(),
+                "cycleExpected", data == null ? null : observed(data.expected()),
+                "inputSlots", data == null ? null : observed(data.inputs()),
+                "outputSlots", data == null ? null : observed(data.outputs()),
+                "ports", ports.isEmpty() ? null : List.copyOf(ports),
+                "outputBatches", space.measured() ? space.batches() : null,
+                "freeBatches", space.freeBatches() == Integer.MAX_VALUE ? null : space.freeBatches(),
+                "pickupTick", run.pickup.due() < 0 ? null : run.pickup.due(), "pickupReason", run.pickup.reason(),
+                "received", run.collectedOutput, "due", run.expectedHarvest());
+    }
+
     static Object machine(ActiveMachineRun run) {
         return fields("stage", run.stage.stageIndex, "station", station(run.assignedStation),
                 "loaded", run.loadedOnce, "startedTick", run.loadedAtTick, "received", run.collectedOutput,

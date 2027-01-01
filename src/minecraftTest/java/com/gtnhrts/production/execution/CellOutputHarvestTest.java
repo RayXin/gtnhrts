@@ -4,6 +4,7 @@ import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.cleanroommc.modularui.value.sync.BooleanSyncValue;
 import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
+import com.gtnhrts.building.projection.BlueprintMachineConfig.InitialSync;
 import com.gtnhrts.interaction.click.ClickReceipts;
 import com.gtnhrts.interaction.window.ChestWindowSync;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
@@ -23,6 +24,7 @@ import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.RemoteMteGuiProbe;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageCacheStore;
@@ -42,6 +44,7 @@ import net.minecraft.client.multiplayer.PlayerControllerMP;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.item.Item;
@@ -89,6 +92,7 @@ class CellOutputHarvestTest {
     private final MockedStatic<ItemKeyAdapter> items = mockStatic(ItemKeyAdapter.class, CALLS_REAL_METHODS);
     private final MockedStatic<HeadlessContainerHelper> windows = mockStatic(HeadlessContainerHelper.class);
     private MockedConstruction<WalkAndOpenAction> walks;
+    private MockedConstruction<RemoteMteGuiProbe.Read> reads;
     private boolean export = true;
     private short tx;
 
@@ -133,6 +137,8 @@ class CellOutputHarvestTest {
         var stations = mock(StationRegistry.class);
         registry.when(StationRegistry::get).thenReturn(stations);
         when(stations.collectPlayerInventoryStock(player)).thenCallRealMethod();
+        when(stations.storageEvidence(BOX)).thenAnswer(c -> new StationRegistry.StorageEvidence(
+                StationRegistry.Confidence.CONFIRMED, "LOCAL", System.currentTimeMillis(), true));
         when(stations.getRecoveryStation(POS)).thenReturn(station);
         when(stations.getStationAt(POS)).thenReturn(station);
         access.when(StorageAccessConfig::get).thenReturn(rules);
@@ -144,6 +150,27 @@ class CellOutputHarvestTest {
         var link = mock(NetHandlerPlayClient.class);
         when(mc.getNetHandler()).thenReturn(link);
         loadMachine(tile);
+        when(stations.getEffectiveStoredCountInOrPairedChest(eq(mc.theWorld), eq(BOX), any())).thenAnswer(c -> {
+            ItemKey wanted = c.getArgument(2);
+            var contents = new java.util.HashMap<ItemKey, Integer>();
+            for (int slot = 0; slot < box.getSizeInventory(); slot++) {
+                var stack = box.getStackInSlot(slot);
+                if (stack != null) StationRegistry.addStackAndContainedFluid(contents, stack, stack.stackSize);
+            }
+            return contents.getOrDefault(wanted, 0);
+        });
+        reads = mockConstruction(RemoteMteGuiProbe.Read.class, (read, context) -> {
+            if (!POS.equals(context.arguments().get(0))
+                    || !java.util.Arrays.asList((String[]) context.arguments().get(1)).contains("itemAutoOutput")) return;
+            when(read.pending(eq(mc), notNull())).thenAnswer(call -> {
+                java.util.function.BiConsumer<InitialSync, Container> receive = call.getArgument(1);
+                var sync = mock(InitialSync.class);
+                var window = machineWindow();
+                when(sync.received(window, "itemAutoOutput")).thenReturn(export);
+                receive.accept(sync, window);
+                return false;
+            });
+        });
         gt.when(() -> GtMachineInspector.candidateOutputBoxes(mc.theWorld, POS)).thenReturn(List.of(BOX));
         gt.when(() -> GtMachineInspector.autoOutputBoxes(mc.theWorld, POS, true)).thenReturn(List.of(BOX));
         windows.when(() -> HeadlessContainerHelper.getOpenServerContainer(mc)).thenAnswer(c -> player.openContainer);
@@ -194,6 +221,7 @@ class CellOutputHarvestTest {
     @AfterEach void finish() {
         ClickReceipts.leaveDispatch();
         receipts.reset();
+        reads.close();
         walks.close();
         windows.close();
         items.close();
@@ -267,13 +295,13 @@ class CellOutputHarvestTest {
         box.setInventorySlotContents(0, cells(1, 32000));
         box.setInventorySlotContents(1, cells(2, 1000));
         var run = sample(plan());
-        assertEquals(List.of(POS, BOX, POS), visits);
         assertEquals(2, run.outputBoxes.get(BOX).initialCount());
+        assertEquals(List.of(BOX, POS), visits);
         machine.setInventorySlotContents(1, cells(3, 1000));
         box.setInventorySlotContents(1, cells(7, 1000));
         finishVisit(collect(run));
         assertEquals(8000, run.collectedOutput, visits::toString);
-        assertEquals(List.of(POS, BOX, POS, POS, BOX), visits);
+        assertEquals(List.of(BOX, POS, POS, BOX), visits);
         assertEquals(13, bag.mainInventory[9].stackSize);
         assertEquals(2, box.getStackInSlot(1).stackSize);
         assertEquals(32000, cellAmount(box.getStackInSlot(0)));
@@ -340,6 +368,8 @@ class CellOutputHarvestTest {
     @ParameterizedTest @ValueSource(booleans = {true, false})
     void refillAndWindowLossCreditOnlyTheAcceptedStack(boolean closeBeforePoll) {
         var run = sample(plan());
+        assertEquals(0, run.outputBoxes.get(BOX).initialCount());
+        assertEquals(List.of(POS), visits);
         box.setInventorySlotContents(1, cells(8, 1000));
         var action = collect(run);
         for (int t = 0; t < 50 && bag.mainInventory[9] == null; t++) {
@@ -407,7 +437,7 @@ class CellOutputHarvestTest {
         box.setInventorySlotContents(1, cells(3, 1000));
         var load = new ProductionLineAction(run, run.boundLine, ProductionLineAction.Mode.LOAD_ONLY);
         for (int t = 0; t < 30 && !run.outputBoxesChecked; t++) tick(load);
-        assertEquals(List.of(POS, BOX), visits);
+        assertEquals(List.of(BOX), visits);
         assertEquals(3, run.outputBoxes.get(BOX).initialCount());
         assertEquals(0, tx);
     }

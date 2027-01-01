@@ -160,6 +160,12 @@ class HarnessIntegrationTest {
                         receipts.cursorApplied(link,window);
                     }
                     var state=receipts.poll(link,window,0);
+                    if (state==ClickReceipts.Outcome.UNKNOWN) {
+                        assertEquals("missing",modeName);
+                        manager.onClientTick(new TickEvent.ClientTickEvent(TickEvent.Phase.START));
+                        assertNull(manager.harnessOwner());
+                        continue;
+                    }
                     if (state==ClickReceipts.Outcome.REJECTED) {
                         assertTrue(manager.recoverHeldItem(mc,receipts,"refused"));
                         continue;
@@ -178,6 +184,17 @@ class HarnessIntegrationTest {
             String output=new String(child.getInputStream().readAllBytes(),StandardCharsets.UTF_8);
             System.out.println(output);
             var results=new JsonParser().parse(output).getAsJsonObject().getAsJsonArray("results");
+            if (modeName.equals("missing")) {
+                // 整窗和光标同步不能替代最后一笔交易回执，重复请求不得再次搬运。
+                assertEquals(1,child.exitValue(),output);
+                assertEquals(1,results.size(),output);
+                assertEquals("interrupted",results.get(0).getAsJsonObject().get("code").getAsString(),output);
+                assertEquals(4,inv.mainInventory[11].stackSize);
+                assertEquals(2,inv.mainInventory[12].stackSize);
+                assertNull(inv.getItemStack());
+                assertEquals(4,clicks.get());
+                return;
+            }
             if (modeName.equals("refused")) {
                 assertEquals(1,child.exitValue(),output);
                 assertEquals(1,results.size());
@@ -206,7 +223,6 @@ class HarnessIntegrationTest {
             assertNull(inv.getItemStack());
             assertEquals(4,clicks.get());
 
-            if (!modeName.equals("normal")) return;
             // 同一套背包，回到 6 件的起点，用逐步工具调用取得相同证据。
             inv.mainInventory[11].stackSize=6;
             inv.mainInventory[12]=null;

@@ -11,7 +11,9 @@ import com.gtnhrts.production.recipe.ProductionPlan.PlannedStage;
 import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.MachineReading;
 import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorkshopObservations;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
@@ -52,7 +54,7 @@ class BlastWalkTest {
     @ParameterizedTest
     @EnumSource(Visit.class)
     void productionCheck(Visit visit) {
-        boolean checkFluid = visit == Visit.OUTLET;
+        boolean checkFluid = visit != Visit.CONTROLLER;
         var furnace = WorldStation.gtMultiblock(CONTROL, "gt.recipe.blastfurnace", "EBF",
                 3, 1000, 2801, false, List.of(), List.of(INPUT), List.of(INPUT.offset(-1, 0, 0)),
                 List.of(), List.of(OUTLET));
@@ -93,17 +95,32 @@ class BlastWalkTest {
              var config = mockStatic(StorageAccessConfig.class);
              var gt = mockStatic(GtMachineInspector.class);
              var bridge = mockStatic(UnifiedStorageBridge.class);
+             var observations = mockStatic(WorkshopObservations.class);
              var windows = mockStatic(HeadlessContainerHelper.class)) {
+            var samples = mock(WorkshopObservations.class);
+            observations.when(WorkshopObservations::get).thenReturn(samples);
+            when(samples.contents(OUTLET)).thenAnswer(c -> new WorkshopObservations.Contents("GT",
+                    System.currentTimeMillis(), List.of(new MachineReading.Content(output, 1000, 8000)), true, null));
             engine.when(NavigationEngine::get).thenReturn(nav);
             when(nav.canUseFlightVantages(mc)).thenReturn(visit == Visit.FLIGHT);
             config.when(StorageAccessConfig::get).thenReturn(access);
             when(access.canOperateDirectly(furnace)).thenReturn(true);
+            when(access.isPublicStationPermitted(eq(furnace), any())).thenReturn(true);
+            gt.when(() -> GtMachineInspector.controllerRecipeReady(mc.theWorld, CONTROL, recipe)).thenReturn(true);
             gt.when(() -> GtMachineInspector.bindingLive(mc.theWorld, CONTROL)).thenReturn(true);
+            if (visit == Visit.CONTROLLER) {
+                for (int i = 0; i < 15 && run.priorRecipeReports.isEmpty(); i++)
+                    assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
+                assertTrue(run.priorRecipeReports.containsKey(CONTROL));
+                verify(nav, never()).setGoalAndPath(any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
+                windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(any(), any()), never());
+                return;
+            }
             assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
             assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
             if (visit == Visit.IN_REACH) {
                 verify(nav, never()).setGoalAndPath(any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
-                windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(notNull(), any()));
+                windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()));
                 return;
             }
 
@@ -115,7 +132,7 @@ class BlastWalkTest {
                 when(nav.getState()).thenReturn(NavigationEngine.State.FAILED);
                 when(nav.failedToFindPath()).thenReturn(true);
                 assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
-                verify(nav).setGoalAndPath(eq(new Goals.GoalAdjacentBlock(CONTROL)),
+                verify(nav).setGoalAndPath(eq(new Goals.GoalAdjacentBlock(OUTLET)),
                         anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
                 assertEquals(FAILED, action.tick(mc));
                 verify(nav, times(2)).setGoalAndPath(any(), anyBoolean(), anyBoolean(), anyBoolean(), anyBoolean());
@@ -133,7 +150,7 @@ class BlastWalkTest {
                 return;
             }
             verify(nav, never()).cancel();
-            assertEquals(checkFluid ? CONTROL : INPUT, goal.getValue().walkExit().next());
+            assertEquals(INPUT, goal.getValue().walkExit().next());
             assertEquals(Set.of(HIGH, LOW), goal.getValue().walkExit().supported());
             windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()), never());
 
@@ -146,8 +163,7 @@ class BlastWalkTest {
                 windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()), never());
             } else {
                 assertEquals(RUNNING, action.tick(mc), action::getFailureReason);
-                if (checkFluid) windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()));
-                else windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(notNull(), any()));
+                windows.verify(() -> HeadlessContainerHelper.runAutoContainerOpen(isNull(), any()));
             }
         }
     }

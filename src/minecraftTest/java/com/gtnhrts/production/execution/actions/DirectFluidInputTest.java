@@ -312,15 +312,15 @@ class DirectFluidInputTest {
         }
     }
 
-    @Test void outputTankReopensBeforeRecordingOldStockInsteadOfTrustingAnUnsyncedZero() throws Exception {
+    @Test void outputTankWithoutAReplyStopsBeforeLoadingInsteadOfAssumingZero() throws Exception {
         verifyOutputBaseline(false);
     }
 
-    @Test void lostReadOnlyTankWindowWaitsForPlayerAndResyncsOldStock() throws Exception {
+    @Test void delayedOutputTankReadingPreservesThePlayersWindowAndOldStock() throws Exception {
         verifyOutputBaseline(true);
     }
 
-    private void verifyOutputBaseline(boolean interrupt) throws Exception {
+    private void verifyOutputBaseline(boolean reply) throws Exception {
         var mc = mock(net.minecraft.client.Minecraft.class);
         mc.theWorld = mock(net.minecraft.client.multiplayer.WorldClient.class);
         mc.thePlayer = mock(net.minecraft.client.entity.EntityClientPlayerMP.class);
@@ -337,18 +337,13 @@ class DirectFluidInputTest {
         when(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z)).thenReturn(tile);
         when(mc.theWorld.blockExists(pos.x, pos.y, pos.z)).thenReturn(true);
         try (var access = mockStatic(StorageAccessConfig.class);
+             var registry = mockStatic(StationRegistry.class);
              var windows = mockStatic(HeadlessContainerHelper.class);
-             var walks = mockConstruction(WalkAndOpenAction.class, (walk, ctx) -> when(walk.tick(mc)).thenAnswer(c -> {
-                 var open = new ContainerChest(bag, new InventoryBasic("tank", false, 9));
-                 mc.thePlayer.openContainer = open;
-                 open.windowId = ctx.getCount();
-                 if (ctx.getCount() == 2) {
-                     assertTrue(run.baselineOutputSnapshot.isEmpty());
-                     backing.setFluid(fluid(11716));
-                     com.gtnhrts.interaction.window.ChestWindowSync.applied(open, 2, open.inventorySlots.size());
-                 }
-                 return IExecutionStep.Status.DONE;
-             }))) {
+             var walks = mockConstruction(WalkAndOpenAction.class)) {
+            var stations = mock(StationRegistry.class);
+            registry.when(StationRegistry::get).thenReturn(stations);
+            var unknown = new StationRegistry.StorageEvidence(StationRegistry.Confidence.UNKNOWN, "", 0, false);
+            when(stations.storageEvidence(pos)).thenReturn(unknown);
             var rules = mock(StorageAccessConfig.class);
             access.when(StorageAccessConfig::get).thenReturn(rules);
             when(rules.isLinePermitted(line)).thenReturn(true);
@@ -359,22 +354,30 @@ class DirectFluidInputTest {
             var action = new ProductionLineAction(run, line, ProductionLineAction.Mode.LOAD_ONLY);
             var status = IExecutionStep.Status.RUNNING;
             var playerWindow = new ContainerChest(bag, new InventoryBasic("player", false, 9));
-            boolean replaced = false;
-            for (int i = 0; i < 90 && status == IExecutionStep.Status.RUNNING; i++) {
-                status = action.tick(mc);
-                if (interrupt && !replaced && walks.constructed().size() == 1) {
-                    mc.thePlayer.openContainer = playerWindow;
-                    for (int wait = 0; wait < 4; wait++) assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
-                    assertSame(playerWindow, mc.thePlayer.openContainer);
-                    assertTrue(run.baselineOutputSnapshot.isEmpty());
-                    mc.thePlayer.openContainer = null;
-                    replaced = true;
-                }
+            mc.thePlayer.openContainer = playerWindow;
+            for (int i = 0; i < 8; i++) {
+                assertEquals(IExecutionStep.Status.RUNNING, action.tick(mc));
+                assertTrue(run.baselineOutputSnapshot.isEmpty());
+                assertSame(playerWindow, mc.thePlayer.openContainer);
             }
-            assertEquals(interrupt, replaced);
-            assertEquals(IExecutionStep.Status.DONE, status, action::getFailureReason);
-            assertEquals(2, walks.constructed().size());
-            assertEquals(11716, run.baselineOutputSnapshot.get(pos));
+            verify(stations, atLeastOnce()).storageEvidence(pos);
+            if (reply) {
+                when(stations.storageEvidence(pos)).thenReturn(new StationRegistry.StorageEvidence(
+                        StationRegistry.Confidence.CONFIRMED, "LOCAL", System.currentTimeMillis(), true));
+                when(stations.getEffectiveStoredCountInOrPairedChest(mc.theWorld, pos, recipe.primaryOutput))
+                        .thenReturn(11716);
+            }
+            for (int i = 0; i < 90 && status == IExecutionStep.Status.RUNNING; i++) status = action.tick(mc);
+            if (reply) {
+                assertEquals(IExecutionStep.Status.DONE, status, action::getFailureReason);
+                assertEquals(11716, run.baselineOutputSnapshot.get(pos));
+            } else {
+                assertEquals(IExecutionStep.Status.FAILED, status);
+                assertTrue(run.baselineOutputSnapshot.isEmpty());
+                assertFalse(run.loadedOnce);
+            }
+            assertTrue(walks.constructed().isEmpty());
+            assertSame(playerWindow, mc.thePlayer.openContainer);
             assertEquals(0, run.collectedOutput);
         }
     }

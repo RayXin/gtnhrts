@@ -87,6 +87,9 @@ public final class HeadlessContainerHelper {
 
     /** 在 RTS 界面内以无头模式运行时当前挂载的隐藏 GuiContainer（若有）。 */
     private static GuiContainer activeHeadlessGui;
+    /** 远程 MTE GUI 探针用：在请求发出到容器到达之间临时启用无头托管。 */
+    private static java.util.function.Predicate<Container> probeWindow;
+    private static boolean productionProbe;
     private static GuiContainer handoff;
     private static Object handoffPlayer;
     private record InventoryRequest(Object player, Object world, GuiScreen previous, GuiScreen inventory) {}
@@ -194,6 +197,31 @@ public final class HeadlessContainerHelper {
         suppressUnintendedAutoGuiUntilMs = 0L;
         autoOpenCorrelationMs = LatePopupPolicy.storageBudgetMs(MACHINE_OPEN_TICKS);
         lastAutoOpenRequestMs = System.currentTimeMillis();
+    }
+
+    /** 远程 MTE GUI 探针发出的容器请求，不经过玩家右键，使用临时自动托管。 */
+    public static void beginSyntheticAuto(boolean production, java.util.function.Predicate<Container> match) {
+        productionProbe = production;
+        probeWindow = match;
+    }
+
+    public static void endSyntheticAuto() {
+        probeWindow = null;
+        productionProbe = false;
+    }
+
+    public static boolean canProbe(Minecraft mc, Container owned) {
+        return !InteractionHost.current().isAutoControlActive() && !InteractionHost.current().isContainerAutomationActive()
+                && canReadDuringStep(mc, owned);
+    }
+
+    /** Only the foreground production step can wait for its own observation window. */
+    public static boolean canReadDuringStep(Minecraft mc, Container owned) {
+        return mc != null && mc.thePlayer != null
+                && (mc.currentScreen == null || isInRtsScreen(mc))
+                && !shouldYieldContainerActions(mc) && handoff == null && !ClickReceipts.live().unsettled()
+                && mc.thePlayer.inventory.getItemStack() == null && !awaitingAutoOpen(System.currentTimeMillis())
+                && (!isServerContainerOpen(mc) || owned == mc.thePlayer.openContainer);
     }
 
     private static boolean awaitingAutoOpen(long now) {
@@ -825,9 +853,11 @@ public final class HeadlessContainerHelper {
         Container container = incoming.inventorySlots;
         if (container == null || container == mc.thePlayer.inventoryContainer) return;
 
-        boolean autoActive = InteractionHost.current().isAutoControlActive();
+        boolean synthetic = probeWindow != null && (productionProbe ? canReadDuringStep(mc, container)
+                : canProbe(mc, container)) && probeWindow.test(container);
+        boolean autoActive = InteractionHost.current().isAutoControlActive() || synthetic;
         long now = System.currentTimeMillis();
-        boolean requested = awaitingAutoOpen(now);
+        boolean requested = awaitingAutoOpen(now) || synthetic;
         boolean late = !autoActive && LatePopupPolicy.isSuppressionActive(suppressLateAutoContainerUntilMs, now);
         boolean manual = LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, now);
         boolean inventoryTookOver = !manual && requested && isPersonalInventoryScreen(mc.currentScreen);
@@ -861,7 +891,7 @@ public final class HeadlessContainerHelper {
                 requested = false;
             }
         }
-        boolean backgroundAction = InteractionHost.current().isContainerAutomationActive();
+        boolean backgroundAction = InteractionHost.current().isContainerAutomationActive() || synthetic;
         if (LatePopupPolicy.isPlayerOpen(manual,
                 autoActive, backgroundAction, requested, late)) {
             // GuiOpenEvent 到达时 windowId 可能尚未写入，按 Container 对象记录归属。
@@ -899,7 +929,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        boolean backgroundProduction = mc.currentScreen == null && backgroundAction && requested;
+        boolean backgroundProduction = (mc.currentScreen == null && backgroundAction && requested) || synthetic;
         lastAutoOpenRequestMs = 0L;
         if (!backgroundProduction && !isHeadlessHostScreen(mc)) return;
 

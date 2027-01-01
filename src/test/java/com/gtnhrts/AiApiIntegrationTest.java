@@ -43,7 +43,7 @@ class AiApiIntegrationTest {
     @Test
     void toolSchemasAndFuzzySearchScoreChineseGtnhItems() {
         JsonArray tools = AiToolSchema.buildOpenAiToolsJson();
-        assertEquals(57, tools.size());
+        assertEquals(59, tools.size());
         var names = new java.util.HashSet<String>();
 
         boolean hasStartCraft = false;
@@ -93,6 +93,7 @@ class AiApiIntegrationTest {
             if ("oresim_mine_vein".equals(name)) hasOreSim = true;
         }
         assertTrue(names.containsAll(List.of("plan_base", "harvest_slime_trees", "organize_storage", "inspect_storage")));
+        assertTrue(names.containsAll(List.of("waila_telemetry", "gt_remote_gui_probe")));
         assertTrue(hasStartCraft && hasSearchItems && hasConfigureStorage
                 && hasCrops && hasBees && hasTc4 && hasOreSim);
 
@@ -284,6 +285,7 @@ class AiApiIntegrationTest {
             for (var tool : toolsJson.getAsJsonArray("tools"))
                 assertTrue(local.add(tool.getAsJsonObject().getAsJsonObject("function").get("name").getAsString()));
             assertTrue(local.containsAll(java.util.List.of("get_status","quest_workshop","process_balance","trial_batch","machine_visit","check_light")));
+            assertTrue(local.containsAll(List.of("waila_telemetry", "gt_remote_gui_probe")));
             var queries = new java.util.HashSet<String>();
             for (var query : toolsJson.getAsJsonArray("queries")) queries.add(query.getAsString());
             assertTrue(queries.contains("check_light"));

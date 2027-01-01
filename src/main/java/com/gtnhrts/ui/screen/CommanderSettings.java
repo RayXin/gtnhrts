@@ -31,6 +31,7 @@ final class CommanderSettings {
     private int page, revision;
     private boolean sliderDirty, orderPicker, flightZones;
     private ToolMaterialPicker picker;
+    private ItemPriorityPage carriers;
     private LiquidWidgets.TextInput search;
     private LiquidWidgets ui;
     private long savedUntil;
@@ -63,6 +64,7 @@ final class CommanderSettings {
         clearEditor();
         confirmation = null;
         developer = previewHud = flightZones = false;
+        carriers = null;
         page = GROUPS.indexOf(section);
         clearSearch();
         revision++;
@@ -77,6 +79,18 @@ final class CommanderSettings {
             search.allSelected = false;
         }
         if (ui != null) ui.setFocusedInputId(null);
+    }
+
+    void openCarriers() {
+        if (ui != null) ui.setFocusedInputId(null);
+        carriers = new ItemPriorityPage(false);
+        revision++;
+    }
+
+    void openBackpacks() {
+        if (ui != null) ui.setFocusedInputId(null);
+        carriers = new ItemPriorityPage(true);
+        revision++;
     }
 
     void openNoFlyZones() {
@@ -146,9 +160,10 @@ final class CommanderSettings {
         changed();
     }
 
-    boolean canDismissOutside() { return confirmation == null && editor == null && picker == null; }
+    boolean canDismissOutside() { return confirmation == null && editor == null && picker == null && carriers == null; }
 
     void finish() {
+        carriers = null;
         saveWidth();
         closePicker();
         clearEditor();
@@ -230,6 +245,11 @@ final class CommanderSettings {
         }
         if (picker != null) { if (orderPicker) close.run(); else closePicker(); return; }
         if (flightZones) { flightZones = false; revision++; return; }
+        if (carriers != null) {
+            if (!carriers.back()) carriers = null;
+            revision++;
+            return;
+        }
         if (!query().isEmpty()) { clearSearch(); return; }
         close.run();
     }
@@ -241,7 +261,7 @@ final class CommanderSettings {
                 ui.setFocusedInputId(null);
             } else back(close);
         } else if (ui != null && confirmation == null) {
-            if (!flightZones && ctrl && key == Keyboard.KEY_F && picker == null && editor == null) {
+            if (!flightZones && carriers == null && ctrl && key == Keyboard.KEY_F && picker == null && editor == null) {
                 ui.setFocusedInputId(SEARCH);
                 if (search != null) search.allSelected = true;
             } else if (ui.hasFocusedInput()) ui.handleKeyTyped(c, key, ctrl);
@@ -272,6 +292,10 @@ final class CommanderSettings {
             return;
         }
         if (confirmation != null || editor != null) { dialog(k, close); return; }
+        if (carriers != null) {
+            carriers.build(this, k, () -> back(close), toast);
+            return;
+        }
         if (flightZones) {
             NoFlyZonePage.build(this, k, () -> back(close));
             return;

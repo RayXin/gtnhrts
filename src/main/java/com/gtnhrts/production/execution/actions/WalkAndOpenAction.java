@@ -69,23 +69,6 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return step;
     }
 
-    static WalkAndOpenAction inspectOutput(BlockPos3 pos, String label) {
-        var step = blueprintMachine(pos, label, "itemAutoOutput", "powerSwitch", "powerfail", "hasError");
-        step.partialSync = true;
-        return step;
-    }
-
-    static WalkAndOpenAction controller(BlockPos3 pos, String label, BlockPos3 hint) {
-        var sync = new BlueprintMachineConfig.InitialSync(pos, "powerSwitch", "machine", "errorID",
-                "structureErrors", "machineActive", "progressTime", "maxProgressTime", "wasShutdown",
-                "shutdownReason", "checkRecipeResult", "wrench", "screwdriver", "softMallet",
-                "hardHammer", "solderingTool", "crowbar");
-        var step = new WalkAndOpenAction(pos, label, hint, sync.attempt);
-        step.machineSync = sync;
-        step.partialSync = true; // 控制器检查按可用字段判断，不等所有控件
-        return step;
-    }
-
     BlueprintMachineConfig.InitialSync readings() { return machineSync; }
 
     boolean ownsMachineWindow(net.minecraft.inventory.Container open) {
@@ -142,9 +125,10 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private boolean sessionManagesWindow;
     private boolean checkTeamClaim;
 
-    /** 盘点不会为了靠近未知容器而掘进、搭桥或执行未到终点的半段路线。 */
+    /** 就地核对时只允许打开手边的容器，不发起寻路。 */
     void requireReachableStand() {
         inspection = true;
+        nearbyOnly = true;
     }
 
     /** 高炉检查后还要去下一口，步行时让寻路器选有出路的落脚点。 */
@@ -857,7 +841,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (InventoryReturnSync.waiting(player) || ClickReceipts.live().unsettled()) return Status.RUNNING;
         boolean worn = grid == PortableGrid.WORN;
         if (!worn && gridHand < 0) {
-            if (BackpackStorageBridge.grid(inventory.mainInventory[targetPos.x], false) != grid)
+            if (BackpackStorageBridge.craftingGrid(inventory.mainInventory[targetPos.x], false) != grid)
                 return portableFailure("随身工作台已换位，请重新规划");
             previousHand = inventory.currentItem;
             if (targetPos.x >= 9) {
@@ -875,7 +859,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         }
         if (handSettle-- > 0) return Status.RUNNING;
         ItemStack stack = worn ? BackpackStorageBridge.wornAdventure(player) : inventory.getCurrentItem();
-        if ((!worn && inventory.currentItem != gridHand) || BackpackStorageBridge.grid(stack, worn) != grid)
+        if ((!worn && inventory.currentItem != gridHand) || BackpackStorageBridge.craftingGrid(stack, worn) != grid)
             return portableFailure("随身工作台已变化");
         trackedOpen = new NativeGuiOpenAttempt<>((gui, window) -> window != null
                 && grid.matchesWindow(window.getClass().getName()));
