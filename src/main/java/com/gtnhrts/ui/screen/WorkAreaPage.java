@@ -3,6 +3,7 @@ package com.gtnhrts.ui.screen;
 import com.gtnhrts.api.ui.ProductionLineUiApi;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
+import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.UnifiedBindDraft;
 import com.gtnhrts.building.projection.ProjectionRenderer;
 import com.gtnhrts.client.lifecycle.ClientWarmupManager;
@@ -120,7 +121,7 @@ final class WorkAreaPage {
         if (batch != null) { batch = null; return true; }
         if (renaming != null) { cancelRename(); return true; }
         if (view == View.BASES || view == View.LEGACY || view == View.BLOCKED_AREAS) {
-            show(view == View.LEGACY && listsFromBases && !areas.isEmpty() ? View.BASES : previousView);
+            show(view == View.LEGACY && listsFromBases ? View.BASES : previousView);
             return true;
         }
         if (portEditor) { leavePorts(); return true; }
@@ -943,11 +944,59 @@ final class WorkAreaPage {
             else k.list("wa_rows", list, marks.size(), i -> markRow(k, marks.get(i), list.w() - 9));
             return;
         }
-        k.title(bar.after(40).before(120), zhEn("基地限制", "Base limits"));
-        if (limited || !marks.isEmpty()) k.button(bar.right(116), zhEn("设备限制", "Device limits"),
+        boolean limits = limited || !marks.isEmpty();
+        int addWidth = bar.w() < 400 ? 94 : 128;
+        int limitsWidth = limits ? (bar.w() < 400 ? 32 : 116) : 0;
+        k.title(bar.after(40).before(addWidth + limitsWidth + 8), zhEn("基地范围", "Base areas"));
+        if (limits) k.button(bar.before(addWidth + 4).right(limitsWidth), zhEn("设备限制", "Device limits"),
                 Icon.LOCK, Style.OUTLINE, null, () -> show(View.LEGACY));
-        if (areas.isEmpty()) empty(k, list, zhEn("没有基地限制", "No base limits"));
-        else k.list("wa_rows", list, areas.size(), i -> areaRow(k, areas.get(i), i, list.w() - 9));
+        k.button(bar.right(addWidth), zhEn("框选基地", "Select base"), Icon.LINE_AREA, Style.PRIMARY,
+                zhEn("选两个对角，滚轮调高度。保存后只使用框选范围。", "Pick two corners and scroll to adjust height. Saving uses only selected areas."),
+                inThisWorld(this::selectBase));
+        var range = rules.workChunks();
+        boolean manual = range.usesBases();
+        var modes = list.top(28).left(218);
+        String normal = rules.usesClaimsByDefault() ? zhEn("本队领地", "Team claims") : zhEn("附近区块", "Nearby");
+        k.tabs(modes, new String[]{normal, zhEn("手动范围", "Manual")}, manual ? 1 : 0,
+                i -> { if ((i == 1) != manual) inThisWorld(() -> switchBaseMode(i == 1)).run(); });
+        String hint = manual ? !range.hasEnabledBase() ? zhEn("请框选或启用范围", "Select or enable an area")
+                : range.size() == 0 ? zhEn("请靠近基地", "Move closer to your base")
+                : zhEn("已加载 ", "Loaded ") + range.size() + zhEn(" 个区块", " chunks")
+                : areas.isEmpty() ? ServerUtilitiesClaims.workspaceStatus()
+                : zhEn("在默认范围内按下方区域筛选", "Filter the default range by these areas");
+        var status = list.top(28).after(modes.w() + 10);
+        k.paint(status, (w,h,over) -> {
+            text(hint, 0, 0, w, h, 12, k.colors.muted);
+            if (over && !hint.isEmpty()) k.tooltip(hint);
+        });
+        var rows = list.below(34);
+        if (areas.isEmpty()) empty(k, rows, zhEn("点击「框选基地」选择自家仓储和机器，无需认领区块",
+                "Select your storage and machines with Select base. No land claims needed."));
+        else k.list("wa_rows", rows, areas.size(), i -> areaRow(k, areas.get(i), i, rows.w() - 9));
+    }
+
+    void selectBase() {
+        beginPick(UnifiedBindDraft.select(UnifiedBindDraft.Context.AREAS, UnifiedBindDraft.Mode.SELECT,
+                zhEn("框选基地 · 仓储和机器", "Select base · Storage and machines"), points ->
+                        rules.addBaseArea(zhEn("综合工作区", "Full Area"), AreaScope.BOTH, points.get(0), points.get(1))
+                                ? UiActionResult.ok(zhEn("已启用手动范围，正在检查基地设备", "Manual areas enabled. Checking devices."))
+                                : UiActionResult.fail(zhEn("未保存，请检查范围是否重复", "Could not save. Check for a duplicate area."))));
+    }
+
+    private void switchBaseMode(boolean manual) {
+        if (manual && areas.isEmpty()) {
+            selectBase();
+            return;
+        }
+        if (manual && areas.stream().noneMatch(WorkArea::enabled)) {
+            toast.accept(zhEn("请先启用一个范围", "Enable an area first"));
+            return;
+        }
+        if (!rules.useBaseAreas(manual)) {
+            toast.accept(zhEn("未能保存基地范围，请重试", "Could not save the base areas. Try again."));
+            return;
+        }
+        rescan();
     }
 
     private IWidget areaRow(CommanderWidgets k, WorkArea area, int index, int width) {
@@ -980,7 +1029,7 @@ final class WorkAreaPage {
         }, button -> { if (button == 0) inThisWorld(() -> editArea(area, area.scope(), !area.enabled())).run(); }));
         row.child(icon(k, Icon.TRASH, zhEn("删除范围", "Delete area"),
                 () -> confirm(name, zhEn("删除范围", "Delete work area"),
-                        zhEn("取消这个范围的限制，方块会保留", "Remove the area limit. Keep the blocks."), Icon.TRASH, () -> {
+                        zhEn("只删除范围，保留方块", "Remove the area and keep its blocks"), Icon.TRASH, () -> {
                             if (rules.removeWorkArea(area)) changed(zhEn("范围已删除", "Area removed"));
                             else changed(zhEn("范围已变化，请重新选择", "Area changed. Select it again."));
                         })));
@@ -1295,6 +1344,13 @@ final class WorkAreaPage {
 
     private void deviceFooter(CommanderWidgets k, CommanderBounds bar, boolean boxes, boolean removed) {
         var result = browser().result();
+        if (!removed) {
+            int width = bar.w() < 270 ? 86 : 108;
+            k.button(bar.right(width), zhEn("基地范围", "Base areas"), Icon.LINE_AREA,
+                    rules.workChunks().isFixed() && rules.workChunks().size() == 0 ? Style.PRIMARY : Style.OUTLINE,
+                    zhEn("设置扫描范围和设备限制", "Set scan areas and device limits"), () -> show(View.BASES));
+            bar = bar.before(width + 4);
+        }
         if (showingRecords) {
             if (result.count() > 0) k.paint(bar, (w,h,over) -> text(
                     zhEn("上次记录 · 只读", "Last seen · Read only") + " ×" + result.count(), 2, 0, w - 4, h, 12, k.colors.muted));
@@ -1313,13 +1369,6 @@ final class WorkAreaPage {
                     () -> show(View.BLOCKED_AREAS));
             rest = rest.before(130);
         } else if (!removed) {
-            if (mode != DeviceAccess.NONE || !marks.isEmpty() || !areas.isEmpty()) {
-                int width = rest.w() < 220 ? 32 : 80;
-                k.button(rest.right(width), width == 32 ? "" : zhEn("限制", "Limits"), Icon.LOCK, Style.OUTLINE,
-                        mode == DeviceAccess.NONE ? zhEn("查看旧设备限制", "Review saved restrictions") : mode.reason(),
-                        () -> show(areas.isEmpty() ? View.LEGACY : View.BASES));
-                rest = rest.before(width + 4);
-            }
             if (mode != DeviceAccess.NONE) {
                 var pending = result.tiles().stream().flatMap(group -> group.members().stream())
                         .filter(DeviceAccess::candidate).toList();

@@ -557,8 +557,10 @@ public final class StationRegistry {
 
     private List<WorldStation> discoveredStations(BlockPos3 feet, boolean includeTerrain) {
         List<WorldStation> visible = new ArrayList<>(allDiscoveredStations.size());
+        var range = StorageAccessConfig.get().workChunks();
         for (WorldStation found : allDiscoveredStations.values()) {
             if (!isPhysicalStation(found) || !includeTerrain && found.naturalWater) continue;
+            if (range.usesBases() && !range.contains(feet, found.pos)) continue;
             // 扫描结束时会给有效机器补充超净间、蒸汽等信息。箱子的最新名称以发现记录为准。
             WorldStation active = stations.get(found.pos);
             visible.add(active != null && active.type == found.type && found.type != StationType.STORAGE
@@ -566,6 +568,7 @@ public final class StationRegistry {
         }
         for (WorldStation active : stations.values()) {
             if (isPhysicalStation(active) && (includeTerrain || !active.naturalWater)
+                    && (!range.usesBases() || range.contains(feet, active.pos))
                     && !isPhysicalStation(allDiscoveredStations.get(active.pos))) {
                 visible.add(active);
             }
@@ -1393,7 +1396,8 @@ public final class StationRegistry {
             if (chunk == null) continue;
             for (var te : tileSnapshot(chunk)) {
                 if (GtMachineInspector.isGregTechTileEntity(te) && !te.isInvalid() && te.getWorldObj() == world
-                        && (te.xCoord >> 4) == cell.x() && (te.zCoord >> 4) == cell.z()) result.add(te);
+                        && (te.xCoord >> 4) == cell.x() && (te.zCoord >> 4) == cell.z()
+                        && range.insideBaseBounds(te.xCoord, te.yCoord, te.zCoord)) result.add(te);
             }
         }
         return result;
@@ -1445,11 +1449,12 @@ public final class StationRegistry {
     }
 
     /** 同步盘点和分帧预热共用同一个区块边界和登记入口。 */
-    private void scanChunk(World world, BlockPos3 feet, int cx, int cz, List<int[]> cleanroomBoxes) {
-        Chunk chunk = loadedStorageChunk(world, cx << 4, feet.y, cz << 4);
+    private void scanChunk(World world, BlockPos3 feet, WorkChunks range, WorkChunks.Cell cell, List<int[]> cleanroomBoxes) {
+        Chunk chunk = loadedStorageChunk(world, cell.blockX(), feet.y, cell.blockZ());
         if (chunk == null) return;
         for (TileEntity te : tileSnapshot(chunk)) {
-            if (te == null || te.isInvalid() || (te.xCoord >> 4) != cx || (te.zCoord >> 4) != cz) continue;
+            if (te == null || te.isInvalid() || (te.xCoord >> 4) != cell.x() || (te.zCoord >> 4) != cell.z()
+                    || !range.insideBaseBounds(te.xCoord, te.yCoord, te.zCoord)) continue;
             BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
             int[] box = GtMachineInspector.inspectCleanroomBounds(world, te, pos);
             if (box != null) {
@@ -1462,10 +1467,11 @@ public final class StationRegistry {
         }
     }
 
-    private void scanColumn(World world, BlockPos3 feet, WorkChunks.Cell cell, int column, int minY, int maxY) {
+    private void scanColumn(World world, BlockPos3 feet, WorkChunks range, WorkChunks.Cell cell, int column, int minY, int maxY) {
         int x = cell.blockX() + (column >> 4);
         int z = cell.blockZ() + (column & 15);
         for (int y = minY; y <= maxY; y++) {
+            if (!range.insideBaseBounds(x, y, z)) continue;
             Block block = world.getBlock(x, y, z);
             if (block == Blocks.chest || block == Blocks.trapped_chest) {
                 // 区块已同步但尚未渲染时，原版箱子的实体可能要到第一次读取方块才创建。
@@ -1525,7 +1531,7 @@ public final class StationRegistry {
 
         // 1. 快速遍历已加载区块中的 TileEntity（GT 单方块/多方块/超净间、熔炉、匠魂工作站、各类箱子）
         List<int[]> cleanroomBoxes = new ArrayList<>();
-        for (var cell : cells) scanChunk(world, feet, cell.x(), cell.z(), cleanroomBoxes);
+        for (var cell : cells) scanChunk(world, feet, range, cell, cleanroomBoxes);
 
         refreshLoadedMachines(world, feet, false);
         // 为位于已发现超净间包围盒内部的机器打上超净间标记
@@ -1561,11 +1567,10 @@ public final class StationRegistry {
         }
 
         // 2. 方块扫描：发现无 TileEntity 的原版工作台、炼药锅以及可交互的无限水源/蓄水池
-        int y = range.center(feet).y;
-        int minY = Math.max(1, y - 10), maxY = Math.min(254, y + 10);
+        int minY = range.scanMinY(feet), maxY = range.scanMaxY(feet);
         for (var cell : cells) {
             if (loadedStorageChunk(world, cell.blockX(), minY, cell.blockZ()) == null) continue;
-            for (int column = 0; column < 256; column++) scanColumn(world, feet, cell, column, minY, maxY);
+            for (int column = 0; column < 256; column++) scanColumn(world, feet, range, cell, column, minY, maxY);
         }
 
         reconcileStorageSnapshots(world, feet, range);
@@ -1613,7 +1618,7 @@ public final class StationRegistry {
                 EntityPlayerSP player = mc.thePlayer;
                 ticksSpent++;
 
-                // 领地变化时队列里可能已有同名任务。重启当前任务，不混用新旧边界。
+                // 范围变化时队列里可能已有同名任务。重启当前任务，不混用新旧边界。
                 if (stage != 0 && range != StorageAccessConfig.get().workChunks()) {
                     stage = chunkCursor = colCursor = 0;
                     cleanroomBoxes.clear();
@@ -1629,9 +1634,8 @@ public final class StationRegistry {
                     refreshWireless(player, feet);
                     refreshVirtualCarriedBackpacks(player);
 
-                    int y = range.center(feet).y;
-                    minY = Math.max(1, y - 10);
-                    maxY = Math.min(254, y + 10);
+                    minY = range.scanMinY(feet);
+                    maxY = range.scanMaxY(feet);
                     stage = 1;
                     if (System.nanoTime() >= deadlineNanos) {
                         return false;
@@ -1648,7 +1652,7 @@ public final class StationRegistry {
                     int processed = 0;
                     while (chunkCursor < cells.size()) {
                         var cell = cells.get(chunkCursor++);
-                        scanChunk(world, feet, cell.x(), cell.z(), cleanroomBoxes);
+                        scanChunk(world, feet, range, cell, cleanroomBoxes);
                         processed++;
                         if (processed >= 2 && System.nanoTime() >= deadlineNanos) {
                             return false;
@@ -1666,7 +1670,7 @@ public final class StationRegistry {
                         var cell = cells.get(chunkCursor);
                         if (loadedStorageChunk(world, cell.blockX(), minY, cell.blockZ()) != null) {
                             while (colCursor < 256) {
-                                scanColumn(world, feet, cell, colCursor++, minY, maxY);
+                                scanColumn(world, feet, range, cell, colCursor++, minY, maxY);
                                 if ((colCursor & 15) == 0 && System.nanoTime() >= deadlineNanos) return false;
                             }
                         }
@@ -2626,7 +2630,9 @@ public final class StationRegistry {
 
     /** 原生同步容器可报告空库存。其余 IInventory 仅作被动预填，不能把未同步的半箱或占位槽当作完整库存。 */
     private boolean tryImportClientSyncedStorageTile(BlockPos3 pos, TileEntity te) {
-        if (StorageAccessConfig.get().isManuallyBlocked(pos) || UnifiedStorageBridge.isDrawerControllerOrSlave(te)
+        var access = StorageAccessConfig.get();
+        if (access.workChunks().usesBases() && !access.inStorageRange(pos, null)) return false;
+        if (access.isManuallyBlocked(pos) || UnifiedStorageBridge.isDrawerControllerOrSlave(te)
                 || UnifiedStorageBridge.isAe2TerminalOrChest(te)) return false;
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         Map<ItemKey, ItemStack> samples = new LinkedHashMap<>();

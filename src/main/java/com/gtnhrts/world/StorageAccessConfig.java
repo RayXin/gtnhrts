@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * 运行时可动态调整的存储读取范围与黑名单 / 白名单 / 混合访问过滤器。
@@ -94,6 +95,7 @@ public final class StorageAccessConfig {
     // 用户移除的坐标独立于历史名单，恢复不会自动赋予原来没有的权限。
     private final RemovedMarks removedMachines = new RemovedMarks(false);
     private final RemovedMarks removedStorage = new RemovedMarks(true);
+    private boolean serverUtilitiesInstalled;
     private WorkChunks workChunks = WorkChunks.following(WorkRange.DEFAULT);
     // 未安装领地模组时，继续遵守旧存档自定义的附近扫描半径。
     private int workRadius = legacyMachineRadius();
@@ -151,7 +153,9 @@ public final class StorageAccessConfig {
     }
 
     synchronized void initializeWorkRange(boolean serverUtilitiesInstalled) {
-        if (workChunks.usesClaims() == serverUtilitiesInstalled) return;
+        if (this.serverUtilitiesInstalled == serverUtilitiesInstalled) return;
+        this.serverUtilitiesInstalled = serverUtilitiesInstalled;
+        if (workChunks.usesBases()) return;
         workChunks = WorkChunks.forSession(workRange(), serverUtilitiesInstalled);
         revision++;
     }
@@ -195,7 +199,7 @@ public final class StorageAccessConfig {
         flightZones = List.of();
         removedMachines.clear();
         removedStorage.clear();
-        workChunks = WorkChunks.forSession(WorkRange.DEFAULT, workChunks.usesClaims());
+        workChunks = WorkChunks.forSession(WorkRange.DEFAULT, serverUtilitiesInstalled);
         workRadius = legacyMachineRadius();
         machineMode = MachineMode.LINKED;
         bindings.clear();
@@ -271,15 +275,48 @@ public final class StorageAccessConfig {
 
     public synchronized List<WorkArea> getWorkAreas() { return List.copyOf(workAreas); }
 
-    public synchronized boolean addWorkArea(String name, AreaScope scope, BlockPos3 first, BlockPos3 last) {
-        if (scope == null || first == null || last == null) return false;
+    public synchronized boolean usesClaimsByDefault() { return serverUtilitiesInstalled; }
+
+    /** 由玩家明确选择扫描来源。已有工作区只作筛选条件，不自动扩大领地权限。 */
+    public synchronized boolean useBaseAreas(boolean enabled) {
         ensureLoadedCurrent();
+        if (enabled == workChunks.usesBases()) return true;
+        if (enabled && workAreas.stream().noneMatch(WorkArea::enabled)) return false;
+        return saveAreas(List.copyOf(workAreas), enabled);
+    }
+
+    public synchronized boolean addBaseArea(String name, AreaScope scope, BlockPos3 first, BlockPos3 last) {
+        ensureLoadedCurrent();
+        return addArea(name, scope, first, last, true);
+    }
+
+    public synchronized boolean addWorkArea(String name, AreaScope scope, BlockPos3 first, BlockPos3 last) {
+        ensureLoadedCurrent();
+        return addArea(name, scope, first, last, workChunks.usesBases());
+    }
+
+    private boolean addArea(String name, AreaScope scope, BlockPos3 first, BlockPos3 last, boolean useBases) {
+        if (scope == null || first == null || last == null) return false;
         String label = name == null || name.isBlank() ? RtsI18n.zhEn("工作区", "Work area") : name.trim();
         var box = new PassiveBlacklistStore.Region(label, first.x, first.y, first.z, last.x, last.y, last.z);
         if (duplicateArea(box, scope, null)) return false;
-        workAreas.add(new WorkArea(box, scope, true));
-        saveCurrent();
-        return true;
+        var updated = new ArrayList<>(workAreas);
+        updated.add(new WorkArea(box, scope, true));
+        return saveAreas(updated, useBases);
+    }
+
+    private boolean saveAreas(List<WorkArea> updated, boolean useBases) {
+        var before = List.copyOf(workAreas);
+        var previous = workChunks;
+        workAreas.clear();
+        workAreas.addAll(updated);
+        if (useBases) workChunks = WorkChunks.forBases(workRange(), workAreas);
+        else if (previous.usesBases()) workChunks = WorkChunks.forSession(workRange(), serverUtilitiesInstalled);
+        if (saveCurrent() || memoryOnly()) return true;
+        workChunks = previous;
+        workAreas.clear();
+        workAreas.addAll(before);
+        return false;
     }
 
     private boolean duplicateArea(PassiveBlacklistStore.Region box, AreaScope scope, WorkArea exclude) {
@@ -297,19 +334,17 @@ public final class StorageAccessConfig {
         ensureLoadedCurrent();
         int index = workAreas.indexOf(original);
         if (index < 0 || scope == null || duplicateArea(original.region, scope, original)) return false;
-        workAreas.set(index, new WorkArea(original.region, scope, enabled));
-        saveCurrent();
-        return true;
+        var updated = new ArrayList<>(workAreas);
+        updated.set(index, new WorkArea(original.region, scope, enabled));
+        return saveAreas(updated, workChunks.usesBases());
     }
 
     public synchronized boolean removeWorkArea(WorkArea original) {
         ensureLoadedCurrent();
-        if (!workAreas.remove(original)) return false;
-        saveCurrent();
-        return true;
+        var updated = new ArrayList<>(workAreas);
+        return updated.remove(original) && saveAreas(updated, workChunks.usesBases());
     }
 
-    /** 同类启用区域取并集。没有针对该类的区域时保留原范围，虚拟背包和无线终端不占世界坐标。 */
     /** 只添加确认时已经发现的设备。新放的方块、区外的另一半箱子和受保护的产线都不自动放行。 */
     public synchronized int whitelistArea(WorkArea area, List<WorldStation> stations, boolean apply) {
         ensureLoadedCurrent();
@@ -342,10 +377,11 @@ public final class StorageAccessConfig {
         return added;
     }
 
+    /** 默认范围内的区域只做筛选。框选基地时，未划入该类区域的实体设备一律不可用。 */
     private boolean withinArea(BlockPos3 pos, AreaScope kind) {
         if (pos == null) return false;
-        if (workAreas.isEmpty() || WorldStation.isZeroWalkVirtualStorage(pos)) return true;
-        boolean limited = false;
+        if (WorldStation.isZeroWalkVirtualStorage(pos)) return true;
+        boolean limited = workChunks.usesBases();
         for (WorkArea area : workAreas) {
             if (!area.enabled || (area.scope != kind && area.scope != AreaScope.BOTH)) continue;
             limited = true;
@@ -638,6 +674,14 @@ public final class StorageAccessConfig {
 
     public synchronized WorkChunks workChunks() { return workChunks; }
 
+    public synchronized boolean refreshBaseChunks(WorkChunks.Cell center, int distance, Predicate<WorkChunks.Cell> loaded) {
+        WorkChunks next = workChunks.loadedBases(center, distance, loaded);
+        if (next == workChunks) return false;
+        workChunks = next;
+        revision++;
+        return true;
+    }
+
     /** 锁定范围只在本轮生产期间有效。保留玩家的筛选规则，自动重算和队列顺延不改变中心。 */
     public synchronized void beginProductionRange(BlockPos3 start) {
         ensureLoadedCurrent();
@@ -670,7 +714,7 @@ public final class StorageAccessConfig {
 
     public synchronized void setWorkRange(WorkRange range) {
         ensureLoadedCurrent();
-        if (workChunks.usesClaims()) return;
+        if (workChunks.isFixed()) return;
         workChunks = workChunks.resized(range);
         workRadius = 0;
         storageScanRadius = RtsConfig.DEFAULT_SCAN_RADIUS;
@@ -679,19 +723,21 @@ public final class StorageAccessConfig {
 
     public synchronized boolean inMachineRange(BlockPos3 pos, BlockPos3 feet) {
         return workChunks.contains(feet, pos)
-                && (workChunks.usesClaims() || workRadius <= 0 || isWithinStorageRange(pos, workChunks.center(feet), workRadius, 0));
+                && (!workChunks.usesBases() || withinArea(pos, AreaScope.MACHINES))
+                && (workChunks.isFixed() || workRadius <= 0 || isWithinStorageRange(pos, workChunks.center(feet), workRadius, 0));
     }
 
     /** 自动盘点只遍历本次扫描的区块。旧存档对指定远端容器的单独授权不扩张扫描范围。 */
     public synchronized boolean inStorageRange(BlockPos3 pos, BlockPos3 center) {
         if (WorldStation.isZeroWalkVirtualStorage(pos)) return true;
         BlockPos3 partner = chestPartners.get(pos);
-        return workChunks.contains(center, pos) && (partner == null || workChunks.contains(center, partner));
+        return workChunks.contains(center, pos) && (partner == null || workChunks.contains(center, partner))
+                && (!workChunks.usesBases() || withinStorageArea(pos));
     }
 
     /** 派工前核对整条路线，防止投完原料才发现收货端在范围外。已派工的回收和端口保护独立于玩家走位。 */
     synchronized boolean inLineRange(ProductionLine line, BlockPos3 center) {
-        if (center == null && !workChunks.usesClaims()) return true;
+        if (center == null && !workChunks.isFixed()) return true;
         for (var input : line.inputPorts) if (!inStorageRange(input.pos, center)) return false;
         for (var output : line.outputPorts) if (!inStorageRange(output.pos, center)) return false;
         return true;
@@ -1453,8 +1499,8 @@ public final class StorageAccessConfig {
         boolean inRange = estimate == null ? inStorageRange(pos, feet)
                 : WorldStation.isZeroWalkVirtualStorage(pos) || estimate.contains(feet, pos)
                         && (partner == null || estimate.contains(feet, partner));
-        if (workChunks.usesClaims()) {
-            // 旧版远程授权不能越出本队领地的水平边界，原有高度过滤继续生效。
+        if (workChunks.isFixed()) {
+            // 单独指定的远端容器仍须在固定范围内。
             if (!inRange) return Access.OUT_OF_RANGE;
             inRange = WorldStation.isZeroWalkVirtualStorage(pos) || withinHeight(pos, feet);
         } else if (legacyLimit) {
@@ -1572,7 +1618,7 @@ public final class StorageAccessConfig {
         var shared = linkedAllowList == null ? whitelist : linkedAllowList.marks();
         boolean covered = linkedAllowList == null ? whitelistCovered : linkedAllowList.covered();
         boolean listed = shared.contains(pos);
-        boolean within = workChunks.usesClaims() ? withinHeight(pos, feet) : isWithinStorageRange(pos, workChunks.center(feet),
+        boolean within = workChunks.isFixed() ? withinHeight(pos, feet) : isWithinStorageRange(pos, workChunks.center(feet),
                 Math.max(storageScanRadius, RtsConfig.stationScanRadius), storageScanVerticalRadius);
         if (stationPolicyAllows(within, filterMode, listed, !shared.isEmpty() || covered,
                 whitelistRespectsRange, hybridIncludeInRange)) return Access.ALLOWED;
@@ -1744,7 +1790,8 @@ public final class StorageAccessConfig {
 
     public synchronized String getStatusSummary() {
         return "mode=" + filterMode
-                + ", workChunks=" + (workChunks.usesClaims() ? "claims=" + workChunks.size() : workRange().dimensions())
+                + ", workChunks=" + (workChunks.usesBases() ? "base=" + workChunks.size()
+                        : workChunks.usesClaims() ? "claims=" + workChunks.size() : workRange().dimensions())
                 + ", radius=" + storageScanRadius
                 + ", vRadius=" + storageScanVerticalRadius
                 + ", wlRespectRange=" + whitelistRespectsRange
@@ -1789,6 +1836,7 @@ public final class StorageAccessConfig {
         saveMarks(p, "removedMachines", "removedMachines", removedMachines);
         saveMarks(p, "removedStorage", "removedStorage", removedStorage);
         p.setProperty("workChunks", Integer.toString(workRange().side));
+        if (workChunks.usesBases()) p.setProperty("useBaseAreas", "true");
         if (workRadius > 0) p.setProperty("workRadius", Integer.toString(workRadius));
         p.setProperty("mode", filterMode.name());
         p.setProperty("machineMode", machineMode.name());
@@ -1845,7 +1893,7 @@ public final class StorageAccessConfig {
             portOwners.clear();
             WorkRange follow = WorkRange.fromSaved(parseInt(p.getProperty("workChunks"), WorkRange.DEFAULT.side));
             // 旧版 serverUtilitiesClaims 只是玩家的模式选择，不能作为本次会话的权限依据。
-            workChunks = WorkChunks.forSession(follow, workChunks.usesClaims());
+            workChunks = WorkChunks.forSession(follow, serverUtilitiesInstalled);
             int fallbackRadius = p.containsKey("workChunks") ? 0 : legacyMachineRadius();
             workRadius = Math.max(0, Math.min(256, parseInt(p.getProperty("workRadius"), fallbackRadius)));
             loadMarks(p, "removedMachines", "removedMachines", removedMachines, "Machines");
@@ -1892,6 +1940,7 @@ public final class StorageAccessConfig {
                 }
                 workAreas.add(new WorkArea(region, scope, Boolean.parseBoolean(p.getProperty(prefix + ".enabled", "true"))));
             }
+            if (Boolean.parseBoolean(p.getProperty("useBaseAreas"))) workChunks = WorkChunks.forBases(follow, workAreas);
             storageScanRadius = Math.max(4, Math.min(256,
                     parseInt(p.getProperty("radius"), RtsConfig.storageScanRadius)));
             storageScanVerticalRadius = Math.max(0, Math.min(128,

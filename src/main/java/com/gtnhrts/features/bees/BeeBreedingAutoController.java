@@ -253,11 +253,11 @@ public final class BeeBreedingAutoController {
 
     public void tick(Minecraft mc) {
         if (phase == Phase.IDLE || mc == null || mc.thePlayer == null || mc.theWorld == null) return;
-        // 关窗只处理已发生的操作。其他阶段若失去领地，先撤销寻路、待发点击及本次自动窗口。
+        // 关窗只处理已发生的操作。其他阶段若超出工作范围，先撤销寻路、待发点击及本次自动窗口。
         if (phase != Phase.CLOSING) {
             var access = StorageAccessConfig.get();
             var range = access.workChunks();
-            if (range.usesClaims() && (range.size() == 0 || phase != Phase.SCAN_AND_PICK_APIARY
+            if (range.isFixed() && (range.size() == 0 || phase != Phase.SCAN_AND_PICK_APIARY
                     && !access.isStationPermitted(activeApiaryPos, InputOverrideHandler.getPlayerFeet(mc.thePlayer)))) {
                 stop();
                 String blocked = ServerUtilitiesClaims.blockedReason();
@@ -578,7 +578,7 @@ public final class BeeBreedingAutoController {
         int maxCz = (center.z + radius) >> 4;
         for (int cx = minCx; cx <= maxCx; cx++) {
             for (int cz = minCz; cz <= maxCz; cz++) {
-                if (range.usesClaims() && !range.contains(null, new BlockPos3(cx << 4, center.y, cz << 4))) continue;
+                if (!range.includesChunk(cx, cz)) continue;
                 if (!world.getChunkProvider().chunkExists(cx, cz)) continue;
                 net.minecraft.world.chunk.Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
                 if (chunk == null || !chunk.isChunkLoaded || chunk.chunkTileEntityMap == null) continue;
@@ -596,7 +596,7 @@ public final class BeeBreedingAutoController {
                     if (!alveary && !cn.contains("TileApiary") && !cn.contains("TileBeeHouse")
                             && !cn.contains("gendustry.machines.apiary")) continue;
                     BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-                    if (range.usesClaims() ? !access.isStationPermitted(p, referenceFeet)
+                    if (range.isFixed() ? !access.isStationPermitted(p, referenceFeet)
                             : PassiveBlacklistStore.get().isBlacklisted(p)) continue;
                     (alveary ? alvearyBlocks : singleApiaries).add(p);
                 }

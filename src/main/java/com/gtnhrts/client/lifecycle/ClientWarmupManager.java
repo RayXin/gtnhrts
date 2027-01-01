@@ -22,6 +22,7 @@ import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.StorageCacheStore;
+import com.gtnhrts.world.WorkChunks;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.FMLNetworkEvent;
@@ -228,6 +229,7 @@ public final class ClientWarmupManager {
     private String activeWorldDimKey = "";
     private String treeWorldKey;
     private int ticksInWorld = 0;
+    private WorkChunks lastBaseRange;
     private boolean worldWarmupQueued = false;
     private long lastWarmedOreSeed = Long.MIN_VALUE;
     private int lastWarmedOreDim = Integer.MIN_VALUE;
@@ -302,6 +304,22 @@ public final class ClientWarmupManager {
         mainQueue.enqueueIfAbsent(StationRegistry.get().createIncrementalScanTask(mc));
     }
 
+    private void refreshBaseRange(Minecraft mc) {
+        var rules = StorageAccessConfig.get();
+        var range = rules.workChunks();
+        if (!range.usesBases()) {
+            lastBaseRange = null;
+            return;
+        }
+        // 框选或切换世界后立即核对。平时只在已加载区块集合变化时重新排入设备扫描。
+        if (lastBaseRange == range && ticksInWorld % 10 != 0) return;
+        var center = new WorkChunks.Cell((int) Math.floor(mc.thePlayer.posX) >> 4, (int) Math.floor(mc.thePlayer.posZ) >> 4);
+        boolean changed = rules.refreshBaseChunks(center, mc.gameSettings.renderDistanceChunks + 1,
+                cell -> StationRegistry.loadedStorageChunk(mc.theWorld, cell.blockX(), 64, cell.blockZ()) != null);
+        lastBaseRange = rules.workChunks();
+        if (changed && lastBaseRange.size() > 0) requestStationScan(mc);
+    }
+
     private QuestRecipeReader questRecipes;
 
     private void resetQuestRecipes() {
@@ -313,6 +331,7 @@ public final class ClientWarmupManager {
         RecipeTreeSelection.newSession();
         treeWorldKey = null;
         ServerUtilitiesClaims.reset();
+        lastBaseRange = null;
         resetQuestRecipes();
         NeiFavoriteRecipes.reset();
         CraftingUiApi.get().clearRecipeChoiceCache();
@@ -379,6 +398,7 @@ public final class ClientWarmupManager {
         }
 
         ServerUtilitiesClaims.tick(mc);
+        refreshBaseRange(mc);
         NeiFavoriteRecipes.tick();
         if (ticksInWorld == 0 && questRecipes == null && Loader.isModLoaded("betterquesting")) {
             questRecipes = new QuestRecipeReader();

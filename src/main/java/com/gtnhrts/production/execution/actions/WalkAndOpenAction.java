@@ -204,7 +204,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
         this(targetPos, label, nextTargetHint, null);
     }
 
-    /** 自动访问实体设备时持续核对领地。蓝图核验和手动操作沿用各自的授权路径。 */
+    /** 自动访问实体设备时持续核对工作范围。蓝图核验和手动操作沿用各自的授权路径。 */
     public static WalkAndOpenAction automatic(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint) {
         WalkAndOpenAction action = new WalkAndOpenAction(targetPos, label, nextTargetHint);
         action.checkTeamClaim = !WorldStation.isZeroWalkVirtualStorage(targetPos);
@@ -261,8 +261,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
     }
 
     boolean hasTeamAccess() {
-        // null 只校验静态领地，未安装 ServerUtilities 时仍由原操作决定附近范围和中心。
-        return !checkTeamClaim || StorageAccessConfig.get().workChunks().contains(null, targetPos);
+        // null 只校验固定边界。附近扫描仍由原操作决定范围和中心。
+        if (!checkTeamClaim) return true;
+        var access = StorageAccessConfig.get();
+        var range = access.workChunks();
+        if (!range.usesBases()) return range.contains(null, targetPos);
+        return storage != null ? access.inStorageRange(targetPos, null) : access.inMachineRange(targetPos, null);
     }
 
     WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint,
@@ -324,8 +328,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (grid != null) return openPortable(mc, grid);
         if (WorldStation.AE2_WIRELESS_POS.equals(targetPos)) return openWireless(mc);
         if (!hasTeamAccess()) {
-            failureReason = RtsI18n.zhEn("目标不在已同步的本队领地内，已停止访问",
-                    "Target outside synced team claims. Access stopped.");
+            failureReason = RtsI18n.zhEn("目标不在当前工作范围内，已停止访问",
+                    "Target outside the current work area. Access stopped.");
             if (phase != Phase.INIT) cancel(mc);
             return Status.FAILED;
         }
@@ -1077,7 +1081,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 ItemStack st = mc.thePlayer.inventory.mainInventory[i];
                 if (st == null || !isRiskyRightClickItem(st)) {
                     if (InventoryReturnSync.waiting(mc.thePlayer) || !HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)) return false;
-                    if (checkTeamClaim && StorageAccessConfig.get().workChunks().usesClaims()
+                    if (checkTeamClaim && StorageAccessConfig.get().workChunks().isFixed()
                             && ItemStack.areItemStacksEqual(st, mc.thePlayer.inventory.getCurrentItem())) {
                         borrowedSlot = mc.thePlayer.inventory.currentItem;
                         parkedSlot = i;

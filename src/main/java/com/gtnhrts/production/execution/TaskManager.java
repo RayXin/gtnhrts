@@ -1295,7 +1295,7 @@ public final class TaskManager {
             return true;
         }
         // 不在重连的空范围里核销交付、回收在途产物或改写原单。
-        if (ServerUtilitiesClaims.checkingStations() || StorageAccessConfig.get().workChunks().usesClaims()
+        if (ServerUtilitiesClaims.checkingStations() || StorageAccessConfig.get().workChunks().isFixed()
                 && ClientWarmupManager.get().isStationScanPending()) {
             pendingResumeSnapshot = snap;
             setNotice(waitingForArea(snap.target, snap.originalCount).step());
@@ -2303,7 +2303,7 @@ public final class TaskManager {
                         + (plan == null ? "中断时尚未生成合成树" : PlanDiagnostics.describe(plan, null, java.util.Set.of())));
     }
 
-    /** 领地确认为空需要玩家处理。保留原单，不记录为合成失败或伪造缺料、缺机器。 */
+    /** 没有可用的区块时保留原单，不记录为合成失败或伪造缺料、缺机器。 */
     private void holdForArea(Minecraft mc, JobRecoveryManager.RecoverySnapshot saved, ItemKey target, int count, String id) {
         String reason = ServerUtilitiesClaims.blockedReason();
         if (activeJobIsForProjection) {
@@ -2316,7 +2316,9 @@ public final class TaskManager {
         runningQueue = false;
         stoppedReport.remember(new TaskReport(TaskReport.State.HELD, target.displayName + " ×" + count,
                 RtsI18n.zhEn("已保留原订单", "Order retained"), reason,
-                RtsI18n.zhEn("回到本队领地后继续", "Return to team claims and resume"), ""), id, System.currentTimeMillis());
+                StorageAccessConfig.get().workChunks().usesBases()
+                        ? RtsI18n.zhEn("基地范围可用后继续", "Resume when a base area is available")
+                        : RtsI18n.zhEn("回到本队领地后继续", "Return to team claims and resume"), ""), id, System.currentTimeMillis());
         setNotice(reason);
         sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + reason);
     }

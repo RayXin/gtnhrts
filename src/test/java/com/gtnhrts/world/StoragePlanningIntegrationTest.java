@@ -28,6 +28,33 @@ class StoragePlanningIntegrationTest {
         registry.publishNetwork(pos, grid, amount == 0 ? Map.of() : Map.of(iron, amount), Map.of(), "", time);
     }
 
+    @Test void manualBaseFiltersExistingChestRecordsForInspectionStockPlanningAndFetching() {
+        var rules = StorageAccessConfig.get();
+        rules.initializeWorkRange(true);
+        try {
+            for (var pos : List.of(a, b)) {
+                registry.registerScannedTile(WorldStation.storage(pos, "Chest"), null, a);
+                registry.cacheStorageSnapshot(pos, null, Map.of(iron, pos.equals(a) ? 17 : 40), 26, 1);
+            }
+            assertTrue(registry.inspectionStations(null, a).isEmpty());
+            assertTrue(registry.terminalStock().isEmpty());
+            assertTrue(rules.addBaseArea("仓库", StorageAccessConfig.AreaScope.BOTH, a, a));
+            assertTrue(rules.refreshBaseChunks(WorkChunks.Cell.at(a), 5, cell -> true));
+            assertEquals(List.of(a), registry.getWorkspaceDevices(a).stream().map(s -> s.pos).toList());
+            assertEquals(List.of(a), registry.inspectionStations(null, a).stream().map(s -> s.pos).toList());
+            assertEquals(Map.of(iron, 17), registry.terminalStock());
+            assertEquals(Map.of(iron, 17), registry.collectAvailableStock(null));
+            assertEquals(Map.of(a, Map.of(iron, 17)), registry.getFetchSnapshot(Map.of()));
+            assertTrue(rules.refreshBaseChunks(WorkChunks.Cell.at(a), 5, cell -> false));
+            assertTrue(registry.inspectionStations(null, a).isEmpty());
+            assertTrue(registry.terminalStock().isEmpty());
+            assertTrue(registry.collectAvailableStock(null).isEmpty());
+            assertTrue(registry.getFetchSnapshot(Map.of()).isEmpty());
+        } finally {
+            rules.initializeWorkRange(false);
+        }
+    }
+
     @Test void refreshingOnlyDurabilityAndNotQuantityInvalidatesThePlanningSnapshot() {
         registry.cacheStorageSnapshot(a, null, Map.of(hammer.withCraftUses(2), 1), 26, 1);
         var old = registry.getAvailableStockReadOnly(null);

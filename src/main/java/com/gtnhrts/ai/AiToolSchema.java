@@ -286,7 +286,7 @@ public final class AiToolSchema {
                         "Call without arguments to read “Use only designated storage” (onlyListedStorage). Designating or blacklisting storage replaces the opposite legacy mark there and may affect linked machines."),
                 paramsObj(
                         prop("mode", "string", RtsI18n.zhEn("旧版参数 BLACKLIST / WHITELIST / HYBRID。会重置独立仓储设置和机器联动，仅在明确要求切换旧模式时传入。", "Legacy BLACKLIST / WHITELIST / HYBRID. Resets separate storage selection and machine linking. Omit unless the player requests a legacy mode change.")),
-                        prop("radius", "integer", RtsI18n.zhEn("旧版读取半径（4–256 格），不能扩大本队领地", "Legacy scan radius (4–256 blocks). Cannot extend team claims.")),
+                        prop("radius", "integer", RtsI18n.zhEn("旧版读取半径（4–256 格），不能扩大领地或框选范围", "Legacy scan radius (4–256 blocks). Cannot extend claims or selected areas.")),
                         prop("verticalRadius", "integer", RtsI18n.zhEn("旧版垂直范围（0–128 格），0 表示不单独限高", "Legacy vertical range (0–128 blocks). Zero disables the separate height limit.")),
                         prop("whitelistRespectsRange", "boolean", RtsI18n.zhEn("旧版指定仓储是否受读取半径限制", "Apply the legacy radius to designated storage")),
                         prop("hybridIncludeInRange", "boolean", RtsI18n.zhEn("旧版 HYBRID 参数。是否也纳入范围内其他获准使用的仓储。", "Legacy HYBRID option. Include other permitted storage within range.")),

@@ -229,6 +229,27 @@ class InspectionVisitTest {
         assertFalse(walk.canOpenChest(world, access));
     }
 
+    @Test void changingBaseScopeWhileWalkingRevokesStorageAccessWithoutRemovingTheChunk() {
+        assertTrue(rules.addBaseArea("仓库", StorageAccessConfig.AreaScope.STORAGE, a, b));
+        assertTrue(rules.refreshBaseChunks(WorkChunks.Cell.at(a), 3, cell -> true));
+        var visit = start();
+        var open = WalkAndOpenAction.storage(a, "Chest", null);
+        try (var config = mockStatic(StorageAccessConfig.class, CALLS_REAL_METHODS)) {
+            config.when(StorageAccessConfig::get).thenReturn(rules);
+            assertTrue(open.hasTeamAccess());
+            assertTrue(open.canOpenChest(world, rules));
+            assertTrue(rules.updateWorkArea(rules.getWorkAreas().get(0), StorageAccessConfig.AreaScope.MACHINES, true));
+            assertTrue(rules.refreshBaseChunks(WorkChunks.Cell.at(a), 3, cell -> true));
+            assertTrue(rules.workChunks().contains(null, a));
+            assertFalse(open.hasTeamAccess());
+            assertFalse(open.canOpenChest(world, rules));
+            assertTrue(WalkAndOpenAction.automatic(a, "Apiary", null).hasTeamAccess());
+            assertFalse(WalkAndOpenAction.automatic(a.up(), "Apiary", null).hasTeamAccess());
+        }
+        assertFalse(visit.valid(world, rules, a));
+        assertNull(InspectionVisit.start(world, a, rules, a));
+    }
+
     @Test void claimCheckAppliesOnlyToPhysicalAutomaticVisitsAndCancelsBeforeTheClick() throws Exception {
         var access = mock(StorageAccessConfig.class);
         var nearby = WorkChunks.following(WorkRange.THREE);

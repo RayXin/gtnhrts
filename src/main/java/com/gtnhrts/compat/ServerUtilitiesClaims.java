@@ -69,16 +69,20 @@ public final class ServerUtilitiesClaims {
 
     /** 刚进入世界时，区块可见不等于 GT 机器和仓室数据包已送达。 */
     public static synchronized boolean checkingStations() {
-        return waitingForSync() || loadingChunks() || rescanAt != 0;
+        return waitingForSync() || current != null && current == StorageAccessConfig.get().workChunks()
+                && (loadingChunks() || rescanAt != 0);
     }
 
     /** 首批区块分次抵达时，短暂等其余区块，避免把边缘未加载的设备直接判为缺失。 */
     public static synchronized boolean loadingChunks() {
-        return loadingSince != 0 && nowMs() - loadingSince < ClaimSync.MAX_AGE_MS;
+        return loadingSince != 0 && current == StorageAccessConfig.get().workChunks()
+                && nowMs() - loadingSince < ClaimSync.MAX_AGE_MS;
     }
 
     public static synchronized String workspaceStatus() {
         var area = StorageAccessConfig.get().workChunks();
+        if (area.usesBases() && area.size() == 0) return area.hasEnabledBase()
+                ? zhEn("基地未加载", "Base not loaded") : zhEn("未启用基地范围", "No base area enabled");
         if (!area.usesClaims()) return "";
         if (area.size() > 0) return loadingChunks() ? zhEn("等待区块加载", "Loading chunks") : "";
         if (!waitingForSync()) return zhEn("附近没有本队领地", "No team claims nearby");
@@ -89,6 +93,9 @@ public final class ServerUtilitiesClaims {
     /** 仅在玩家发起需要实体设备的操作时显示。背包内操作无需领地。 */
     public static synchronized String blockedReason() {
         var area = StorageAccessConfig.get().workChunks();
+        if (area.usesBases() && area.size() == 0) return area.hasEnabledBase()
+                ? zhEn("基地未加载，请靠近已框选的范围", "Move closer to a selected base area")
+                : zhEn("请在工作区的「基地范围」中框选或启用一个区域", "Select or enable a base area in Workspace");
         if (!area.usesClaims() || area.size() > 0) return "";
         if (!waitingForSync()) return zhEn("当前范围内没有可用的本队区块", "No loaded team claims nearby");
         if (latest != null && !latest.cells.isEmpty()) return zhEn("正在等待本队区块加载", "Waiting for team chunks to load");

@@ -41,10 +41,11 @@ public final class PassiveBlacklistStore {
         }
 
         public boolean contains(BlockPos3 pos) {
-            return pos != null
-                    && pos.x >= minX && pos.x <= maxX
-                    && pos.y >= minY && pos.y <= maxY
-                    && pos.z >= minZ && pos.z <= maxZ;
+            return pos != null && contains(pos.x, pos.y, pos.z);
+        }
+
+        boolean contains(int x, int y, int z) {
+            return x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ;
         }
 
         @Override

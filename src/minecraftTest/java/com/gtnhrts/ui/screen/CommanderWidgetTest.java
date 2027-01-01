@@ -11,11 +11,14 @@ import com.cleanroommc.modularui.widgets.SliderWidget;
 import com.cleanroommc.modularui.widgets.ToggleButton;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.api.ui.UnifiedBindDraft;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.production.recipe.InGameRecipeSource;
 import com.gtnhrts.production.recipe.IngredientSpec;
 import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import com.gtnhrts.production.recipe.ProductionPlanner;
 import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.production.recipe.ProductionHistory;
 import com.gtnhrts.production.recipe.ProductionQueue;
@@ -243,6 +246,45 @@ class CommanderWidgetTest {
         screen.onFrameUpdate();
         screen.onMousePressed(0);
         screen.onMouseRelease(0);
+    }
+
+    @Test void emptyStoragePageCanStartBaseSelectionWhileWaitingForClaims() {
+        var rules = StorageAccessConfig.get();
+        try (var loader = Mockito.mockStatic(Loader.class);
+             var player = Mockito.mockStatic(MCHelper.class);
+             var clock = Mockito.mockStatic(Minecraft.class);
+             var sound = Mockito.mockStatic(Interactable.class)) {
+            loader.when(() -> Loader.isModLoaded("serverutilities")).thenReturn(true);
+            rules.initializeWorkRange();
+            rules.ensureLoadedFor("waiting_for_claims_test", 0);
+            assertTrue(ServerUtilitiesClaims.waitingForSync());
+            for (int width : List.of(354, 622)) {
+                var bounds = new CommanderBounds(12, 20, width, 310);
+                var ui = new LiquidWidgets();
+                var drafts = new java.util.ArrayList<UnifiedBindDraft>();
+                var page = new WorkAreaPage(ui, message -> fail(message), drafts::add);
+                page.switchTo(WorkAreaPage.Tab.STORAGE);
+                page.registerInputs();
+                for (int y : List.of(bounds.body().bottom(26).cy(), bounds.body().top(32).cy())) {
+                    page.prepare(0, 0, bounds.body().w(), null);
+                    var screen = CommanderWindow.mount(new GuiScreen(), ui, bounds, 720, 400, "gtnhrts.dark",
+                            k -> page.build(k, null, () -> fail()));
+                    try {
+                        click(screen, bounds.x() + bounds.body().right() - 45, bounds.y() + y);
+                    } finally {
+                        close(screen);
+                    }
+                }
+                assertEquals(1, drafts.size());
+                assertEquals(UnifiedBindDraft.Context.AREAS, drafts.get(0).context());
+                assertTrue(ServerUtilitiesClaims.waitingForSync());
+            }
+        } finally {
+            rules.clearMemory();
+            try (var loader = Mockito.mockStatic(Loader.class)) {
+                rules.initializeWorkRange();
+            }
+        }
     }
 
     @Test void toolPickerUsesMaterialTilesAndCancelDoesNotRunAfterConfirmation() {

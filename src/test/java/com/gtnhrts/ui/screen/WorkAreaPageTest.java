@@ -1,6 +1,8 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.api.ui.UnifiedBindDraft;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.compat.ServerUtilitiesClaims;
 import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.ui.glass.RtsIcons.Icon;
 import com.gtnhrts.ui.screen.DeviceCatalog.Category;
@@ -8,6 +10,8 @@ import com.gtnhrts.ui.screen.DeviceCatalog.Device;
 import com.gtnhrts.ui.screen.DeviceCatalog.Filter;
 import com.gtnhrts.ui.screen.DeviceCatalog.State;
 import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorkChunks;
 import com.gtnhrts.world.StorageAccessConfig.Access;
 import com.gtnhrts.world.StorageAccessConfig.TransferMode;
 import com.gtnhrts.ui.screen.StorageOptionsEditor.Directions;
@@ -19,6 +23,48 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WorkAreaPageTest {
+    @Test void drawingABaseSavesOnlyOnConfirmationAndCannotCrossDimensions() {
+        var rules = StorageAccessConfig.get();
+        var drafts = new java.util.ArrayList<UnifiedBindDraft>();
+        var page = new WorkAreaPage(new LiquidWidgets(), message -> fail(message), drafts::add);
+        var first = new BlockPos3(-3, 68, 5);
+        var last = new BlockPos3(-8, 47, 7);
+        try {
+            rules.ensureLoadedFor("base_area_test", 0);
+            page.switchTo(WorkAreaPage.Tab.STORAGE);
+            page.selectBase();
+            var draft = drafts.get(0);
+            assertEquals(UnifiedBindDraft.Context.AREAS, draft.context());
+            assertTrue(draft.pick(null, first).ok);
+            assertFalse(draft.commit(null).ok);
+            assertTrue(draft.pick(null, last).ok);
+            assertTrue(draft.scrollHeight(1, false, false));
+            assertTrue(draft.scrollHeight(-1, true, false));
+            assertFalse(rules.workChunks().usesBases());
+            assertTrue(draft.commit(null).ok);
+            assertTrue(rules.workChunks().usesBases());
+            assertFalse(ServerUtilitiesClaims.waitingForSync());
+            assertFalse(ServerUtilitiesClaims.blockedReason().isEmpty());
+            assertTrue(rules.refreshBaseChunks(WorkChunks.Cell.at(first), 5, cell -> true));
+            assertTrue(ServerUtilitiesClaims.blockedReason().isEmpty());
+            assertTrue(rules.isStorageReadable(last.down(), first));
+            assertTrue(rules.isStationPermitted(first.up(), last));
+            assertFalse(rules.isStorageReadable(first.up(2), first));
+            assertFalse(draft.commit(null).ok);
+            assertEquals(1, rules.getWorkAreas().size());
+            page.selectBase();
+            var other = drafts.get(1);
+            other.pick(null, first);
+            other.pick(null, first.up());
+            rules.ensureLoadedFor("base_area_test", -1);
+            assertFalse(other.commit(null).ok);
+            assertFalse(rules.workChunks().usesBases());
+            assertTrue(rules.getWorkAreas().isEmpty());
+        } finally {
+            rules.clearMemory();
+        }
+    }
+
     @Test void checkboxesRepresentAllFourStatesAndCanResumeOneDirection() {
         var both = Directions.common(List.of(TransferMode.DEFAULT));
         assertEquals(new Directions(true, true), both);
