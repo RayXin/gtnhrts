@@ -1167,6 +1167,13 @@ public final class PathExecutor {
                 }
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p);
                 if (aim != null) {
+                    var mining = com.gtnhrts.production.execution.TaskManager.get().mining();
+                    if (mining != null) {
+                        input.clearAllKeys();
+                        input.clearLookTarget();
+                        mining.obstacle(p);
+                        return true;
+                    }
                     boolean miningArea = MiningManager.get().getMiner().isActive();
                     int slot = miningArea
                             ? ToolSet1710.getMiningHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z)

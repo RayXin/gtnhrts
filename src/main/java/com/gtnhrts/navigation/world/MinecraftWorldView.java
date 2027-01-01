@@ -14,6 +14,7 @@ import com.gtnhrts.production.execution.HotItemSafetyHelper;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockDoor;
 import com.gtnhrts.features.mining.automation.MiningArea;
+import com.gtnhrts.features.mining.automation.MiningAction;
 import net.minecraft.block.BlockFalling;
 import net.minecraft.block.BlockFence;
 import net.minecraft.block.BlockFenceGate;
@@ -42,6 +43,8 @@ public final class MinecraftWorldView implements IWorldView {
     private final Map<Long, Chunk> chunkSnapshot;
     private final boolean allowBreak;
     private MiningArea miningBounds;
+    private MiningAction.Access miningAccess;
+    public void setMiningAccess(MiningAction.Access access) { miningAccess = access; }
     private final boolean allowPlace;
     private final boolean allowSprint;
     private final boolean allowFlight;
@@ -264,6 +267,7 @@ public final class MinecraftWorldView implements IWorldView {
 
     @Override
     public boolean canWalkThrough(int x, int y, int z) {
+        if (miningAccess != null && miningAccess.dangerous(x,y,z)) return false;
         Block block = getBlock(x, y, z);
         if (block == Blocks.air || block == null) return true;
         if (isDangerous(x, y, z)) return false;
@@ -471,6 +475,7 @@ public final class MinecraftWorldView implements IWorldView {
 
     @Override
     public boolean isDangerous(int x, int y, int z) {
+        if (miningAccess != null && miningAccess.dangerous(x,y,z)) return true;
         if (!hazardousBlocks.isEmpty()
                 && hazardousBlocks.contains(GtMachineInspector.packBlockPos(x, y, z))) {
             return true;
@@ -502,6 +507,7 @@ public final class MinecraftWorldView implements IWorldView {
 
     @Override
     public boolean permitsPathBreak(int x, int y, int z) {
+        if (miningAccess != null) return miningAccess.permits(getBlock(x,y,z),x,y,z);
         return miningBounds == null || miningBounds.contains(x, y, z);
     }
 

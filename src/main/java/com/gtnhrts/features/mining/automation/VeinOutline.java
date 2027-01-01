@@ -1,56 +1,104 @@
 package com.gtnhrts.features.mining.automation;
 
+import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.VeinSurvey;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.world.BlockPos3;
+import gregtech.common.ores.OreManager;
+import net.minecraft.world.World;
 
-import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.ArrayDeque;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
-import java.util.function.Function;
+import java.util.function.Predicate;
 
-/** 从最上面的矿层向四边探掘。探巷末端用于确认边界，下面各层只采矿脉所在的矩形。 */
-record VeinOutline(MiningArea ore, List<Face> pilot) {
-    record Face(BlockPos3 center, boolean alongX) {}
+/** 有放矿记录时使用整条矿脉的范围。否则沿相邻区块收集同一矿层，在完整外接矩形内开采。 */
+final class VeinOutline {
     enum Cell { STONE, ORE, OTHER_ORE, SOIL, OPEN, BARRIER }
+    private final BlockPos3 start;
+    private final Set<VeinSurvey.Cell> visited = new HashSet<>();
+    private final ArrayDeque<VeinSurvey.Cell> queue = new ArrayDeque<>();
+    private int west, east, north, south, bottom, top;
+    private MiningArea generated;
+    private BlockPos3 missing;
 
-    static VeinOutline measure(Set<BlockPos3> targets, BlockPos3 feet, Function<BlockPos3, Cell> sample) {
-        int top = targets.stream().mapToInt(p -> p.y).max().orElseThrow();
-        Set<Integer> bands = new HashSet<>();
-        for (var p : targets) bands.add((top - p.y) / 3);
-        int bottom = Math.max(1, top - 2);
-        while (bottom > 1 && bands.contains((top - bottom + 1) / 3)) bottom = Math.max(1, bottom - 3);
+    VeinOutline(BlockPos3 start) {
+        this.start = start;
+        west = east = start.x;
+        north = south = start.z;
+        bottom = top = start.y;
+        enqueue(VeinSurvey.Cell.at(start.x,start.z));
+    }
 
-        var start = targets.stream().filter(p -> p.y == top)
-                .min(Comparator.comparingDouble((BlockPos3 p) -> p.distSq(feet))
-                        .thenComparingInt(p -> p.z).thenComparingInt(p -> p.x)).orElseThrow();
-        var origin = start.down(top > 1 ? 1 : 0);
-        var probes = new ArrayList<Face>();
-        var edges = new HashSet<BlockPos3>();
-        for (var p : targets) if (p.y >= bottom) edges.add(p);
-        for (int[] dir : new int[][]{{0, 1}, {0, -1}, {1, 0}, {-1, 0}}) {
-            int dx = dir[0], dz = dir[1];
-            int stone = 0;
-            for (int step = 1; stone < 3; step++) {
-                var center = origin.offset(step * dx, 0, step * dz);
-                boolean allStone = true, solid = false, blocked = false;
-                for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
-                    var p = center.offset(i * dz, j, i * dx);
-                    var cell = sample.apply(p);
-                    if (cell == Cell.ORE) edges.add(p);
-                    if (cell == Cell.BARRIER) blocked = true;
-                    if (cell != Cell.STONE) allStone = false;
-                    if (cell != Cell.OPEN) solid = true;
-                }
-                if (blocked || !solid) break;
-                probes.add(new Face(center, dx != 0));
-                stone = allStone ? stone + 1 : 0;
+    static MiningArea generated(VeinRoll roll) {
+        return new MiningArea(roll.veinWestX,roll.veinEastX,roll.veinNorthZ,roll.veinSouthZ,
+                Math.max(1,roll.veinMinY - 1), Math.min(254,roll.veinMinY + 7));
+    }
+
+    static MiningArea prediction(World world, BlockPos3 start) {
+        var mgr = MiningManager.get();
+        if (!mgr.hasSeed()) return null;
+        try (var info = OreManager.getOreInfo(world,start.x,start.y,start.z)) {
+            if (info == null || info.material == null || info.isSmall || !info.isNatural) return null;
+            int id = info.material.getId();
+            for (var result : GtnhOreSimulator.findNearestVeins(mgr.getActiveSeed(),world.provider.dimensionId,
+                    GtnhOreSimulator.getDimensionName(world),start.x,start.z,4,"",81,world)) {
+                var v = result.roll.vein;
+                if (v.primaryId != id && v.secondaryId != id && v.betweenId != id && v.sporadicId != id) continue;
+                var box = generated(result.roll);
+                if (box.contains(start.x,start.y,start.z)) return box;
             }
         }
-        int west = edges.stream().mapToInt(p -> p.x).min().orElseThrow();
-        int east = edges.stream().mapToInt(p -> p.x).max().orElseThrow() + 1;
-        int north = edges.stream().mapToInt(p -> p.z).min().orElseThrow();
-        int south = edges.stream().mapToInt(p -> p.z).max().orElseThrow() + 1;
-        return new VeinOutline(new MiningArea(west, east, north, south, bottom, top), List.copyOf(probes));
+        return null;
+    }
+
+    private void enqueue(VeinSurvey.Cell cell) {
+        if (visited.add(cell)) queue.addLast(cell);
+    }
+
+    private Predicate<BlockPos3> family;
+    boolean scan(World world) {
+        if (family == null) {
+            generated = prediction(world,start);
+            if (generated != null) return true;
+            family = VeinSurvey.family(world,start);
+        }
+        return scan(cell -> GtnhOreSimulator.isSurveyChunkLoaded(world,cell.x() << 4,cell.z() << 4),family);
+    }
+
+    // 一次只读一个区块里可能与起点同属九层矿带的高度。
+    boolean scan(Predicate<VeinSurvey.Cell> loaded, Predicate<BlockPos3> matches) {
+        var cell = queue.getFirst();
+        int x0 = cell.x() << 4, z0 = cell.z() << 4;
+        if (!loaded.test(cell)) {
+            missing = new BlockPos3(x0+8,start.y,z0+8);
+            return false;
+        }
+        missing = null;
+        queue.removeFirst();
+        boolean found = false;
+        for (int y = Math.max(1,start.y-8); y <= Math.min(254,start.y+8); y++)
+            for (int x = x0; x < x0+16; x++) for (int z = z0; z < z0+16; z++) {
+                if (!matches.test(new BlockPos3(x,y,z))) continue;
+                found = true;
+                west = Math.min(west,x);
+                east = Math.max(east,x);
+                north = Math.min(north,z);
+                south = Math.max(south,z);
+                top = Math.max(top,y);
+                bottom = Math.min(bottom,y);
+            }
+        if (found) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
+            enqueue(new VeinSurvey.Cell(cell.x()+dx,cell.z()+dz));
+        return queue.isEmpty();
+    }
+
+    BlockPos3 missing() { return missing; }
+    boolean predicted() { return generated != null; }
+    MiningArea area() {
+        if (generated != null) return generated;
+        if (!queue.isEmpty()) throw new IllegalStateException("survey incomplete");
+        return new MiningArea(west,east+1,north,south+1,Math.max(1,top - (top-bottom)/3*3 - 2),top);
     }
 }

@@ -11,7 +11,7 @@ import java.util.Set;
 
 /** 本地助手按需发现工具，避免把整个工坊目录塞进每次游戏内聊天。 */
 final class WorkshopSchema {
-    private static final Set<String> READ = Set.of("bee_survey","crop_survey","research_status","aspect_sources","map_area","check_light","kitchen","food_status","observe", "get_status", "get_stock", "inspect_storage", "search_items",
+    private static final Set<String> READ = Set.of("mining_status","bee_survey","crop_survey","research_status","aspect_sources","map_area","check_light","kitchen","food_status","observe", "get_status", "get_stock", "inspect_storage", "search_items",
             "get_held_item", "get_inventory_items", "get_hotbar_items", "get_patterns", "get_recipe_sources",
             "diagnose_recipe", "get_failure_log", "get_craft_queue", "get_task_info", "take_screenshot",
             "scan_stations", "plan_craft", "list_production_lines", "crops_preview_mutation", "oresim_find_veins",

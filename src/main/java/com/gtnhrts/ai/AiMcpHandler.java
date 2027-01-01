@@ -208,6 +208,8 @@ final class AiMcpHandler implements HttpHandler {
         try {
             String raw = backend != null ? backend.executeTool(name, args)
                     : "{\"ok\":false,\"error\":\"Backend unavailable\"}";
+            if (raw != null && args.has("waitSeconds") && Set.of("mine","mine_vein","mining_status","mining_resume").contains(name))
+                raw = MiningEvents.waitFor(raw,args);
             boolean isError = raw == null || raw.isBlank();
             JsonObject parsedObj = null;
             try {

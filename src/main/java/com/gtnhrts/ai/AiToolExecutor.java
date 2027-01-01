@@ -259,20 +259,8 @@ public final class AiToolExecutor {
                 } catch (IllegalArgumentException e) {
                     return errJson(RtsI18n.zhEn("请检查整地范围、地面高度和填料", "Check area, ground level and fill material"));
                 }
-            case "mine_vein": {
-                int limit = getInt(args, "limit", 128);
-                if (limit < 1 || limit > 4096) return errJson(RtsI18n.zhEn("数量应为 1 至 4096", "Limit must be 1 to 4096"));
-                BlockPos3 target = null;
-                if (args.has("x") || args.has("y") || args.has("z")) {
-                    if (!args.has("x") || !args.has("y") || !args.has("z"))
-                        return errJson(RtsI18n.zhEn("请提供完整矿点坐标", "Provide all three ore coordinates"));
-                    target = new BlockPos3(getInt(args, "x", Integer.MIN_VALUE), getInt(args, "y", -1),
-                            getInt(args, "z", Integer.MIN_VALUE));
-                }
-                var vein = ObservedVeinAction.find(mc, target, limit);
-                if (vein == null) return errJson(RtsI18n.zhEn("未找到已露出的矿石", "No exposed ore found"));
-                return startOperation(RtsI18n.zhEn("矿脉采集", "Mine vein"), vein);
-            }
+            case "mine","mine_vein","mining_status","mining_resume":
+                return MiningTools.execute(mc,name,args);
             case "oresim_mine_vein":
                 return toolOreSimMineVein(mc, args);
             case "list_production_lines":

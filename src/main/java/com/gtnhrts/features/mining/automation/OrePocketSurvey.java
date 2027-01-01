@@ -67,14 +67,24 @@ final class OrePocketSurvey {
 
     int count() { return regular.size(); }
 
-    VeinLayerCursor planRoute(BlockPos3 feet, java.util.function.Function<BlockPos3, VeinOutline.Cell> sample) {
+    VeinLayerCursor planRoute(MiningArea predicted) {
         if (regular.isEmpty()) return null;
-        var outline = VeinOutline.measure(regular, feet, p -> {
-            if (p.y < 1 || p.y > 254 || p.x < west - FOLLOW_MARGIN - 3 || p.x >= east + FOLLOW_MARGIN + 3
-                    || p.z < north - FOLLOW_MARGIN - 3 || p.z >= south + FOLLOW_MARGIN + 3)
-                return VeinOutline.Cell.BARRIER;
-            return sample.apply(p);
-        });
-        return new VeinLayerCursor(outline, feet);
+        int west = predicted.west(), east = predicted.east(), north = predicted.north(), south = predicted.south();
+        int top = regular.stream().mapToInt(p -> p.y).max().orElseThrow();
+        int bottom = Math.max(1,top-2);
+        Set<Integer> bands = new HashSet<>();
+        for (var p : regular) bands.add((top - p.y)/3);
+        while (bottom > 1 && bands.contains((top-bottom+1)/3)) bottom = Math.max(1,bottom-3);
+        for (var p : regular) if (p.y >= bottom) {
+            west = Math.min(west,p.x);
+            east = Math.max(east,p.x+1);
+            north = Math.min(north,p.z);
+            south = Math.max(south,p.z+1);
+        }
+        if (bottom <= predicted.top() && top >= predicted.bottom()) {
+            bottom = Math.min(bottom,predicted.bottom());
+            top = Math.max(top,predicted.top());
+        }
+        return new VeinLayerCursor(new MiningArea(west,east,north,south,bottom,top));
     }
 }

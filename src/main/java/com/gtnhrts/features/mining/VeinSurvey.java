@@ -236,5 +236,35 @@ public final class VeinSurvey {
         return best.isEmpty() || tied || bestScore < bestSingle ? single : best;
     }
 
+    /** 按矿点附近的实物判定同脉矿种，沿用地图对重叠矿层的分类。 */
+    public static java.util.function.Predicate<BlockPos3> family(net.minecraft.world.World world, BlockPos3 start) {
+        var block = world.getBlock(start.x, start.y, start.z);
+        int meta = world.getBlockMetadata(start.x, start.y, start.z);
+        var ore = VeinDetector.identify(block, meta);
+        if (ore == VeinDetector.NONE)
+            return p -> world.getBlock(p.x,p.y,p.z) == block && world.getBlockMetadata(p.x,p.y,p.z) == meta;
+        var column = new Column();
+        var cache = new java.util.IdentityHashMap<net.minecraft.block.Block, Map<Integer, Ore>>();
+        java.util.function.Function<BlockPos3, Ore> read = p -> {
+            var b = world.getBlock(p.x,p.y,p.z);
+            return cache.computeIfAbsent(b, key -> new HashMap<>()).computeIfAbsent(
+                    world.getBlockMetadata(p.x,p.y,p.z), m -> VeinDetector.identify(b, m));
+        };
+        for (int x = start.x - 8; x <= start.x + 8; x++) for (int z = start.z - 8; z <= start.z + 8; z++) {
+            if (!GtnhOreSimulator.isSurveyChunkLoaded(world,x,z)) continue;
+            for (int y = Math.max(1,start.y - 8); y <= Math.min(254,start.y + 8); y++) {
+                var sample = read.apply(new BlockPos3(x,y,z));
+                if (sample != VeinDetector.NONE) column.add(sample,x,y,z);
+            }
+        }
+        var pool = GtnhOreSimulator.getDimensionPool(world, GtnhOreSimulator.getDimensionName(world));
+        var bands = classify(new Layer(ore,start,1), column.finish(), pool.veins, pool.respectsHeights);
+        return p -> {
+            var sample = read.apply(p);
+            if (sample == VeinDetector.NONE) return false;
+            return includes(bands, new Layer(sample,p,1));
+        };
+    }
+
     private static boolean different(int id, Layer seed) { return id >= 0 && id != seed.ore.id; }
 }

@@ -18,6 +18,25 @@ class TunnelSafetyTest implements TunnelSafety.Terrain {
         open.add(here.offset(x, 1, z));
     }
 
+    @Test void inspectsCeilingPitAndMineshaftAcrossTheWholeHammerFace() {
+        var face = List.of(here,here.up(),here.up(2));
+        open.addAll(face);
+        var pit = here.down();
+        var roof = here.up(3);
+        var side = here.offset(1,1,0);
+        var retreat = here.offset(-1,0,0);
+        open.addAll(List.of(pit,pit.down(),roof,roof.up(),side,retreat,retreat.up()));
+        path.addAll(List.of(retreat,retreat.up()));
+        var shaft = side.offset(1,0,0);
+        var terrain = new TunnelSafety.Terrain() {
+            public boolean air(BlockPos3 p) { return open.contains(p); }
+            public boolean solid(BlockPos3 p) { return !air(p); }
+            public boolean structure(BlockPos3 p) { return shaft.equals(p); }
+            public boolean passage(BlockPos3 p) { return path.contains(p); }
+        };
+        assertEquals(java.util.Set.of(pit,roof,side),java.util.Set.copyOf(TunnelSafety.openings(terrain,face)));
+    }
+
     @Test void allMiningFacesNeedTorchesEvenInDirectSunlight() {
         assertTrue(TunnelSafety.needsTorch(here, here.offset(3, 0, -4), 15));
         assertTrue(TunnelSafety.needsTorch(here, null, 0));

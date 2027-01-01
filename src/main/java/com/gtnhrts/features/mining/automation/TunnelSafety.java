@@ -10,10 +10,28 @@ final class TunnelSafety {
     interface Terrain {
         boolean air(BlockPos3 pos);
         boolean solid(BlockPos3 pos);
+        default boolean structure(BlockPos3 pos) { return false; }
         default boolean passage(BlockPos3 pos) { return false; }
         default boolean open(BlockPos3 pos) { return air(pos) && air(pos.up()); }
     }
 
+    // 检查整个锤面新露出的侧壁、地板和顶板。已有道路和同一锤挖开的空间不封。
+    static List<BlockPos3> openings(Terrain world, List<BlockPos3> cleared) {
+        var holes = new java.util.LinkedHashSet<BlockPos3>();
+        for (var at : cleared) {
+            for (int[] step : DIRECTIONS) {
+                var next = at.offset(step[0],step[1],step[2]);
+                if (!world.air(next) || world.passage(next) || cleared.contains(next)) continue;
+                var beyond = next.offset(step[0],step[1],step[2]);
+                if (world.passage(beyond) || cleared.contains(beyond)) continue;
+                if (world.air(beyond) || world.structure(beyond) || world.open(next) || world.open(next.down()))
+                    holes.add(next);
+            }
+        }
+        return List.copyOf(holes);
+    }
+
+    private static final int[][] DIRECTIONS = {{0,1,0},{0,-1,0},{0,0,1},{1,0,0},{0,0,-1},{-1,0,0}};
     private static final int[][] SIDES = {{0,1},{1,0},{0,-1},{-1,0}};
 
     /** 白天走地表可以借天光，到矿点或进入暗处后必须有自己的火把。 */

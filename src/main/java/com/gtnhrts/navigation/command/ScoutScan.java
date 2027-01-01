@@ -28,7 +28,7 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 import static com.gtnhrts.navigation.command.ScoutRequest.Kind;
 
 /** A live client scan. Never reads a server chunk provider or treats the client's blank chunk as explored. */
-final class ScoutScan {
+public final class ScoutScan {
     record Hit(BlockPos3 pos, String name, int meta, int machine, Entity entity, double distanceSq) {
         BlockPos3 current() { return entity == null ? pos : position(entity); }
 
@@ -61,6 +61,27 @@ final class ScoutScan {
     private final Set<Integer> machines = new HashSet<>();
     private final List<Column> columns = new ArrayList<>();
     private final ScoutRequest request;
+    private java.util.function.BiPredicate<Block, Integer> extra;
+    private java.util.function.Predicate<BlockPos3> accept;
+    private final Map<Block, Map<Integer, Boolean>> matches = new IdentityHashMap<>();
+
+    public static ScoutScan mining(List<String> names, BlockPos3 feet, java.util.function.BiPredicate<Block, Integer> ores,
+                                   java.util.function.Predicate<BlockPos3> accept) {
+        var scan = new ScoutScan(new ScoutRequest(ScoutRequest.Action.FIND, Kind.BLOCK, names, 128, null, 0), feet);
+        scan.extra = ores;
+        scan.accept = accept;
+        return scan;
+    }
+
+    public List<BlockPos3> candidates() { return results().stream().map(Hit::pos).toList(); }
+
+    public boolean matches(Block block, int meta) {
+        var metas = blocks.get(block);
+        if (metas != null && (metas.contains(-1) || metas.contains(meta))) return true;
+        return extra != null && matches.computeIfAbsent(block, ignored -> new java.util.HashMap<>())
+                .computeIfAbsent(meta, m -> extra.test(block, m));
+    }
+
     private final BlockPos3 origin;
     private int index, section, loaded;
     private BlockPos3 nearest;
@@ -126,13 +147,13 @@ final class ScoutScan {
     }
 
     boolean entities() { return request.kind() != Kind.BLOCK && request.kind() != Kind.MACHINE; }
-    boolean complete() { return index == columns.size(); }
+    public boolean complete() { return index == columns.size(); }
     int loadedCount() { return loaded; }
     int missingCount() { return columns.size() - loaded; }
     int scannedCount() { return index; }
     int columnCount() { return columns.size(); }
 
-    void restart(BlockPos3 feet) {
+    public void restart(BlockPos3 feet) {
         hits.clear();
         index = section = loaded = 0;
         nearest = feet;
@@ -143,7 +164,7 @@ final class ScoutScan {
     static boolean loaded(Chunk c) { return c != null && c.isChunkLoaded && !(c instanceof EmptyChunk) && !c.isEmpty(); }
 
     // ChunkProviderClient.chunkExists returns true even for its shared EmptyChunk.
-    void advance(World world, Entity self) {
+    public void advance(World world, Entity self) {
         if (entities()) {
             for (Entity e : world.loadedEntityList) {
                 if (e == null || e == self || !e.isEntityAlive()) continue;
@@ -157,6 +178,12 @@ final class ScoutScan {
         long until = System.nanoTime() + 2_000_000L;
         for (int n = 0; n < 160 && !complete(); n++) {
             Column col = columns.get(index);
+            // 采矿只需要下一批最近的目标。后续列即使在同一高度也进不了前八时结束本轮。
+            if (accept != null && section == 0 && hits.size() == LIMIT
+                    && Math.sqrt(col.distanceSq) > Math.sqrt(hits.peek().distanceSq) + origin.dist(nearest)) {
+                index = columns.size();
+                break;
+            }
             Chunk chunk = world.getChunkFromChunkCoords(col.x, col.z);
             if (!loaded(chunk)) {
                 index++;
@@ -189,8 +216,8 @@ final class ScoutScan {
         for (int z=0; z<16; z++) for (int x=0; x<16; x++) {
             if (!within(baseX+x, baseZ+z)) continue;
             for (int y=0; y<16; y++) {
-                Set<Integer> metas = blocks.get(slice.getBlockByExtId(x,y,z));
-                if (metas != null && (metas.contains(-1) || metas.contains(slice.getExtBlockMetadata(x,y,z))))
+                var block = slice.getBlockByExtId(x,y,z);
+                if ((extra != null || blocks.containsKey(block)) && matches(block, slice.getExtBlockMetadata(x,y,z)))
                     blockHit(chunk, baseX+x, slice.getYLocation()+y, baseZ+z);
             }
         }
@@ -206,7 +233,7 @@ final class ScoutScan {
         double d = dx*dx + dy*dy + dz*dz;
         if (hits.size() == LIMIT && hits.peek().distanceSq < d) return;
         BlockPos3 p = new BlockPos3(x,y,z);
-        offer(blockAt(chunk, p, d));
+        if (accept == null || accept.test(p)) offer(blockAt(chunk, p, d));
     }
 
     private static Hit blockAt(Chunk c, BlockPos3 p, double distanceSq) {

@@ -43,7 +43,7 @@ class AiApiIntegrationTest {
     @Test
     void toolSchemasAndFuzzySearchScoreChineseGtnhItems() {
         JsonArray tools = AiToolSchema.buildOpenAiToolsJson();
-        assertEquals(59, tools.size());
+        assertEquals(62, tools.size());
         var names = new java.util.HashSet<String>();
 
         boolean hasStartCraft = false;
@@ -74,6 +74,13 @@ class AiApiIntegrationTest {
                 assertTrue(values.contains("return_home"));
                 assertFalse(values.contains("run_plan"));
             }
+            if ("mine".equals(name)) {
+                var params = fn.getAsJsonObject("parameters");
+                assertEquals("query",params.getAsJsonArray("required").get(0).getAsString());
+                assertEquals("boolean",params.getAsJsonObject("properties").getAsJsonObject("torch").get("type").getAsString());
+            }
+            if (List.of("mine","mine_vein","mining_status","mining_resume").contains(name))
+                assertTrue(fn.getAsJsonObject("parameters").getAsJsonObject("properties").has("waitSeconds"));
             if ("visit_home".equals(name)) {
                 var params = fn.getAsJsonObject("parameters");
                 assertEquals(5, params.getAsJsonArray("required").size());

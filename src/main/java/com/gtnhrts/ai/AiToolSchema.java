@@ -78,7 +78,7 @@ public final class AiToolSchema {
             sb.append("根据用户的目标规划和调度。多个连续目标一次调用 run_plan。所有动作交给客户端执行，启动后不要轮询或重复下发。只报告工具已确认的结果。\n");
             sb.append("用接口的 tool_calls 调用工具，正文只写给玩家看的话。砍眼前的史莱姆树用 harvest_slime_trees，规划基地用 plan_base，二者单独调用，不需要猜坐标。\n");
             sb.append("合成先用 search_items 确认物品，再用 plan_craft 或 start_craft。采集范围明确时把来源写在 run_plan 的 sources，缺料才采集。只用公共机器，不改变产线设置。\n");
-            sb.append("产线布局用 plan_line，开拓用 earthwork，整理用 organize_storage，采矿用 mine_vein，种植和林业用 tend_field，备餐用 prepare_meals，科技推进用 advance_technology。需要确认时告知玩家，不能自行批准。用简体中文简洁回答。\n");
+            sb.append("产线布局用 plan_line，开拓用 earthwork，整理用 organize_storage，单挖用 mine，整脉用 mine_vein，一次启动后等回执，包满卸货返回用 mining_resume，种植和林业用 tend_field，备餐用 prepare_meals，科技推进用 advance_technology。需要确认时告知玩家，不能自行批准。用简体中文简洁回答。\n");
             if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
                 sb.append("\n当前实时游戏状态：\n").append(liveContextSummary.trim()).append("\n");
             }
@@ -91,7 +91,7 @@ public final class AiToolSchema {
             sb.append("Plan and dispatch goals. Use run_plan once for a sequence of goals. Let the client execute each job without polling or repeating calls. Report only confirmed results.\n");
             sb.append("Send tool_calls through the API. Keep markup out of the reply. Use harvest_slime_trees for slime trees in front and plan_base for a base preview. Call these individually without guessing coordinates.\n");
             sb.append("Identify items with search_items, then use plan_craft or start_craft. Include known gathering areas in run_plan sources to collect shortages on demand. Use public machines and preserve dedicated line settings.\n");
-            sb.append("Use plan_line for layouts, earthwork for terrain, organize_storage for chests, mine_vein for mining, tend_field for crops and trees, prepare_meals for food and advance_technology for quests. Leave approval to the player. Answer concisely in English.\n");
+            sb.append("Use plan_line for layouts, earthwork for terrain, organize_storage for chests, mine for blocks, mine_vein for whole veins, mining_resume after unloading, tend_field for crops and trees, prepare_meals for food and advance_technology for quests. Leave approval to the player. Answer concisely in English.\n");
             if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
                 sb.append("\nLive Game Context:\n").append(liveContextSummary.trim()).append("\n");
             }
@@ -416,11 +416,23 @@ public final class AiToolSchema {
         tools.add(fnTool("return_home",
                 RtsI18n.zhEn("采集结束后按客户端设置回家，确认落地后在基地继续下一步。", "Use the configured home command and resume the plan at base after a verified landing."),
                 paramsObj(prop("unload", "boolean", RtsI18n.zhEn("到家后存放矿物等收获，默认保留在背包", "Store harvested materials after arrival. Defaults to keeping them.")))));
+        var wait = prop("waitSeconds","integer",RtsI18n.zhEn("本地等待暂停、包满或完成，0 至 3600 秒，默认立即返回",
+                "Wait locally for pause, inventory full or completion, 0–3600 seconds. Default 0."));
+        var query = prop("query","string","ore:Coal / minecraft:iron_ore");
+        tools.add(fnTool("mine",RtsI18n.zhEn("自动寻路并逐格开采指定方块。多个目标用空格分隔。",
+                        "Mine matching blocks individually. Separate multiple targets with spaces."),
+                paramsObj(query,prop("limit","integer",RtsI18n.zhEn("开采数量，省略时挖附近匹配方块", "Block limit, default all nearby matches")),
+                        prop("torch","boolean",RtsI18n.zhEn("自动补光，默认关闭","Place torches, default off")),wait),"query"));
         tools.add(fnTool("mine_vein",
-                RtsI18n.zhEn("沿指定露头的相邻矿石采矿。省略坐标时选择附近露头。自动照明、封洞、回家补给。",
-                        "Mine connected exposed ores. Omit coordinates for the nearest outcrop. Light tunnels, seal openings and resupply automatically."),
+                RtsI18n.zhEn("从西北角起用匠魂大锤分层清空整条矿脉，自动寻路、换开掘铲、封洞、补光和拾取。选矿种或矿石坐标，省略时取最近矿脉。",
+                        "Clear a vein in layers from its northwest corner. Use a hammer and excavator, seal openings, light and collect drops."),
                 paramsObj(prop("x", "integer", "X"), prop("y", "integer", "Y"), prop("z", "integer", "Z"),
-                        prop("limit", "integer", RtsI18n.zhEn("最多采矿块数，1 至 4096，默认 128", "Maximum blocks, 1 to 4096, default 128")))));
+                        query,prop("limit","integer",RtsI18n.zhEn("矿石数上限，1 至 4096，省略时清完整脉",
+                                "Ore limit 1–4096, default entire vein")),wait)));
+        tools.add(fnTool("mining_status",RtsI18n.zhEn("查询最近一次采矿的边界、数量、掉落物、跳过位置和暂停原因。",
+                "Get mining bounds, progress, drops, skipped cells and reason for pause."),paramsObj(wait)));
+        tools.add(fnTool("mining_resume",RtsI18n.zhEn("卸货补给后回到原矿点，接着上次的采面、拾取和照明检查继续。",
+                "Resume at the paused site after unloading or resupplying."),paramsObj(wait)));
 
         tools.add(fnTool("oresim_mine_vein",
                 RtsI18n.zhEn("启动或停止自动挖矿。根据种子定位最近的匹配矿脉，挖掘并收集矿石。",

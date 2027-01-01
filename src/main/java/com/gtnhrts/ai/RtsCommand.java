@@ -23,7 +23,7 @@ public final class RtsCommand extends CommandBase {
 
     @Override public String getCommandName() { return "rts"; }
     @Override public String getCommandUsage(ICommandSender sender) {
-        return "/rts confirm | cancel | full on | full off | rewards on | rewards off | stop | status | organize [radius] | visit | home [unload] | veins on | veins off | mine [x y z] | farm | grove | slime | resin | level | meals [count] | advance [questId] | base | build | power | pe x y z [batches]";
+        return "/rts confirm | cancel | full on | full off | rewards on | rewards off | stop | status | organize [radius] | visit | home [unload] | veins on | veins off | mine [count] block [--torch] | minevein [query | x y z] | pause | resume | farm | grove | slime | resin | level | meals [count] | advance [questId] | base | build | power | pe x y z [batches]";
     }
     @Override public int getRequiredPermissionLevel() { return 0; }
 
@@ -57,6 +57,12 @@ public final class RtsCommand extends CommandBase {
             case "stop" -> {
                 TaskManager.get().stopAll(true);
                 yield zhEn("已停止自动任务", "Automation stopped");
+            }
+            case "pause", "resume" -> {
+                try {
+                    var miningNotice = MiningTools.control(mc,"#" + command);
+                    yield miningNotice == null ? zhEn("没有采矿任务", "No mining task") : miningNotice;
+                } catch (IllegalArgumentException e) { yield e.getMessage(); }
             }
             case "status" -> {
                 var tasks = TaskManager.get();
@@ -121,20 +127,23 @@ public final class RtsCommand extends CommandBase {
                             MultiblockStructureExtractor.isConstructable(held));
                     tool = "place_projection";
                 }
-                case "mine", "pe", "power" -> {
-                    boolean mine = args[0].equals("mine");
+                case "mine", "minevein" -> {
+                    return MiningTools.command(Minecraft.getMinecraft(),"#" + String.join(" ",args));
+                }
+                case "pe", "power" -> {
                     boolean pe = args[0].equals("pe");
-                    tool = mine ? "mine_vein" : pe ? "plan_line" : "power_machine";
+                    tool = pe ? "plan_line" : "power_machine";
                     if (pe) params.addProperty("preset", "lv_polyethylene");
-                    if (args.length == 4 || !mine && args.length == 5) {
+                    if (args.length == 4 || args.length == 5) {
                         position(params, args);
                         if (args.length == 5) params.addProperty(pe ? "batches" : "count", Integer.parseInt(args[4]));
-                    } else if (!mine || args.length != 1) throw new IllegalArgumentException("coordinates");
+                    } else throw new IllegalArgumentException("coordinates");
                 }
                 default -> { return getCommandUsage(sender); }
             }
         } catch (IllegalArgumentException e) {
             return switch (args[0]) {
+                case "mine", "minevein" -> e.getMessage();
                 case "visit" -> "/rts visit x y z dimension name";
                 case "home" -> "/rts home [unload]";
                 case "farm" -> "/rts farm x y z width length [seed[@meta] [passes]]";

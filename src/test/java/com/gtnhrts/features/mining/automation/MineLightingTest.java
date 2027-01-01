@@ -29,6 +29,14 @@ class MineLightingTest implements MineLighting.Floor {
     public int light(BlockPos3 pos) { return levels.getOrDefault(pos, 0); }
     public boolean spawnable(BlockPos3 pos) { return !unsafe.contains(pos); }
 
+    @Test void ignoresDarkSpaceOutsideThisExcavationAndLightsOnlyItsOwnFloor() {
+        for (int x = -4; x <= 4; x++) open(x,0,0,x >= 0 ? 8 : 2);
+        assertNull(MineLighting.choose(this,feet,p -> true,p -> p.x >= feet.x));
+        var far = feet.offset(3,0,0);
+        levels.put(far,7);
+        assertEquals(far,MineLighting.choose(this,feet,p -> true,p -> p.x >= feet.x));
+    }
+
     @Test void usesBlockLightAtTheDarkFloorEvenWhenPlayerIsBright() {
         for (int x = 0; x <= 4; x++) open(x, 0, 0, 11 - x);
         assertEquals(feet.offset(4, 0, 0), MineLighting.choose(this, feet, p -> true));

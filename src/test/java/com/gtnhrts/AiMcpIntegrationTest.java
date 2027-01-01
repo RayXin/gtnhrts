@@ -85,6 +85,7 @@ class AiMcpIntegrationTest {
             assertEquals(fn.get("description"), mcp.get("description"));
             assertTrue(names.add(mcp.get("name").getAsString()));
         }
+        assertTrue(names.containsAll(java.util.Set.of("mine", "mine_vein", "mining_status", "mining_resume")));
         assertTrue(names.containsAll(java.util.Set.of("take_screenshot", "get_held_item", "get_hotbar_items",
                 "get_inventory_items", "reload_patterns", "get_patterns", "get_recipe_sources", "diagnose_recipe",
                 "get_failure_log", "get_craft_queue", "get_task_info")));

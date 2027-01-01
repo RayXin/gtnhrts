@@ -21,7 +21,7 @@ class VeinSurveyCycleTest {
         OrePocketSurvey second = cycle.start(BOX, false);
         while (!second.scan(4096, actual)) {}
         assertEquals(MINE, cycle.afterScan(second.count(), false, 17));
-        assertEquals(50, second.planRoute(offset.up(), p -> VeinOutline.Cell.STONE).bounds.top());
+        assertEquals(50, second.planRoute(BOX).bounds.top());
         cycle.routeFinished();
         assertEquals(COMPLETE, cycle.afterScan(0, false, 18));
         assertEquals(1, cycle.mined(18));
@@ -44,7 +44,7 @@ class VeinSurveyCycleTest {
         }
         assertEquals(9, survey.count());
         assertEquals(new MiningArea(0, 9, 0, 9, 30, 38),
-                survey.planRoute(new BlockPos3(0, 30, 0), p -> VeinOutline.Cell.STONE).bounds);
+                survey.planRoute(new MiningArea(0,1,0,1,30,30)).bounds);
     }
 
     @Test

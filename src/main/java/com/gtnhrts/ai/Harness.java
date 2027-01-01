@@ -301,6 +301,13 @@ public final class Harness {
 
     public static void step(IExecutionStep action, IExecutionStep.Status state) {
         if (!tasks.owns(action) || state == IExecutionStep.Status.RUNNING) return;
+        if (action instanceof com.gtnhrts.features.mining.automation.MiningAction mine) {
+            var report = MiningTools.report(mine);
+            for (var entry : report.entrySet()) tasks.current().add(entry.getKey(),entry.getValue());
+            if (mine.paused()) tasks.defer(mine,mine.getStatusText(),report.get("next").getAsString());
+            else tasks.finish(mine,state == IExecutionStep.Status.DONE,mine.received(),mine.getStatusText());
+            return;
+        }
         int count = action instanceof DirectFetchAction f ? Math.toIntExact(f.received())
                 : action instanceof DropPickup pickup ? pickup.received()
                 : action instanceof MachineVisitAction v ? v.received()

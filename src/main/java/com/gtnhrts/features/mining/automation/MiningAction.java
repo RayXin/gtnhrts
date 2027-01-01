@@ -1,0 +1,520 @@
+package com.gtnhrts.features.mining.automation;
+
+import com.gtnhrts.features.survival.FieldAction;
+import com.gtnhrts.features.survival.FieldCare;
+import com.gtnhrts.features.survival.WorkSupplies;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.command.MiningRequest;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.navigation.world.FallingBlockWait;
+import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.production.execution.AreaHarvest;
+import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.actions.MineBlockAction;
+import com.gtnhrts.world.BlockPos3;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockFalling;
+import net.minecraft.client.Minecraft;
+import net.minecraft.init.Blocks;
+import net.minecraft.world.World;
+import net.minecraftforge.common.util.ForgeDirection;
+
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static com.gtnhrts.client.RtsI18n.zhEn;
+
+/** 一次采矿作业独占导航。暂停保留采面、封墙和实收记录，卸货期间完全交还角色。 */
+public final class MiningAction implements FieldAction {
+    private final MiningRequest request;
+    private final MiningTargets targets;
+    private final MiningSafety safety;
+    private final MiningDrops drops = new MiningDrops();
+    private final FallingBlockWait falling = new FallingBlockWait();
+    private final TargetProgress progress = new TargetProgress();
+    private final Map<BlockPos3,String> skipped = new LinkedHashMap<>();
+    private final Set<BlockPos3> forbidden = new HashSet<>();
+    private final Set<BlockPos3> stands = new HashSet<>();
+    private final int dimension;
+    private VeinOutline survey;
+    private VeinLayerCursor layers;
+    private BlockPos3 target, obstacle, stop, lastBreak, audit;
+    private MineBlockAction breaking;
+    private MineProtection protection;
+    private Goal goal;
+    private Block original;
+    private int meta, direction, failures, settling, mined, cleared, strikes, refills, checkedLayer;
+    private boolean verifyingLayer;
+    private boolean predicted, finishing, counted, paused, pauseRequested;
+    private String detail, code = "";
+
+    public void requestPause() { pauseRequested = true; }
+
+    public MiningAction(Minecraft mc, MiningRequest request) {
+        this.request = request;
+        this.dimension = mc.thePlayer.dimension;
+        var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (request.start() != null && (feet.distSq(request.start()) > 128*128
+                || !MiningSafety.loaded(mc.theWorld,request.start()) || !ObservedVeinAction.ore(mc.theWorld,request.start())))
+            throw new IllegalArgumentException(zhEn("请指定附近已加载的矿石坐标", "Select loaded ore within 128 blocks"));
+        safety = new MiningSafety(request.torch());
+        targets = new MiningTargets(request,feet,skipped.keySet());
+        target = request.start();
+        detail = zhEn("正在定位矿石", "Locating ore");
+    }
+
+    public boolean vein() { return request.vein(); }
+    public boolean torch() { return request.torch(); }
+    public boolean paused() { return paused; }
+    public int mined() { return mined; }
+    public int cleared() { return cleared; }
+    public int strikes() { return strikes; }
+    public void pickup(net.minecraft.entity.item.EntityItem item) { drops.pickup(item); }
+    public int received() { return drops.received(); }
+    public BlockPos3 pendingDrop() { return drops.missing() > 0 ? drops.first() : null; }
+    public int missing() { return drops.missing(); }
+    public int torches() { return safety.torches; }
+    public int sealed() { return safety.sealed; }
+    public BlockPos3 stopPosition() { return stop; }
+    public Map<BlockPos3,String> skipped() { return skipped; }
+    public String code() { return code; }
+    public MiningArea bounds() { return layers == null ? null : layers.bounds; }
+    public boolean predicted() { return predicted; }
+    public boolean controlsInput() { return breaking != null || protection != null || obstacle != null || lastBreak != null; }
+    @Override public BlockPos3 focus() { return breaking != null ? breaking.getPos() : target; }
+    @Override public WorkSupplies supplies() { return WorkSupplies.MINING; }
+    @Override public boolean betweenSteps() { return !controlsInput() && !drops.collecting() && !safety.breached(); }
+    @Override public boolean canPause() { return false; } // 本作业自行封洞、补光和交还背包，不触发回家补给。
+    @Override public String getStatusText() {
+        return detail + zhEn(" · 已挖 ", " · Cleared ") + cleared + zhEn("，目标 ", ", targets ") + mined
+                + zhEn("，跳过 ", ", skipped ") + skipped.size();
+    }
+    @Override public String getFailureReason() { return getStatusText(); }
+
+    public void resume(Minecraft mc) {
+        if (!paused || mc.thePlayer.dimension != dimension || stop == null
+                || stop.distSq(InputOverrideHandler.getPlayerFeet(mc.thePlayer)) > 32*32)
+            throw new IllegalArgumentException(zhEn("请先回到暂停的矿点 ", "Return to the paused mine ") + stop);
+        if (ProductionInventory.freeSlots(mc) == 0) throw new IllegalArgumentException(zhEn("请先腾出背包空间", "Free inventory space first"));
+        drops.snapshot(mc);
+        safety.retry();
+        progress.reset();
+        audit = null;
+        failures = settling = 0;
+        paused = false;
+        code = "";
+        detail = zhEn("继续采矿", "Resuming mining");
+    }
+
+    private Status hold(Minecraft mc, String reason, String message) {
+        paused = true;
+        stop = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        code = reason;
+        detail = message + " · #resume";
+        pause(mc);
+        return Status.FAILED;
+    }
+
+    @Override public void pause(Minecraft mc) {
+        if (breaking != null) breaking.cancel(mc);
+        if (protection != null) protection.cancel(mc);
+        drops.pause(mc);
+        breaking = null;
+        protection = null;
+        obstacle = null;
+        cancelPath();
+    }
+
+    @Override public void cancel(Minecraft mc) {
+        pause(mc);
+        if (!paused && code.isEmpty()) {
+            code = "stopped";
+            detail = zhEn("采矿已停止", "Mining stopped");
+        }
+    }
+
+    private void cancelPath() {
+        NavigationEngine.get().cancel();
+        goal = null;
+    }
+
+    /** 传给后台寻路的是当次快照。避开已有封墙、危险格和下一层，入口只允许清理天然地形。 */
+    public record Access(Set<BlockPos3> blocked, Set<BlockPos3> spawners, BlockPos3 target, int bottom) {
+        public boolean dangerous(int x, int y, int z) {
+            return MiningSafety.nearSpawner(spawners,x,y,z);
+        }
+
+        public boolean permits(Block b, int x, int y, int z) {
+            if (y < bottom || dangerous(x,y,z) || target != null && x == target.x && y == target.y && z == target.z
+                    || blocked.contains(new BlockPos3(x,y,z))) return false;
+            return soil(b) || b == Blocks.stone || b == Blocks.netherrack || b == Blocks.end_stone;
+        }
+    }
+
+    public Access access(BlockPos3 feet) {
+        var blocked = new HashSet<>(safety.walls);
+        blocked.addAll(forbidden);
+        int floor = layers == null ? 1 : Math.min(feet.y,layers.face().bottom());
+        return new Access(blocked,Set.copyOf(safety.spawners),target,floor);
+    }
+
+    public void obstacle(BlockPos3 p) { obstacle = p; }
+
+    @Override public Status tick(Minecraft mc) {
+        var player = mc.thePlayer;
+        var feet = InputOverrideHandler.getPlayerFeet(player);
+        var world = mc.theWorld;
+        drops.observe(mc);
+        if (player.capabilities.isCreativeMode || player.isInWater() || player.isBurning())
+            return hold(mc,"unsafe",zhEn("请回到安全的生存模式落脚点", "Return to safe ground in survival mode"));
+        if (protection != null) return protect(mc);
+        if (breaking != null && world.isAirBlock(breaking.getPos().x,breaking.getPos().y,breaking.getPos().z))
+            return dig(mc);
+        boolean full = ProductionInventory.freeSlots(mc) == 0;
+        if (breaking != null && !pauseRequested && !full) return dig(mc);
+        if (!player.onGround && !pauseRequested && !full) return Status.RUNNING;
+        if (player.onGround && breaking == null && !(cleared == 0 && (full || pauseRequested))) {
+            safety.observe(world,feet);
+            protection = safety.inspect(mc,feet,NavigationEngine.get().getNextWaypoint());
+        }
+        if (protection != null) {
+            cancelPath();
+            obstacle = null;
+            return protect(mc);
+        }
+        if (pauseRequested) {
+            pauseRequested = false;
+            return hold(mc,"paused",zhEn("采矿已暂停", "Mining paused"));
+        }
+        if (full)
+            return hold(mc,"inventory_full",zhEn("背包已满，卸货后回到 ", "Inventory full. Unload and return to ") + feet);
+        if (FieldCare.emergency(mc))
+            return hold(mc,"danger",zhEn("附近有敌人或生命值过低，请先脱险", "Hostile or low health. Get to safety first"));
+        if (lastBreak != null) {
+            if (falling.waiting(world,lastBreak)) {
+                if (++settling > 100) return hold(mc,"falling",zhEn("落沙未停 ", "Falling blocks at ") + lastBreak);
+                return Status.RUNNING;
+            }
+            lastBreak = null;
+            settling = 0;
+        }
+        BlockPos3 next = obstacle != null ? obstacle : goal != null ? feet :
+                target != null ? target : layers != null ? layers.current() : feet;
+        if (drops.due(finishing || verifyingLayer ? null : next)) {
+            if (goal != null && drops.missing() > 0) { cancelPath(); obstacle = null; }
+            detail = zhEn("核对掉落物 ", "Checking drops ") + drops.first();
+            var state = drops.sweep(mc,finishing);
+            if (state == Status.FAILED)
+                return hold(mc,"drops_unconfirmed",zhEn("掉落物尚未收齐，请检查 ", "Uncollected drops. Check ") + drops.first());
+            if (state == Status.RUNNING) return state;
+        }
+        if (finishing || verifyingLayer) return finish(mc,feet);
+        if (obstacle != null) {
+            var p = obstacle;
+            obstacle = null;
+            if (!access(feet).permits(world.getBlock(p.x,p.y,p.z),p.x,p.y,p.z) || unsafe(mc,p)) {
+                forbidden.add(p);
+                cancelPath();
+                return Status.RUNNING;
+            }
+            return begin(mc,p,true);
+        }
+
+        if (layers == null && target == null) {
+            if (!targets.ready(mc,feet)) return Status.RUNNING;
+            target = targets.next();
+            if (target == null) {
+                if (mined == 0 && !drops.pending() && cleared == 0) {
+                    code = "not_found";
+                    detail = zhEn("附近没有可安全开采的匹配方块", "No matching accessible blocks nearby");
+                    return Status.FAILED;
+                }
+                finishing = true;
+                return Status.RUNNING;
+            }
+            progress.reset();
+        }
+        if (vein() && layers == null) {
+            if (!MiningSafety.loaded(world,target)) return hold(mc,"unloaded",zhEn("矿点未加载 ", "Mine not loaded ") + target);
+            if (!ObservedVeinAction.ore(world,target)) {
+                code = "not_ore";
+                detail = zhEn("请指定矿石，例如 ore:Coal", "Select an ore such as ore:Coal");
+                return Status.FAILED;
+            }
+            if (survey == null) survey = new VeinOutline(target);
+            detail = zhEn("测量矿脉范围 ", "Measuring vein ") + target;
+            if (!survey.scan(world)) {
+                if (survey.missing() != null) {
+                    var p = survey.missing();
+                    if (progress.stalled(feet,p,0) || failedRoute()) return hold(mc,"unloaded",zhEn("矿脉边缘尚未加载 ", "Unloaded edge ") + p);
+                    if (goal == null || !NavigationEngine.get().isBusy()) walk(Goals.xz(p.x,p.z),false);
+                }
+                return Status.RUNNING;
+            }
+            cancelPath();
+            predicted = survey.predicted();
+            layers = new VeinLayerCursor(survey.area());
+            checkedLayer = layers.face().top();
+            survey = null;
+            resetTarget();
+        }
+        if (layers != null && target == null) {
+            for (int i=0; i<256; i++) {
+                var p = layers.current();
+                if (p == null) {
+                    finishing = true;
+                    return Status.RUNNING;
+                }
+                if (layers.face().top() != checkedLayer) {
+                    verifyingLayer = true;
+                    return Status.RUNNING;
+                }
+                if (!MiningSafety.loaded(world,p)) return hold(mc,"unloaded",zhEn("采面尚未加载 ", "Unloaded layer ") + p);
+                if (empty(world,p)) {
+                    layers.advance(false);
+                    continue;
+                }
+                target = p;
+                direction = layers.approachSide();
+                break;
+            }
+            if (target == null) return Status.RUNNING;
+        }
+        if (!MiningSafety.loaded(world,target)) return hold(mc,"unloaded",zhEn("目标未加载 ", "Target not loaded ") + target);
+        if (empty(world,target) || !vein() && !targets.matches(world,target)) {
+            if (vein()) layers.advance(false);
+            resetTarget();
+            return Status.RUNNING;
+        }
+        if (!validTarget(world,target) || safety.protectedAt(world,target)) return skip(mc,"protected");
+        if (goal == null && drops.due(target)) return Status.RUNNING;
+        if (progress.stalled(feet,target,0)) return skip(mc,"no_path");
+        if (failedRoute()) {
+            goal = null;
+            if (++failures > 2) return skip(mc,"no_path");
+            direction = 0;
+        }
+        var aim = direction == 0 ? InputOverrideHandler.findReachableBlockHit(mc,target)
+                : InputOverrideHandler.findReachableBlockSideHit(mc,target,side(),true);
+        if (aim != null && !standingOn(mc,target)) {
+            cancelPath();
+            return begin(mc,target,false);
+        }
+        var nav = NavigationEngine.get();
+        if (goal != null && nav.isBusy()) return Status.RUNNING;
+        if (goal != null) {
+            stands.add(feet);
+            if (++failures > 3) return skip(mc,"no_stand");
+            direction = 0;
+        }
+        detail = zhEn("前往采面 ", "Approaching ") + target;
+        Goal approach = direction == 0
+                ? new OreMiningController.GoalMineOre(target.x,target.y,target.z,false,stands)
+                : Goals.block(new BlockPos3(target.x+direction,layers.face().bottom(),target.z));
+        walk(layers == null ? approach : layers.face().keepAboveFloor(approach),true);
+        return Status.RUNNING;
+    }
+
+    private Status protect(Minecraft mc) {
+        detail = protection.getStatusText();
+        var state = protection.tick(mc);
+        if (protection.lastSealed() != null) safety.sealed(protection.lastSealed());
+        if (state == Status.FAILED) {
+            if (!safety.insetSeal(mc.theWorld,protection.unsupportedMouth()))
+                return hold(mc,"supplies",protection.getFailureReason());
+            protection.cancel(mc);
+            protection = null;
+        }
+        if (state == Status.DONE) {
+            safety.placed();
+            protection = null;
+        }
+        return Status.RUNNING;
+    }
+
+    private void walk(Goal destination, boolean dig) {
+        goal = destination;
+        NavigationEngine.get().setGoalAndPath(goal,dig,false,false);
+    }
+
+    private boolean failedRoute() {
+        return goal != null && NavigationEngine.get().getState() == NavigationEngine.State.FAILED;
+    }
+
+    private static boolean standingOn(Minecraft mc, BlockPos3 p) {
+        var box = mc.thePlayer.boundingBox;
+        return p.y == (int)Math.floor(box.minY)-1 && p.x+1 > box.minX && p.x < box.maxX && p.z+1 > box.minZ && p.z < box.maxZ;
+    }
+
+    private boolean unsafe(Minecraft mc, BlockPos3 p) {
+        return standingOn(mc,p) || safety.protectedAt(mc.theWorld,p);
+    }
+
+    private static boolean soil(Block b) {
+        return b == Blocks.gravel || b == Blocks.sand || b == Blocks.dirt || b == Blocks.grass
+                || b == Blocks.clay || b == Blocks.soul_sand;
+    }
+
+    private static boolean empty(World w, BlockPos3 p) {
+        Block b = w.getBlock(p.x,p.y,p.z);
+        return w.isAirBlock(p.x,p.y,p.z) || b == Blocks.torch
+                || "TConstruct:decoration.stonetorch".equals(Block.blockRegistry.getNameForObject(b));
+    }
+
+    private boolean validTarget(World world, BlockPos3 p) {
+        var block = world.getBlock(p.x,p.y,p.z);
+        if (block.getBlockHardness(world,p.x,p.y,p.z) < 0 || block.getMaterial().isLiquid()) return false;
+        return !vein() ? targets.matches(world,p) : soil(block) || ObservedVeinAction.hostRock(world,p)
+                || ObservedVeinAction.ore(world,p);
+    }
+
+    private ForgeDirection side() { return direction < 0 ? ForgeDirection.WEST : ForgeDirection.EAST; }
+
+    private Status begin(Minecraft mc, BlockPos3 p, boolean access) {
+        var w = mc.theWorld;
+        original = w.getBlock(p.x,p.y,p.z);
+        meta = w.getBlockMetadata(p.x,p.y,p.z);
+        counted = !access && (!vein() || ObservedVeinAction.ore(w,p));
+        var action = new MineBlockAction(p,false,true).forMining();
+        if (vein() || soil(original) && ProductionInventory.slots(mc.thePlayer.inventory.mainInventory).stream()
+                .anyMatch(t -> AreaHarvest.kind(t) == AreaHarvest.Tool.EXCAVATOR && !ToolSet1710.isBrokenOrNearBreaking(t))) {
+            var kind = soil(original) ? AreaHarvest.Tool.EXCAVATOR : AreaHarvest.Tool.HAMMER;
+            boolean hammer = kind == AreaHarvest.Tool.HAMMER;
+            boolean available = false, capable = false, area = false;
+            var scope = new AreaHarvest.Scope(kind, q -> layers != null && layers.allowed(q) && q.x == p.x
+                    && validTarget(w,q) && !safety.protectedAt(w,q) && !skipped.containsKey(q)
+                    && (hammer || soil(w.getBlock(q.x,q.y,q.z))),
+                    q -> ObservedVeinAction.ore(w,q),request.limit()-mined);
+            var aim = !access && direction != 0 ? InputOverrideHandler.findReachableBlockSideHit(mc,p,side(),true) : null;
+            for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
+                if (AreaHarvest.kind(stack) != kind || ToolSet1710.isBrokenOrNearBreaking(stack)) continue;
+                available = true;
+                if (!ToolSet1710.canStackHarvestBlock(original,meta,stack)) continue;
+                capable = true;
+                if (aim != null && AreaHarvest.check(mc,p,aim,stack,scope) != null) {
+                    area = true;
+                    break;
+                }
+            }
+            if (!available && hammer) return hold(mc,"tool",zhEn("请补充可用的匠魂大锤", "Supply a Tinkers' hammer"));
+            if (!capable) {
+                if (!access) return skip(mc,available ? "harvest_level" : "excavator_missing");
+                forbidden.add(p);
+                cancelPath();
+                return Status.RUNNING;
+            }
+            if (area) action.onVeinFace(scope,side());
+            else action.trimWith(kind);
+            detail = (hammer ? zhEn("大锤 ", "Hammer ") : zhEn("开掘铲 ", "Excavator ")) + p;
+        } else detail = zhEn("开采 ", "Mining ") + p;
+        falling.beforeBreak(w,p);
+        drops.begin(mc,p);
+        breaking = action;
+        return dig(mc);
+    }
+
+    private Status dig(Minecraft mc) {
+        var p = breaking.getPos();
+        var w = mc.theWorld;
+        boolean access = !p.equals(target);
+        if (!MiningSafety.loaded(w,p)) return hold(mc,"unloaded",zhEn("采掘区块未加载 ", "Chunk unloaded ") + p);
+        if (!w.isAirBlock(p.x,p.y,p.z) && (safety.protectedAt(w,p) || original != w.getBlock(p.x,p.y,p.z)
+                || meta != w.getBlockMetadata(p.x,p.y,p.z))) return reject(mc,p,access,"changed");
+        var state = breaking.tick(mc);
+        if (state == Status.RUNNING) return state;
+        if (state == Status.FAILED) {
+            if (breaking.unreachable()) return reject(mc,p,access,"no_path");
+            return hold(mc,"tool",breaking.getFailureReason());
+        }
+        if (!w.isAirBlock(p.x,p.y,p.z)) {
+            if (w.getBlock(p.x,p.y,p.z) instanceof BlockFalling && ++refills <= 32) {
+                breaking = null;
+                return Status.RUNNING;
+            }
+            if (++settling <= 10) return Status.RUNNING;
+            return reject(mc,p,access,"unconfirmed");
+        }
+        var opened = breaking.clearedArea(w);
+        // 服务端的相邻方块更新可能迟于落锤中心。只在断面尚未同步时短等，剩余格由游标逐个补挖。
+        if (opened.size() < breaking.strikeSize() && ++settling < 4) return Status.RUNNING;
+        if (opened.isEmpty()) opened = List.of(p);
+        if (opened.size() > 1) strikes++;
+        cleared += opened.size();
+        if (!access) {
+            if (counted) mined++;
+            for (var ore : breaking.targets()) if (!p.equals(ore) && opened.contains(ore)) mined++;
+        }
+        drops.broken();
+        safety.opened(w,opened);
+        lastBreak = p;
+        settling = refills = 0;
+        breaking = null;
+        if (!access) {
+            if (layers != null) layers.advance(true);
+            resetTarget();
+        }
+        if (mined >= request.limit()) finishing = true;
+        return Status.RUNNING;
+    }
+
+    private Status reject(Minecraft mc, BlockPos3 p, boolean access, String reason) {
+        breaking.cancel(mc);
+        breaking = null;
+        if (!access) return skip(mc,reason);
+        forbidden.add(p);
+        cancelPath();
+        return Status.RUNNING;
+    }
+
+    private Status skip(Minecraft mc, String why) {
+        skipped.put(target,why);
+        forbidden.add(target);
+        if (layers != null) layers.skip();
+        resetTarget();
+        return Status.RUNNING;
+    }
+
+    private void resetTarget() {
+        if (goal != null) cancelPath();
+        target = null;
+        failures = direction = refills = 0;
+        stands.clear();
+        progress.reset();
+    }
+
+    private Status finish(Minecraft mc, BlockPos3 feet) {
+        var dark = safety.darkFloor(mc.theWorld);
+        if (dark != null) {
+            if (dark.equals(audit) && !NavigationEngine.get().isBusy() || progress.stalled(feet,dark,0))
+                return hold(mc,"unlit",zhEn("仍有暗处，请检查 ", "Unlit floor at ") + dark);
+            if (!dark.equals(audit)) {
+                audit = dark;
+                detail = zhEn("复查照明 ", "Checking light ") + dark;
+                walk(Goals.block(dark),false);
+                safety.retry();
+            }
+            return Status.RUNNING;
+        }
+        cancelPath();
+        if (verifyingLayer) {
+            checkedLayer = layers.face().top();
+            verifyingLayer = false;
+            audit = null;
+            progress.reset();
+            return Status.RUNNING;
+        }
+        if (cleared == 0 || !vein() && (mined == 0 || request.limit() != Integer.MAX_VALUE && mined < request.limit())) {
+            detail = zhEn("可采目标不足，已核对现有掉落物", "Insufficient accessible targets. Drops checked");
+            code = "insufficient_targets";
+            return Status.FAILED;
+        }
+        detail = zhEn("采矿结束，掉落物已核对", "Mining finished. Drops checked");
+        code = "completed";
+        return Status.DONE;
+    }
+}

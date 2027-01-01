@@ -9,7 +9,7 @@ import java.util.Locale;
 
 /** 计划只包含客户端能判定完成结果的动作。授权、停机和修改权限留在计划外。 */
 record AgentPlan(String action, JsonObject arguments) {
-    static final List<String> ACTIONS = List.of("place_projection", "plan_line", "power_machine", "organize_storage", "mine_vein",
+    static final List<String> ACTIONS = List.of("place_projection", "plan_line", "power_machine", "organize_storage", "mine", "mine_vein",
             "earthwork", "tend_field", "ensure_item", "start_craft", "prepare_meals", "advance_technology", "visit_home", "return_home");
     static final List<String> GATHER = List.of("earthwork", "tend_field", "mine_vein");
 
@@ -107,6 +107,9 @@ record AgentPlan(String action, JsonObject arguments) {
                     || shape.equals("multiblock") && (params.has("width") || params.has("height") || params.has("length")))
                 throw new IllegalArgumentException("shape");
         }
+        if (tool.equals("mine") && !params.has("query")) throw new IllegalArgumentException("query");
+        if (tool.equals("mine_vein") && params.has("x") && params.has("query"))
+            throw new IllegalArgumentException("mine_vein");
         if (tool.equals("plan_line")) validateLine(params);
         if (tool.equals("advance_technology") && params.has("questId") && params.has("chapterId"))
             throw new IllegalArgumentException("questId");
@@ -141,7 +144,7 @@ record AgentPlan(String action, JsonObject arguments) {
                 case "radius" -> n >= 1 && n <= 256;
                 case "spacing" -> n >= 1 && n <= 8;
                 case "batches" -> n >= 0 && n <= 6 && tool.equals("plan_line");
-                case "limit" -> n >= 1 && n <= (tool.equals("advance_technology") ? 100 : 4096);
+                case "limit" -> n >= 1 && (tool.equals("mine") || n <= (tool.equals("advance_technology") ? 100 : 4096));
                 default -> n >= 0 && n <= 32767;
             };
             if (!valid) throw new IllegalArgumentException(key);

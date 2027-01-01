@@ -398,6 +398,21 @@ plan = ore(action="plan", ores=[{"raw": raw, "product": product, "count": 16}])
 - `./gtnh ore '{"action":"trial","plan":"本局计划号","order":1,"stage":1,"id":"ore-1","waitSeconds":120}'` 先检查控制器和仓室，只试固定产量的蒸汽多方块工序。未成形、供能不足、运行中或端口不明时停止。遇堵塞核对 `machine_status`、`trial_receipt` 和待取出料，避免重复投料。
 - 有余量和验证通过的回执时，用 `./gtnh ore '{"action":"finish","receipt":"试产回执号","id":"ore-2","waitSeconds":120}'` 续单。用 `./gtnh ore '{"action":"store","task":"ore-1","box":{"x":5,"y":64,"z":3},"id":"store-1"}'` 将这笔生产实收存入指定箱子。限同一世界和维度内的普通无标签物品。每笔生产只允许发起一次入库，部分成功时先核对箱内和背包。
 
+#### 客户端采矿
+
+```sh
+./gtnh act mine '{"query":"ore:Coal","limit":32,"torch":true}' coal-blocks 3600
+./gtnh act mine_vein '{"query":"ore:Coal"}' coal-vein 3600
+./gtnh query mining_status '{}'
+./gtnh act mining_resume '{}' coal-resume 3600
+```
+
+前两行任选一种启动。客户端负责找矿、寻路、选工具、封洞、拾取和核对，整脉模式始终补光。命令行末尾的秒数用于本地等待。直接调 MCP 时，把 `waitSeconds` 放在参数里，可等 0 到 3600 秒。超时不会取消作业。需要继续等时，命令行用 `./gtnh wait 任务号 3600`，MCP 用 `mining_status` 并传 `waitSeconds`。等待和执行都无需模型逐步调度。
+
+`bounds` 的东、南边界不含端点，高度含两端。`predicted=true` 表示通过种子核对到生成范围，否则使用实测同矿带外接矩形。`cleared` 包括通道和夹石，`mined` 只记目标，`areaStrikes` 记一次挖开多格的次数。`skippedBlocks` 最多列 24 个跳过位置和原因。`received` 是背包实收件数，`missing` 是已观察但尚未收齐的件数，`pendingDrop` 指向待收位置。
+
+背包满时回执为 `phase=deferred`、`code=inventory_full`，交还角色并给出 `returnTo`。卸货补给后回到该处，用新任务号调用 `mining_resume`。若 `code=drops_unconfirmed`，先检查地面、背包和拾取路径。方块变为空气或掉落实体消失都不能单独作为收货依据。
+
 #### 连续任务
 
 向 `POST /api/v1/tool/run_plan` 提交 1 至 64 步。下面的示例在指定位置摆放公共 LV 电炉，装入电池，再按任务书推进到「基础加工」。坐标需要换成当前世界的空地。准备机器、圆石、已充电的 LV 电池和任务所需材料。
@@ -422,7 +437,9 @@ plan = ore(action="plan", ores=[{"raw": raw, "product": product, "count": 16}])
 | `organize_storage` | 整理 `radius` 格内允许读写的仓储，默认 16 格。先归入匹配的抽屉和桶，再按用途分箱，同类尽量相邻。不可堆叠或带特殊数据的物品只在原箱整理。位置不足时估算缺少的普通单箱数。 |
 | `harvest_slime_trees` | 单独调用，无参数。锁定前方 16 格内树干可见的成熟史莱姆树，用匠魂伐木斧采收并拾取，不补种。 |
 | `plan_base` | 单独调用，无参数。在前方平地预览 7×9 起步基地。即使开启完全授权，也要由玩家输入 `/rts confirm` 建造或 `/rts cancel` 取消。 |
-| `mine_vein` | `x,y,z` 指定矿石，省略时在附近选择能接近的露头。`limit` 默认 128，最多 4096 块。准备火把、填洞方块和单格镐。可清理紧贴露头、阻挡视线或拾取的天然岩石。结束时报告实际开采数量和未能拾取的地点数。 |
+| `mine` | `query` 用空格分隔方块名、方块名@元数据或 `ore:Coal`。`limit` 是开采块数，省略时挖附近匹配方块。设 `torch:true` 自动补光。 |
+| `mine_vein` | 用 `query` 选矿种，或用 `x,y,z` 指定矿石，均省略时选附近矿石。默认用匠魂大锤、开掘铲分层清空矿脉，包含夹石。可选 `limit` 限制矿石数，取 1 到 4096。 |
+| `mining_status`、`mining_resume` | 查询本局最近一次采矿，或在同维度暂停点 32 格内续挖。新采矿任务、断开连接会替换或清除暂停进度。 |
 | `visit_home` | 通过 `/home` 前往已设好的作业点。填写家点名称 `name`、维度 `dimension` 和脚下坐标 `x,y,z`。收到服务器定位并核对落点后才执行下一步。 |
 | `return_home` | 结束采集时回基地，核实落地后执行下一步。默认保留背包，传 `unload: true` 卸下矿物等收获。仅发送本地设置的回家指令。 |
 | `earthwork` | 从 `x,y,z` 沿正方向清理 `width,height,length` 内的自然地形，最多 4096 格。指定 `floor` 时用 `filler` 填平到该高度。 |

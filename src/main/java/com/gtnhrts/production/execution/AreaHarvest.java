@@ -79,7 +79,7 @@ public final class AreaHarvest {
         for (var p : cells) {
             if (!world.blockExists(p.x, p.y, p.z)) return null;
             if (world.isAirBlock(p.x, p.y, p.z)) continue;
-            if (!scope.allowed.test(p) || !safe(mc, p, stack) || blocks.size() >= remaining) return null;
+            if (!scope.allowed.test(p) || !safe(mc, p, stack, cells) || blocks.size() >= remaining) return null;
             blocks.add(p);
             if (scope.counts.test(p)) targets.add(p);
         }
@@ -88,7 +88,7 @@ public final class AreaHarvest {
         return new Strike(side, List.copyOf(blocks), List.copyOf(targets));
     }
 
-    private static boolean safe(Minecraft mc, BlockPos3 p, ItemStack stack) {
+    private static boolean safe(Minecraft mc, BlockPos3 p, ItemStack stack, List<BlockPos3> cells) {
         var world = mc.theWorld;
         var b = world.getBlock(p.x, p.y, p.z);
         if (world.getTileEntity(p.x, p.y, p.z) != null || b.getMaterial().isLiquid()
@@ -97,11 +97,23 @@ public final class AreaHarvest {
         var box = mc.thePlayer.boundingBox;
         if (p.y == (int) Math.floor(box.minY) - 1 && p.x + 1 > box.minX && p.x < box.maxX
                 && p.z + 1 > box.minZ && p.z < box.maxZ) return false;
-        if (MineProtection.supportsLoad(world, p)) return false;
+        // 同一铲内的上层砂砾也会逐格校验。采面外承重的格子仍留给单格处理。
+        if (MineProtection.supportsLoad(world, p)
+                && (kind(stack) != Tool.EXCAVATOR || !cells.contains(p.up()))) return false;
         for (var d : ForgeDirection.VALID_DIRECTIONS) {
             var n = p.offset(d.offsetX, d.offsetY, d.offsetZ);
             var next = world.getBlock(n.x, n.y, n.z);
-            if (next == Blocks.torch || next == Blocks.ladder || next == Blocks.wall_sign
+            if (next == Blocks.torch) {
+                int supportSide = switch (world.getBlockMetadata(n.x,n.y,n.z)) {
+                    case 1 -> 5;
+                    case 2 -> 4;
+                    case 3 -> 3;
+                    case 4 -> 2;
+                    default -> 1;
+                };
+                if (d.ordinal() == supportSide) return false;
+            }
+            if (next == Blocks.ladder || next == Blocks.wall_sign
                     || next == Blocks.redstone_torch || next == Blocks.lever || next == Blocks.rail) return false;
         }
         return true;

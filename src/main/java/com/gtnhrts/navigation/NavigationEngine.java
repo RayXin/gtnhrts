@@ -717,7 +717,9 @@ public final class NavigationEngine {
         }
         MinecraftWorldView worldView = MinecraftWorldView.capture(
                 mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, false);
-        worldView.setMiningBounds(MiningManager.get().getMiner().pathBreakBounds(start));
+        var mining = com.gtnhrts.production.execution.TaskManager.get().mining();
+        if (mining != null) worldView.setMiningAccess(mining.access(start));
+        else worldView.setMiningBounds(MiningManager.get().getMiner().pathBreakBounds(start));
         boolean mayLaunch = !walkFallback && allowTakeoffForGoal && routeStrategy.canTakeOff() && !takeoffFailed
                 && goal.allowsStep(start.y, start.y + 1) && flightEquipment(mc.thePlayer)
                 && mc.thePlayer.ridingEntity == null;

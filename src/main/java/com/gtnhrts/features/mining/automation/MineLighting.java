@@ -28,13 +28,18 @@ final class MineLighting {
     private record Site(BlockPos3 pos, int coverage, int distance) {}
 
     static BlockPos3 choose(Floor floor, BlockPos3 feet, Predicate<BlockPos3> reachable) {
+        return choose(floor,feet,reachable,p -> true);
+    }
+
+    static BlockPos3 choose(Floor floor, BlockPos3 feet, Predicate<BlockPos3> reachable,
+                            Predicate<BlockPos3> workArea) {
         var area = connected(floor, feet);
         var dark = new ArrayList<BlockPos3>();
         var lights = new HashMap<BlockPos3, Integer>();
         for (var p : area.keySet()) {
             int light = floor.light(p);
             lights.put(p, light);
-            if (light < SAFE_LIGHT && floor.spawnable(p)) dark.add(p);
+            if (light < SAFE_LIGHT && workArea.test(p) && floor.spawnable(p)) dark.add(p);
         }
         if (dark.isEmpty()) return null;
 
@@ -45,7 +50,7 @@ final class MineLighting {
         boolean near = dark.stream().anyMatch(p -> area.get(p) <= 3);
         var sites = new ArrayList<Site>();
         for (var p : area.keySet()) {
-            if (feet.distSq(p) > 25 || !near && lights.get(p) > SAFE_LIGHT) continue;
+            if (!workArea.test(p) || feet.distSq(p) > 25 || !near && lights.get(p) > SAFE_LIGHT) continue;
             var distances = lightPaths(air, p);
             int coverage = 0, distance = 0;
             for (var cell : dark) {
@@ -56,8 +61,9 @@ final class MineLighting {
             }
             if (coverage > 0) sites.add(new Site(p, coverage, distance));
         }
-        sites.sort(Comparator.comparingInt(Site::coverage).reversed().thenComparingInt(Site::distance)
-                .thenComparingInt(site -> lights.get(site.pos)));
+        // 覆盖数相同时，优先贴近暗端，减少和已有火把的重叠。
+        sites.sort(Comparator.comparingInt(Site::coverage).reversed()
+                .thenComparingInt(site -> lights.get(site.pos)).thenComparingInt(Site::distance));
         for (var site : sites) if (reachable.test(site.pos)) return site.pos;
         return null;
     }

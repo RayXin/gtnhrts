@@ -47,6 +47,8 @@ class ScoutTest {
         assertFalse(BaritoneCommands.local("/rts mine"));
         assertFalse(BaritoneCommands.local("#123"));
         assertEquals(List.of("#follow"),BaritoneCommands.complete("#fol"));
+        assertEquals(List.of("#mine","#minevein"),BaritoneCommands.complete("#min"));
+        assertTrue(BaritoneCommands.complete("#mine iron_ore --t").contains("--torch"));
         assertTrue(BaritoneCommands.complete("#find diamon").contains("minecraft:diamond_ore"));
         assertTrue(BaritoneCommands.complete("#find entity co").contains("Cow"));
         assertEquals(ScoutRequest.Kind.PLAYER, ScoutRequest.parse("#follow player Alex",origin).kind());
@@ -82,6 +84,26 @@ class ScoutTest {
             scan.advance(world,null);
         } while (!scan.complete());
         return scan;
+    }
+
+    @Test void miningScanExcludesSkippedCellsAndRefillsFromTheNearestRemainingBlocks() {
+        var world = mock(WorldClient.class);
+        var a = chunk(world,-1,-1);
+        for (int i=1; i<=11; i++) set(a,-i,64,-1,"iron_ore",0);
+        set(a,-1,65,-1,"wool",4);
+        var skip = new java.util.HashSet<BlockPos3>();
+        skip.add(origin);
+        var scan = ScoutScan.mining(List.of("wool@4"),origin,
+                (b,m) -> b == Block.getBlockFromName("minecraft:iron_ore"),p -> !skip.contains(p));
+        while (!scan.complete()) scan.advance(world,null);
+        assertEquals(8,scan.candidates().size());
+        assertTrue(scan.candidates().contains(origin.up()));
+        assertFalse(scan.candidates().contains(origin));
+        skip.addAll(scan.candidates());
+        scan.restart(new BlockPos3(-11,64,-1));
+        while (!scan.complete()) scan.advance(world,null);
+        assertEquals(List.of(new BlockPos3(-11,64,-1),new BlockPos3(-10,64,-1),new BlockPos3(-9,64,-1)),
+                scan.candidates());
     }
 
     @Test void actualChunkSectionsRespectNegativeBoundariesWorldHeightMetadataAndUnloadedChunks() {

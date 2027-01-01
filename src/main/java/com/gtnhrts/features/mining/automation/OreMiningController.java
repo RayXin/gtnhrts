@@ -903,8 +903,7 @@ public final class OreMiningController {
                 }
                 activeVein = current;
             }
-            MiningArea predicted = new MiningArea(activeVein.veinWestX, activeVein.veinEastX,
-                    activeVein.veinNorthZ, activeVein.veinSouthZ, activeVein.veinMinY - 1, activeVein.veinMinY + 7);
+            MiningArea predicted = VeinOutline.generated(activeVein);
             boolean variableHeight = !GtnhOreSimulator.getDimensionPool(world,
                     GtnhOreSimulator.getDimensionName(world)).respectsHeights;
             survey = cycle.start(predicted, variableHeight);
@@ -943,7 +942,7 @@ public final class OreMiningController {
         }
         NavigationEngine.get().cancel();
         surveyed = true;
-        plannedRoute = survey.planRoute(feet, p -> material(world, p));
+        plannedRoute = survey.planRoute(VeinOutline.generated(activeVein));
         survey = null;
         // 进场楼梯与站位可以在采面外，实际下锤仍受本层范围限制。
         MiningArea ore = plannedRoute.face();

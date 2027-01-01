@@ -35,6 +35,11 @@ public final class MineProtection implements IExecutionStep {
     private Block expected;
     private int wait, countBefore, slot, unsupported;
     private String problem = "";
+    private BlockPos3 sealed;
+    BlockPos3 lastSealed() { return sealed; }
+    BlockPos3 unsupportedMouth() {
+        return !lighting && expected == null && unsupported > 0 && unsupported >= cells.size() ? cells.peek() : null;
+    }
 
     private record Tunnel(World world, Set<BlockPos3> trail, net.minecraft.util.AxisAlignedBB player) implements TunnelSafety.Terrain {
         public boolean passage(BlockPos3 p) {
@@ -55,6 +60,14 @@ public final class MineProtection implements IExecutionStep {
         this.cells = new ArrayDeque<>(cells);
         dimension = mc.thePlayer.dimension;
         original = mc.thePlayer.inventory.currentItem;
+    }
+
+    static MineProtection seal(Minecraft mc, List<BlockPos3> cells) {
+        return new MineProtection(mc,false,cells);
+    }
+
+    static MineProtection light(Minecraft mc, BlockPos3 pos) {
+        return new MineProtection(mc,true,List.of(pos));
     }
 
     public int blocksNeeded() { return lighting ? 0 : cells.size(); }
@@ -92,7 +105,7 @@ public final class MineProtection implements IExecutionStep {
         return new MineProtection(mc, false, wall.air(at) ? List.of(at.up(), at) : List.of(at.up()));
     }
 
-    private record Floor(World world, Block stoneTorch) implements MineLighting.Floor {
+    record Floor(World world, Block stoneTorch) implements MineLighting.Floor {
         public boolean clear(BlockPos3 p) {
             if (!world.blockExists(p.x, p.y, p.z)) return false;
             Block b = world.getBlock(p.x, p.y, p.z);
@@ -133,6 +146,7 @@ public final class MineProtection implements IExecutionStep {
     }
 
     @Override public Status tick(Minecraft mc) {
+        sealed = null;
         var player = mc.thePlayer;
         var inv = player.inventory;
         var world = mc.theWorld;
@@ -151,6 +165,7 @@ public final class MineProtection implements IExecutionStep {
             }
             expected = null;
             unsupported = 0;
+            if (!lighting) sealed = pos;
             cells.remove();
             if (!cells.isEmpty()) return Status.RUNNING;
             cancel(mc);

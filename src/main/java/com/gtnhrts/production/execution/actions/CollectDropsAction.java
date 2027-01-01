@@ -22,6 +22,11 @@ public final class CollectDropsAction implements IExecutionStep {
     private final int radius;
     private final boolean mine;
     private final Set<Integer> ignored = new HashSet<>();
+    private Set<Integer> tracked;
+    public CollectDropsAction only(Set<Integer> tracked) {
+        this.tracked = tracked;
+        return this;
+    }
     private BlockPos3 walking;
     private int elapsed, emptyTicks, pickupWait, centering;
     private final ArrayList<EntityItem> blocked = new ArrayList<>();
@@ -66,7 +71,8 @@ public final class CollectDropsAction implements IExecutionStep {
         double best = Double.MAX_VALUE;
         for (Object obj : mc.theWorld.getEntitiesWithinAABB(EntityItem.class, bounds)) {
             var drop = (EntityItem) obj;
-            if (drop.isDead || ignored.contains(drop.getEntityId()) || drop.delayBeforeCanPickup > 40
+            if (drop.isDead || tracked != null && !tracked.contains(drop.getEntityId())
+                    || ignored.contains(drop.getEntityId()) || drop.delayBeforeCanPickup > 40
                     || drop.posY < feet.y - (mine ? 1 : 3) || drop.posY > feet.y + (mine ? 4.5 : 2.5)
                     || drop.isInWater() || drop.isBurning()) continue;
             var owner = drop.func_145798_i();

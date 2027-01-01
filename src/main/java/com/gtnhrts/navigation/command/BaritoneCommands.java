@@ -3,6 +3,7 @@ package com.gtnhrts.navigation.command;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.ai.GoalRunner;
 import com.gtnhrts.ai.Harness;
+import com.gtnhrts.ai.MiningTools;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.TaskManager;
@@ -49,14 +50,17 @@ public final class BaritoneCommands {
         String[] words = input.stripLeading().toLowerCase(Locale.ROOT).split("\\s+", -1);
         String match = words[words.length-1];
         if (words.length == 1)
-            return ScoutRequest.COMMANDS.stream().filter(s -> s.startsWith(match)).toList();
+            return java.util.stream.Stream.concat(ScoutRequest.COMMANDS.stream(),java.util.stream.Stream.of("#mine","#minevein")).filter(s -> s.startsWith(match)).toList();
         boolean follow = words[0].equals("#follow");
-        if (!follow && !List.of("#find","#search","#goto").contains(words[0])) return List.of();
+        boolean mining = words[0].equals("#mine") || words[0].equals("#minevein");
+        if (!follow && !mining && !List.of("#find","#search","#goto").contains(words[0])) return List.of();
         var choices = new TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
         if (words.length == 2) {
-            choices.addAll(follow ? List.of("player","entity","players","entities") : ScoutRequest.KINDS);
-            if (!follow) choices.add("glow_berries");
+            if (mining) choices.add("ore:Coal");
+            else choices.addAll(follow ? List.of("player","entity","players","entities") : ScoutRequest.KINDS);
+            if (!follow && !mining) choices.add("glow_berries");
         }
+        if (words[0].equals("#mine") && !List.of(words).contains("--torch")) choices.add("--torch");
         String kind = words.length > 2 && ScoutRequest.KINDS.contains(words[1]) ? words[1] : follow ? "entity" : "block";
         if (words[words.length-2].equals("-r")) choices.addAll(List.of("32","64","128","256"));
         else if (kind.equals("player")) {
@@ -104,6 +108,15 @@ public final class BaritoneCommands {
         if (player == null || world == null) return;
         try {
             var feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+            var verb = line.strip().split("\\s+",2)[0].toLowerCase(Locale.ROOT);
+            if (verb.equals("#mine") || verb.equals("#minevein")) {
+                say(MiningTools.command(mc,line));
+                return;
+            }
+            if (TaskManager.get().mining() != null || trip == null && query == null) {
+                String message = MiningTools.control(mc,line.strip());
+                if (message != null) { say(message); return; }
+            }
             var request = ScoutRequest.parse(line,feet);
             switch (request.action()) {
                 case HELP -> {
@@ -111,6 +124,7 @@ public final class BaritoneCommands {
                     say("#find 发光浆果  ·  #find entity cow  ·  #find machine 301");
                     say("#goto chest  ·  #goto ~5 ~ ~  ·  #follow entity cow");
                     say(zhEn("边走边找 ", "Walk and search ") + "#search entity cow -r 128");
+                    say("#mine 32 ore:Coal --torch  ·  #minevein ore:Coal  ·  #minevein 120 34 -50");
                     say("#status  ·  #pause  ·  #resume  ·  #stop");
                 }
                 case STOP -> {

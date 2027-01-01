@@ -21,6 +21,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.play.client.C03PacketPlayer;
+import net.minecraftforge.common.util.ForgeDirection;
 
 import java.util.function.Predicate;
 
@@ -96,11 +97,46 @@ public final class MineBlockAction implements IExecutionStep {
 
     private AreaHarvest.Scope scope;
     private AreaHarvest.Strike strike;
+    private ForgeDirection requiredSide;
+    private boolean mining;
+
+    /** 采矿作业自己控制走位和批量拾取，不插入拆除队列的额外间隔。 */
+    public MineBlockAction forMining() {
+        mining = true;
+        requireMatchedTool = true;
+        return this;
+    }
+
+    private AreaHarvest.Tool preciseTool;
+
+    /** 只从这一面开采，不能因为站位变化切到别的断面或单格镐。 */
+    public MineBlockAction onVeinFace(AreaHarvest.Scope area, ForgeDirection side) {
+        scope = area;
+        requiredSide = side;
+        requireMatchedTool = true;
+        return this;
+    }
+
+    /** 边角、混合断面和通往采面的台阶仍用原工具。匠魂潜行时只破坏准星所指方块。 */
+    public MineBlockAction trimWith(AreaHarvest.Tool tool) {
+        if (tool != AreaHarvest.Tool.HAMMER && tool != AreaHarvest.Tool.EXCAVATOR)
+            throw new IllegalArgumentException("tool");
+        preciseTool = tool;
+        requireMatchedTool = true;
+        return this;
+    }
+
+    private InputOverrideHandler.AimHit aimAtTarget(Minecraft mc) {
+        return requiredSide == null ? InputOverrideHandler.findReachableBlockHit(mc, pos)
+                : InputOverrideHandler.findReachableBlockSideHit(mc, pos, requiredSide, true);
+    }
 
     public MineBlockAction inArea(AreaHarvest.Scope area) {
         scope = area;
         return this;
     }
+
+    public int strikeSize() { return strike == null ? 0 : strike.blocks().size(); }
 
     public java.util.List<BlockPos3> clearedArea(net.minecraft.world.World world) {
         if (strike == null) return java.util.List.of();
@@ -139,11 +175,13 @@ public final class MineBlockAction implements IExecutionStep {
     }
 
     private boolean handStillSafe(Minecraft mc, InputOverrideHandler.AimHit aim) {
-        if (scope != null && (MineProtection.supportsLoad(mc.theWorld, pos)
+        if (scope != null && strike == null && (MineProtection.supportsLoad(mc.theWorld, pos)
                 || MineProtection.liquidRisk(mc.theWorld, pos))) return false;
         var held = mc.thePlayer.getCurrentEquippedItem();
         if (strike != null) {
             if (!strike.equals(AreaHarvest.check(mc, pos, aim, held, scope))) return false;
+        } else if (preciseTool != null) {
+            if (!mc.thePlayer.isSneaking() || AreaHarvest.kind(held) != preciseTool) return false;
         } else if ((enforceExactToolAndNoAoE || (original != null && RtsConfig.avoidAoEToolsForDemolition))
                 && GtnhToolMatcher.isAreaOfEffectTool(held)) return false;
         if (selectedTool == null) return held == null;
@@ -224,7 +262,7 @@ public final class MineBlockAction implements IExecutionStep {
             case WALKING: {
                 if (isAir) return Status.DONE;
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
-                InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, pos);
+                InputOverrideHandler.AimHit hit = aimAtTarget(mc);
                 if (hit != null) {
                     if (pathStarted) {
                         NavigationEngine.get().cancel();
@@ -238,6 +276,10 @@ public final class MineBlockAction implements IExecutionStep {
                         return executeMiningTick(mc, blk, hit);
                     }
                     return prep;
+                }
+                if (mining) {
+                    unreachable = true;
+                    return unsafe(mc);
                 }
                 if (!pathStarted) {
                     pathStarted = true;
@@ -255,7 +297,7 @@ public final class MineBlockAction implements IExecutionStep {
                 }
                 NavigationEngine.State st = NavigationEngine.get().getState();
                 if (st == NavigationEngine.State.ARRIVED || st == NavigationEngine.State.IDLE) {
-                    InputOverrideHandler.AimHit arrivedHit = InputOverrideHandler.findReachableBlockHit(mc, pos);
+                    InputOverrideHandler.AimHit arrivedHit = aimAtTarget(mc);
                     if (arrivedHit != null) {
                         NavigationEngine.get().input().clearAllKeys();
                         Status prep = prepareToolAndStartMining(mc);
@@ -329,7 +371,7 @@ public final class MineBlockAction implements IExecutionStep {
                 }
                 if (++instantSettleTicks >= 5) {
                     if (++instantTapRetries <= 4) {
-                        InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
+                        InputOverrideHandler.AimHit aim = aimAtTarget(mc);
                         if (aim != null && aim.hit != null
                                 && aim.hit.blockX == pos.x && aim.hit.blockY == pos.y && aim.hit.blockZ == pos.z) {
                             NavigationEngine.get().input().faceInteraction(mc.thePlayer, aim.rotation);
@@ -416,7 +458,7 @@ public final class MineBlockAction implements IExecutionStep {
         }
         InputOverrideHandler.AimHit aim = precomputedAim != null
                 ? precomputedAim
-                : InputOverrideHandler.findReachableBlockHit(mc, pos);
+                : aimAtTarget(mc);
         if (aim == null || aim.hit == null
                 || aim.hit.blockX != pos.x || aim.hit.blockY != pos.y || aim.hit.blockZ != pos.z) {
             stopBreaking(mc);
@@ -425,6 +467,10 @@ public final class MineBlockAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
+        if (preciseTool != null) {
+            NavigationEngine.get().input().setInput(InputOverrideHandler.Input.SNEAK, true);
+            if (!mc.thePlayer.isSneaking()) return Status.RUNNING;
+        }
         if (!targetStillValid(mc)) return unsafe(mc);
         if (!handStillSafe(mc, aim)) return changedHand(mc);
         // 实时超速 / 秒破风险分级处理：
@@ -467,7 +513,7 @@ public final class MineBlockAction implements IExecutionStep {
                 mc.renderViewEntity != player,
                 mc.inGameHasFocus,
                 in.keepsPlayerView());
-        if (directControllerMode || original != null || strike != null) {
+        if (directControllerMode || original != null || mining || strike != null) {
             in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
             // 置位持续挖掘守卫标志以阻止失焦/GUI 状态下原版 resetBlockRemoving() 每 tick 清零破损进度，并在挖掘状态丢失时重发 clickBlock
             NavigationInputBridge.setBreakingBlock(
@@ -507,7 +553,7 @@ public final class MineBlockAction implements IExecutionStep {
         stopBreaking(mc);
         GtnhRtsMod.LOG.info("[MineBlock] Safely harvested block @{} in {} ticks (instantGuard={})",
                 pos, mineTicks, lastToolMatch != null && lastToolMatch.instantBreakRisk);
-        int cd = Math.max(0, RtsConfig.demolitionPostBreakCooldownTicks);
+        int cd = mining ? 0 : Math.max(0, RtsConfig.demolitionPostBreakCooldownTicks);
         if (cd > 0) {
             postBreakCooldownTicks = cd;
             phase = Phase.POST_BREAK_COOLDOWN;
@@ -537,7 +583,7 @@ public final class MineBlockAction implements IExecutionStep {
         EntityPlayerSP player = mc.thePlayer;
         strike = null;
         if (scope != null) {
-            var aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
+            var aim = aimAtTarget(mc);
             var bag = player.inventory.mainInventory;
             for (int i = 0; i < com.gtnhrts.production.execution.ProductionInventory.limit(bag); i++) {
                 if (AreaHarvest.kind(bag[i]) != scope.tool() || selectedKind != null && !selectedKind.test(bag[i])) continue;
@@ -547,6 +593,21 @@ public final class MineBlockAction implements IExecutionStep {
                     return equip(mc, i);
                 }
             }
+        }
+        if (requiredSide != null) return unsafe(mc);
+        if (preciseTool != null) {
+            var bag = player.inventory.mainInventory;
+            for (int i = 0; i < com.gtnhrts.production.execution.ProductionInventory.limit(bag); i++) {
+                var tool = bag[i];
+                if (AreaHarvest.kind(tool) == preciseTool && !ToolSet1710.isBrokenOrNearBreaking(tool)
+                        && tool.hasTagCompound() && tool.getTagCompound().getInteger("DigAOE") == 0
+                        && ToolSet1710.canStackHarvestBlock(mc.theWorld.getBlock(pos.x,pos.y,pos.z),
+                            mc.theWorld.getBlockMetadata(pos.x,pos.y,pos.z),tool)) return equip(mc,i);
+            }
+            failureReason = preciseTool == AreaHarvest.Tool.HAMMER
+                    ? RtsI18n.zhEn("请补充采掘等级足够的匠魂大锤", "A usable Tinkers' hammer is required")
+                    : RtsI18n.zhEn("请补充匠魂开掘铲", "A usable Tinkers' excavator is required");
+            return Status.FAILED;
         }
         if (selectedKind != null) {
             int slot = GtnhToolMatcher.preferredToolSlot(player.inventory.mainInventory,
@@ -676,6 +737,7 @@ public final class MineBlockAction implements IExecutionStep {
         NavigationInputBridge.setBreakingBlock(false);
         InputOverrideHandler input = NavigationEngine.get().input();
         input.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
+        if (preciseTool != null) input.setInput(InputOverrideHandler.Input.SNEAK, false);
         input.clearLookTarget();
         if (mc != null && mc.playerController != null) {
             mc.playerController.resetBlockRemoving();

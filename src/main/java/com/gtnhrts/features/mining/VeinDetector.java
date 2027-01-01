@@ -32,7 +32,7 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 
 /** 世界只在客户端线程按区段读取。后台只接收矿层样本，不持有区块或世界。 */
 public final class VeinDetector {
-    private static final Ore NONE = new Ore(-1, "", "", 0);
+    static final Ore NONE = new Ore(-1, "", "", 0);
     private static final class Visit {
         final Cell cell;
         final Chunk chunk;
@@ -270,7 +270,7 @@ public final class VeinDetector {
         return true;
     }
 
-    private static Ore identify(Block block, int meta) {
+    static Ore identify(Block block, int meta) {
         try (var info = OreManager.getOreInfo(block, meta)) {
             if (info == null || info.material == null || info.isSmall || !info.isNatural) return NONE;
             var m = info.material;

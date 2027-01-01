@@ -26,6 +26,7 @@ import com.gtnhrts.compat.FunctionalDrawer;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.features.survival.AutoEat;
 import com.gtnhrts.features.survival.FieldAction;
+import com.gtnhrts.features.mining.automation.MiningAction;
 import com.gtnhrts.features.survival.FieldCare;
 import com.gtnhrts.features.survival.SlimeTreeHarvest;
 import com.gtnhrts.features.survival.SupplyTrip;
@@ -768,6 +769,8 @@ public final class TaskManager {
     public ProductionJob getActiveJob() {
         return activeJob;
     }
+
+    public MiningAction mining() { return activeOperation instanceof MiningAction mine ? mine : null; }
 
     /** 自动重排、开箱和在途回收期间继续使用同一个订单号。 */
     public Object harnessOwner() {
@@ -2840,6 +2843,7 @@ public final class TaskManager {
         }
         if (activeOperation != null) {
             activeOperation.cancel(mc);
+            if (activeOperation instanceof MiningAction mine) com.gtnhrts.ai.MiningTools.finished(mine);
             activeOperation = null;
         }
         if (activeDirectPut != null) {
@@ -3033,6 +3037,7 @@ public final class TaskManager {
                 manualMe.reset();
                 lastLookedStoragePos = null;
                 stopAll(false);
+                com.gtnhrts.ai.MiningTools.disconnected();
                 MachinePower.unload();
                 heldOrders.clear();
                 pendingHarvests.clear();
@@ -3237,7 +3242,11 @@ public final class TaskManager {
         if (action != activeOperation) return;
         setNotice(state == IExecutionStep.Status.FAILED ? action.getFailureReason() : action.getStatusText());
         if (state != IExecutionStep.Status.RUNNING) {
-            if (action instanceof WarehouseAction || action instanceof SlimeTreeHarvest)
+            if (action instanceof MiningAction mine) {
+                sendChat(getLastNotice());
+                com.gtnhrts.ai.MiningTools.finished(mine);
+            }
+            if (action instanceof WarehouseAction || action instanceof SlimeTreeHarvest || action instanceof MiningAction)
                 AiAgentController.get().appendSystemNotice(getLastNotice());
             if (state == IExecutionStep.Status.FAILED) {
                 action.cancel(mc);
@@ -3368,7 +3377,8 @@ public final class TaskManager {
         }
         if (activeOperation != null) {
             tickOperation(mc);
-            NavigationEngine.get().onClientTick();
+            if (mining() != null && mining().controlsInput()) NavigationEngine.get().input().tick(mc,true);
+            else NavigationEngine.get().onClientTick();
             return;
         }
         if (pendingResumeSnapshot != null && activeCleanupOrRecovery == null) {
