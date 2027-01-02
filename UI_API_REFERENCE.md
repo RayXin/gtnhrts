@@ -411,7 +411,9 @@ plan = ore(action="plan", ores=[{"raw": raw, "product": product, "count": 16}])
 
 `bounds` 的东、南边界不含端点，高度含两端。`predicted=true` 表示通过种子核对到生成范围，否则使用实测同矿带外接矩形。`cleared` 包括通道和夹石，`mined` 只记目标，`areaStrikes` 记一次挖开多格的次数。`skippedBlocks` 最多列 24 个跳过位置和原因。
 
-背包满时回执为 `phase=deferred`、`code=inventory_full`，交还角色并给出 `returnTo`。卸货补给后回到该处，用新任务号调用 `mining_resume`。
+确定矿脉范围后，`remainingOres.ores` 按本地化矿种名返回剩余方块数，只统计范围内天然 GT 大矿。`sampled` 和 `total` 分别是已采样和全部区块数。未采样的区块不计入数量，`cached=true` 表示部分区块在视距外，沿用上次读数。
+
+暂停回执包含 `reason`、`next` 和 `returnTo`，分别给出原因、处理建议和暂停点。背包满时回执为 `phase=deferred`、`code=inventory_full`。卸货补给后回到该处，用新任务号调用 `mining_resume`。
 
 #### 连续任务
 

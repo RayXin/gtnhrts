@@ -1,14 +1,31 @@
 package com.gtnhrts.ui.island;
 
 import com.gtnhrts.production.execution.TaskReport;
+import com.gtnhrts.features.mining.VeinStock;
 import com.gtnhrts.ui.island.MuoniumIslandBridge.RtsSummarySnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class TaskPanelTextTest {
+    @Test void miningPanelShowsCountsWithCoverageAndMarksOutOfRangeReadings() {
+        var counts = Map.of("黝铜矿",155,"铜",76,"辉锑矿",0);
+        var partial = TaskHudDetails.mining(new VeinStock.Snapshot(counts,12,42,false));
+        assertTrue(partial.action().contains("12/42"));
+        var full = TaskHudDetails.mining(new VeinStock.Snapshot(counts,42,42,false));
+        var cached = TaskHudDetails.mining(new VeinStock.Snapshot(counts,42,42,true));
+        assertNotEquals(full.action(),cached.action());
+        assertEquals(3,full.oreRows());
+        var report = new TaskReport(TaskReport.State.WORKING,"采矿","大锤 (-872, 91, -1583) · 已挖 20，目标 4，跳过 0","","","");
+        var pages = TaskPanelText.pages(report,full.lines(),full.oreRows()+2,26,String::length);
+        assertEquals(1,pages.size());
+        assertTrue(pages.get(0).containsAll(full.lines()));
+        assertTrue(full.lines().contains(new TaskPanelText.Line(TaskPanelText.Field.ORE,"黝铜矿  × 155")));
+    }
+
     @Test void heldAndFailedHintsUseTheBoundRetryKeyOnlyWhenAvailable() {
         try {
             com.gtnhrts.client.RtsI18n.setLanguageOverrideForTest("zh_CN");

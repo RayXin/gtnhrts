@@ -271,6 +271,7 @@ public final class RtsDynamicIsland {
                     || TaskManager.get().hasActiveWorkspaceOperation()));
             double minHeight = production ? cachedSummary.production.textHeight(style == STYLE_COMPACT, Math.min(targetW, sw / 2 - 36))
                     : taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
+            if (taskCard && taskDetails.oreRows() > 0) minHeight += (taskDetails.oreRows() + 1) * 17;
             if (showInventory) minHeight += TaskInventory.MIN_HEIGHT + (production ? TaskInventory.KEYS : 17);
             // A narrower card can sit beside the crosshair instead of losing half the screen.
             if (production && sw >= 372) targetW = Math.min(targetW, sw / 2 - 36);

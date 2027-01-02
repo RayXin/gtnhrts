@@ -94,7 +94,9 @@ final class TaskIslandPanel {
         }
         if (production) reset();
         var font = RtsTrueTypeFont.regular(11.5f);
-        boolean prefer = com.gtnhrts.RtsConfig.uiIslandStyle == RtsDynamicIsland.STYLE_COMPACT;
+        int ores = currentDetails.oreRows();
+        boolean prefer = com.gtnhrts.RtsConfig.uiIslandStyle == RtsDynamicIsland.STYLE_COMPACT
+                && ores == 0 && current != com.gtnhrts.ai.MiningTools.pauseReport();
         if (preferCompact != prefer || report == null || !current.task().equals(report.task()) || current.state() != report.state()) {
             preferCompact = prefer;
             minimized = prefer;
@@ -121,7 +123,8 @@ final class TaskIslandPanel {
         noticeTone = tone;
         if (available < MIN_HEIGHT + 17 && !compact && !minimized) notice = "";
         int noticeHeight = notice.isEmpty() ? 0 : 17;
-        int limit = Math.max(1, Math.min(current.reason().isBlank() ? 1 : 2, (int) ((available - HEADER - 26 - noticeHeight) / 17)));
+        int wanted = ores > 0 ? ores + 2 : current.reason().isBlank() ? 1 : 2;
+        int limit = Math.max(1, Math.min(wanted, (int) ((available - HEADER - 26 - noticeHeight) / 17)));
         if (!current.equals(report) || !currentDetails.equals(details) || lastWidth != w || limit != maxLines
                 || !summary.stages.equals(stages)) {
             var extra = new ArrayList<>(currentDetails.lines());
@@ -238,7 +241,7 @@ final class TaskIslandPanel {
             small.draw(progress, x + w - 33 - small.width(progress), cy - small.height() / 2, pal.ink);
         }
         float room = (float) titleRoom(report, progress, w);
-        String heading = report.task();
+        String heading = folded && report.alert() && !report.reason().isBlank() ? report.reason() : report.task();
         title.draw(title.trimLabel(heading, room), x + tag + 15, cy - title.height() / 2, pal.ink);
         foldButton(pal, folded, cy);
         if (folded) return;

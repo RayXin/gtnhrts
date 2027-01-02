@@ -4,6 +4,7 @@ import com.gtnhrts.api.ui.ProjectionUiApi.ProjectionStatusSnapshot;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsKeyHandler;
 import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.VeinStock;
 import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
@@ -24,6 +25,17 @@ record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
     TaskHudDetails(String action, List<Line> lines) { this(action, lines, null); }
     static final TaskHudDetails EMPTY = new TaskHudDetails("", List.of());
 
+    static TaskHudDetails mining(VeinStock.Snapshot stock) {
+        var rows = new ArrayList<Line>();
+        stock.ores().forEach((name, count) -> rows.add(new Line(Field.ORE, name + "  × " + count)));
+        String coverage = stock.partial() ? zhEn("已探区块 ", "Chunks surveyed ") + stock.sampled() + "/" + stock.total()
+                : zhEn("不含贫瘠矿", "Excludes small ores");
+        if (stock.cached()) coverage += zhEn(" · 含视距外上次读数", " · Includes last known counts");
+        return new TaskHudDetails(coverage, List.copyOf(rows));
+    }
+
+    int oreRows() { return lines.isEmpty() || lines.get(0).field() != Field.ORE ? 0 : lines.size(); }
+
     static String retryHint(TaskReport.State state, boolean active, boolean recoverable, boolean queued,
                             String key, String panel) {
         if (!active && !recoverable && !queued)
@@ -41,6 +53,11 @@ record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
         }
         var lines = new ArrayList<Line>();
         var tm = TaskManager.get();
+        if (summary.report == com.gtnhrts.ai.MiningTools.pauseReport())
+            return new TaskHudDetails("[" + RtsKeyHandler.openRtsKeyLabel()
+                    + zhEn("] 底栏查看详情 · #resume 继续", "] View details in footer · #resume"), List.of());
+        var mine = tm.mining();
+        if (mine != null && mine.stock() != null) return mining(mine.stock());
         if (tm.manualInspection() && summary.report.state() == TaskReport.State.WAITING) {
             var pos = tm.inspectionHighlight(false);
             if (pos != null) {

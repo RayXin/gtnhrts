@@ -138,6 +138,11 @@ class MiningActionTest {
             assertEquals(Status.FAILED,job.tick(mc));
             verify(engine).cancel();
             assertTrue(job.paused());
+            var report = job.pauseReport();
+            assertTrue(report.stopped());
+            assertFalse(report.reason().isBlank());
+            assertFalse(report.advice().isBlank());
+            assertTrue(report.detail().contains(job.stopPosition().toString()));
             assertEquals("inventory_full",job.code());
             assertThrows(IllegalArgumentException.class,() -> job.resume(mc));
             mc.thePlayer.inventory.mainInventory[15] = null;
@@ -149,10 +154,42 @@ class MiningActionTest {
             mc.thePlayer.dimension = 0;
             job.resume(mc);
             assertFalse(job.paused());
+            assertNull(job.pauseReport());
             assertEquals("",job.code());
             job.requestPause();
             assertEquals(Status.FAILED,job.tick(mc));
             assertEquals("paused",job.code());
+            assertFalse(job.pauseReport().stopped());
+            assertNotSame(report,job.pauseReport());
+        }
+    }
+
+    @Test void approachesAnUnloadedSurveyEdgeInShortStepsAndCanClearHostRock() {
+        var world = mc.theWorld;
+        var missing = new BlockPos3(-856,91,-1528);
+        when(world.blockExists(anyInt(),anyInt(),anyInt())).thenReturn(true);
+        var feet = new BlockPos3(-875,92,-1619);
+        world.loadedTileEntityList = new java.util.ArrayList<>();
+        var block = mock(BlockOre.class);
+        when(world.getBlock(anyInt(),anyInt(),anyInt())).thenReturn(block);
+        var engine = mock(NavigationEngine.class);
+        try (var nav = mockStatic(NavigationEngine.class);
+             var care = mockStatic(FieldCare.class);
+             var loaded = mockStatic(GtnhOreSimulator.class);
+             var input = mockStatic(InputOverrideHandler.class);
+             var survey = mockConstruction(VeinOutline.class,(outline,context) ->
+                     when(outline.missing()).thenReturn(missing))) {
+            nav.when(NavigationEngine::get).thenReturn(engine);
+            loaded.when(() -> GtnhOreSimulator.isSurveyChunkLoaded(eq(world),anyInt(),anyInt())).thenReturn(true);
+            input.when(() -> InputOverrideHandler.getPlayerFeet(mc.thePlayer)).thenReturn(feet);
+            var job = new MiningAction(mc,MiningRequest.parse("#minevein -872 91 -1583"));
+            assertEquals(Status.RUNNING,job.tick(mc));
+            verify(engine).setGoalAndPath(argThat(goal -> !goal.isInGoal(feet)
+                    && goal.isInGoal(feet.offset(0,0,18))),eq(true),eq(false),eq(false));
+            when(engine.getState()).thenReturn(NavigationEngine.State.FAILED);
+            assertEquals(Status.FAILED,job.tick(mc));
+            assertEquals("unloaded",job.code());
+            assertTrue(job.getStatusText().contains(missing.toString()));
         }
     }
 

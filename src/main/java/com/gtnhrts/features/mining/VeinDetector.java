@@ -238,16 +238,7 @@ public final class VeinDetector {
             int bottom = section++ << 4;
             for (int y = bottom; y < bottom + 16; y++)
                 for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-                    Block block = chunk.getBlock(x, y, z);
-                    if (block == null || block == Blocks.stone || block == Blocks.air || block == Blocks.netherrack
-                            || block == Blocks.end_stone || block == Blocks.bedrock) continue;
-                    int meta = chunk.getBlockMetadata(x, y, z);
-                    var cache = materials.computeIfAbsent(block, k -> new HashMap<>());
-                    var ore = cache.get(meta);
-                    if (ore == null) {
-                        ore = identify(block, meta);
-                        cache.put(meta, ore);
-                    }
+                    var ore = oreAt(chunk,x,y,z,materials);
                     if (ore != NONE) column.add(ore, (cell.x() << 4) + x, y, (cell.z() << 4) + z);
                 }
             return true;
@@ -268,6 +259,14 @@ public final class VeinDetector {
         scanning = null;
         column = null;
         return true;
+    }
+
+    static Ore oreAt(Chunk chunk, int x, int y, int z, Map<Block, Map<Integer, Ore>> materials) {
+        Block block = chunk.getBlock(x,y,z);
+        if (block == null || block == Blocks.stone || block == Blocks.air || block == Blocks.netherrack
+                || block == Blocks.end_stone || block == Blocks.bedrock) return NONE;
+        int meta = chunk.getBlockMetadata(x,y,z);
+        return materials.computeIfAbsent(block, k -> new HashMap<>()).computeIfAbsent(meta, m -> identify(block,m));
     }
 
     static Ore identify(Block block, int meta) {

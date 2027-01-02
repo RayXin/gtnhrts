@@ -8,6 +8,7 @@ import com.gtnhrts.features.mining.GtnhOreSimulator;
 import com.gtnhrts.interaction.window.HeadlessContainerHelper;
 import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.production.execution.TaskReport;
+import com.gtnhrts.ai.MiningTools;
 import com.gtnhrts.production.recipe.ItemKeyAdapter;
 
 import com.google.gson.JsonObject;
@@ -1200,7 +1201,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     int pointerX() { return pointerX; }
     int pointerY() { return pointerY; }
     private record TaskBar(boolean running, boolean paused, boolean automation, boolean recovery, boolean reporting, long reportId,
-                           int queue, int issues, String target, int done, int total) {}
+                           int queue, int issues, String target, int done, int total, TaskReport pausedMine) {}
 
     private TaskBar taskBar() {
         var job = cachedActiveJob;
@@ -1208,7 +1209,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return new TaskBar(running, running && job.isPausedOrSuspended(), TaskManager.get().isAutoControlActive(),
                 cachedGlobalStatus.hasRecoverableJob, RtsConfig.autoReportFailures, FailureLog.lastReport(),
                 cachedQueueEntries.size(), board.faultCount(),
-                running ? job.targetName : "", running ? job.completedStages : 0, running ? job.totalStages : 0);
+                running ? job.targetName : "", running ? job.completedStages : 0, running ? job.totalStages : 0,
+                MiningTools.pauseReport());
     }
 
     private record ViewKey(Route route, String tab, String lang, CommanderFrame frame, TaskBar task, boolean combined,
@@ -1707,32 +1709,49 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 Tone.STOP, () -> { showResult(RtsUiApi.get().stopAll(true)); refreshView(); });
         boolean pause = t.running && !t.paused;
         boolean busy = t.running || t.automation;
-        String action = pause ? zhEn("暂停合成", "Pause order") : t.paused ? zhEn("继续合成", "Resume order")
+        var mine = busy ? null : t.pausedMine;
+        String action = mine != null ? zhEn("继续采矿", "Resume mining")
+                : pause ? zhEn("暂停合成", "Pause order") : t.paused ? zhEn("继续合成", "Resume order")
                 : t.automation ? zhEn("停止自动化", "Stop automation") : t.queue == 0 ? zhEn("选择样板", "Choose pattern")
                 : zhEn("开始队列", "Start queue");
         CommanderBars.button(k, stop.move(-pitch, 0), pause || t.automation && !t.running ? Icon.PAUSE : Icon.PLAY,
                 action, Tone.START, () -> {
-                    if (busy) { showToast(TaskManager.get().togglePauseOrStopFromHotkey()); refreshView(); }
+                    if (mine != null) resumeMining(mine);
+                    else if (busy) { showToast(TaskManager.get().togglePauseOrStopFromHotkey()); refreshView(); }
                     else if (t.queue == 0) findPattern();
                     else startAllOrders();
                 });
         var resume = stop.move(-2 * pitch, 0);
         CommanderBars.button(k, resume, Icon.RESUME, t.recovery ? zhEn("恢复中断任务", "Resume interrupted order")
                 : zhEn("没有中断任务", "No interrupted order"), Tone.PLAIN, t.recovery && !busy ? this::resumeJob : null);
-        String state = t.paused ? zhEn("已暂停", "Paused") : t.running ? zhEn("合成中", "Crafting")
+        String state = mine != null ? zhEn("采矿暂停", "Mining paused")
+                : t.paused ? zhEn("已暂停", "Paused") : t.running ? zhEn("合成中", "Crafting")
                 : t.automation ? zhEn("运行中", "Running") : t.recovery ? zhEn("待恢复", "Interrupted")
                 : t.issues > 0 ? zhEn("任务异常", "Issues") : t.queue > 0 ? zhEn("待启动", "Queued") : zhEn("空闲", "Idle");
-        String detail = t.running ? java.util.Objects.toString(t.target, "") + (t.total > 0 ? "   " + t.done + " / " + t.total : "")
+        String detail = mine != null ? mine.reason()
+                : t.running ? java.util.Objects.toString(t.target, "") + (t.total > 0 ? "   " + t.done + " / " + t.total : "")
                 : t.issues > 0 ? t.issues + zhEn(" 项需要处理", " need attention") : "";
-        int color = t.paused || !busy && t.recovery ? p.trmWarn() : busy ? p.trmOk() : t.issues > 0 ? p.trmDanger() : p.muted;
+        int color = mine != null || t.paused || !busy && t.recovery ? p.trmWarn() : busy ? p.trmOk() : t.issues > 0 ? p.trmDanger() : p.muted;
         var status = bar.left(resume.x() - bar.x() - gap);
-        CommanderBars.status(k, status, state, detail, color, state + "  " + detail
-                + zhEn(" · 查看任务", " · View tasks"), mouse -> {
-            if (mouse == 0 && !busy && t.issues > 0) board.openIssues();
+        String statusHint = mine != null ? mine.reason() + "\n" + mine.advice()
+                + zhEn("\n点击查看暂停点和续挖操作", "\nClick for pause location and resume options")
+                : state + "  " + detail + zhEn(" · 查看任务", " · View tasks");
+        CommanderBars.status(k, status, state, detail, color, statusHint, mouse -> {
+            if (mouse == 0 && mine != null) overlays.confirm(ui, new MiningPausePanel(mine, () -> resumeMining(mine)));
+            else if (mouse == 0 && !busy && t.issues > 0) board.openIssues();
             else if (mouse == 0) focusQueue();
             else if (mouse == 1 && busy) taskControls(pointerX, pointerY);
             else if (mouse == 1) homeQuickControls(pointerX, pointerY, true);
         });
+    }
+
+    private void resumeMining(TaskReport mine) {
+        try {
+            showToast(MiningTools.resume(mc, mine));
+        } catch (IllegalArgumentException changed) {
+            showToast(changed.getMessage());
+        }
+        refreshView();
     }
 
     CommanderBounds queueAnchor() {

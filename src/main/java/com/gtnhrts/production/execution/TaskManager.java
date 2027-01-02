@@ -360,6 +360,8 @@ public final class TaskManager {
         }
         if (MiningManager.get().getMiner().isActive() || CropsNhAutoController.get().isActive()
                 || BeeBreedingAutoController.get().isActive()) return null; // The live activity has its own island summary.
+        var pausedMine = com.gtnhrts.ai.MiningTools.pauseReport();
+        if (pausedMine != null) return pausedMine;
         TaskReport stopped = stoppedReport.read(System.currentTimeMillis(),
                 id -> ProductionQueue.get().findByEntryId(id) != null);
         if (stopped != null) return stopped;
@@ -2988,8 +2990,9 @@ public final class TaskManager {
                     : step instanceof StorageDepositAction deposit ? deposit.getChestPos()
                     : step instanceof StructureLibAutoBuildAction build ? build.getControllerPos()
                     : step instanceof MineBlockAction mine ? mine.getPos() : getHighlightedTarget();
-            reportProblem(type, TaskReport.join(FailureLog.describe(step::getStatusText), TaskReport.position(pos)),
-                    step.getFailureReason());
+            if (!(step instanceof MiningAction mining && mining.paused()))
+                reportProblem(type, TaskReport.join(FailureLog.describe(step::getStatusText), TaskReport.position(pos)),
+                        step.getFailureReason());
             FailureLog.record(mc, type, step.getClass().getSimpleName() + (pos == null ? "" : " target=" + pos)
                     + " " + FailureLog.describe(step::getStatusText), step.getFailureReason());
         }
@@ -3243,6 +3246,13 @@ public final class TaskManager {
         setNotice(state == IExecutionStep.Status.FAILED ? action.getFailureReason() : action.getStatusText());
         if (state != IExecutionStep.Status.RUNNING) {
             if (action instanceof MiningAction mine) {
+                if (mine.paused()) {
+                    var report = mine.pauseReport();
+                    String key = com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel();
+                    mc.thePlayer.addChatMessage(new net.minecraft.util.ChatComponentText(report.task() + " · " + report.reason()
+                            + "\n" + report.advice() + " · #resume · [" + key + "] "
+                            + RtsI18n.zhEn("底栏查看详情", "Details in the bottom bar")));
+                }
                 sendChat(getLastNotice());
                 com.gtnhrts.ai.MiningTools.finished(mine);
             }

@@ -11,7 +11,7 @@ import static com.gtnhrts.client.RtsI18n.zhEn;
 /** Prioritize the cause and next action, even when a mod returns a long exception. */
 final class TaskPanelText {
     enum Field {
-        STEP, REASON, CHECK, DETAIL, TARGET, RUN, QUEUE, STOCK, KEYS;
+        STEP, REASON, CHECK, DETAIL, TARGET, RUN, QUEUE, STOCK, ORE, KEYS;
 
         String label(TaskReport.State state) {
             return switch (this) {
@@ -24,6 +24,7 @@ final class TaskPanelText {
                 case RUN -> zhEn("运行", "Active");
                 case QUEUE -> zhEn("待办", "Next");
                 case STOCK -> zhEn("库存", "Stock");
+                case ORE -> zhEn("剩余", "Left");
                 case KEYS -> zhEn("按键", "Keys");
             };
         }

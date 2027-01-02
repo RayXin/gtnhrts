@@ -5,6 +5,7 @@ import com.gtnhrts.building.projection.BuildReview;
 import com.gtnhrts.features.mining.automation.MiningAction;
 import com.gtnhrts.navigation.command.MiningRequest;
 import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.TaskReport;
 import net.minecraft.client.Minecraft;
 
 import java.util.List;
@@ -39,6 +40,17 @@ public final class MiningTools {
     public static String command(Minecraft mc, String line) {
         if (GoalRunner.active()) throw new IllegalArgumentException(zhEn("请先结束当前任务", "Finish the current task first"));
         start(mc,MiningRequest.parse(line));
+        return last.getStatusText();
+    }
+
+    public static TaskReport pauseReport() {
+        return last == null ? null : last.pauseReport();
+    }
+
+    public static String resume(Minecraft mc, TaskReport report) {
+        if (report == null || report != pauseReport())
+            throw new IllegalArgumentException(zhEn("采矿状态已变化，请重新查看", "Mining status changed. Open it again."));
+        start(mc,null);
         return last.getStatusText();
     }
 
@@ -96,7 +108,9 @@ public final class MiningTools {
         if (!active) result.addProperty("code",action.code());
         if (action.focus()!=null) add(result,"target",action.focus());
         if (action.bounds()!=null) add(result,"bounds",action.bounds(),"predicted",action.predicted());
-        if (action.paused()) add(result,"returnTo",action.stopPosition(),"next","回到矿点后用 mining_resume 继续");
+        if (action.paused()) add(result,"returnTo",action.stopPosition(),"reason",action.pauseReport().reason(),
+                "next",action.pauseReport().advice() + " · mining_resume");
+        if (action.stock() != null) add(result,"remainingOres",action.stock());
         if (!action.skipped().isEmpty()) add(result,"skippedBlocks",action.skipped().entrySet().stream().limit(24)
                 .map(e -> row("pos",e.getKey(),"reason",e.getValue())).toList());
         return result;

@@ -1,5 +1,6 @@
 package com.gtnhrts.features.mining.automation;
 
+import com.gtnhrts.features.mining.VeinStock;
 import com.gtnhrts.features.survival.FieldAction;
 import com.gtnhrts.features.survival.FieldCare;
 import com.gtnhrts.features.survival.WorkSupplies;
@@ -12,6 +13,7 @@ import com.gtnhrts.navigation.world.FallingBlockWait;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.AreaHarvest;
 import com.gtnhrts.production.execution.ProductionInventory;
+import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.execution.actions.MineBlockAction;
 import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;
@@ -43,15 +45,17 @@ public final class MiningAction implements FieldAction {
     private final Set<BlockPos3> stands = new HashSet<>();
     private final int dimension;
     private VeinOutline survey;
+    private VeinStock stock;
+    private TaskReport pauseReport;
     private VeinLayerCursor layers;
-    private BlockPos3 target, obstacle, stop, lastBreak, audit;
+    private BlockPos3 target, obstacle, stop, lastBreak, audit, loading;
     private MineBlockAction breaking;
     private MineProtection protection;
     private Goal goal;
     private Block original;
     private int meta, direction, failures, settling, mined, cleared, strikes, refills, checkedLayer;
     private boolean verifyingLayer;
-    private boolean predicted, finishing, counted, paused, pauseRequested;
+    private boolean predicted, finishing, counted, pauseRequested;
     private String detail, code = "";
 
     public void requestPause() { pauseRequested = true; }
@@ -71,7 +75,10 @@ public final class MiningAction implements FieldAction {
 
     public boolean vein() { return request.vein(); }
     public boolean torch() { return request.torch(); }
-    public boolean paused() { return paused; }
+    public boolean paused() { return pauseReport != null; }
+    public TaskReport pauseReport() { return pauseReport; }
+    public VeinStock.Snapshot stock() { return stock == null ? null : stock.snapshot(); }
+    public MiningArea currentRow() { return layers == null ? null : layers.row(); }
     public int mined() { return mined; }
     public int cleared() { return cleared; }
     public int strikes() { return strikes; }
@@ -88,13 +95,17 @@ public final class MiningAction implements FieldAction {
     @Override public boolean betweenSteps() { return !controlsInput() && !drops.collecting() && !safety.breached(); }
     @Override public boolean canPause() { return false; } // 本作业自行封洞、补光和交还背包，不触发回家补给。
     @Override public String getStatusText() {
-        return detail + zhEn(" · 已挖 ", " · Cleared ") + cleared + zhEn("，目标 ", ", targets ") + mined
+        return detail + " · " + progressText();
+    }
+
+    private String progressText() {
+        return zhEn("已挖 ", "Cleared ") + cleared + zhEn("，目标 ", ", targets ") + mined
                 + zhEn("，跳过 ", ", skipped ") + skipped.size();
     }
     @Override public String getFailureReason() { return getStatusText(); }
 
     public void resume(Minecraft mc) {
-        if (!paused || mc.thePlayer.dimension != dimension || stop == null
+        if (!paused() || mc.thePlayer.dimension != dimension || stop == null
                 || stop.distSq(InputOverrideHandler.getPlayerFeet(mc.thePlayer)) > 32*32)
             throw new IllegalArgumentException(zhEn("请先回到暂停的矿点 ", "Return to the paused mine ") + stop);
         if (ProductionInventory.freeSlots(mc) == 0) throw new IllegalArgumentException(zhEn("请先腾出背包空间", "Free inventory space first"));
@@ -102,16 +113,29 @@ public final class MiningAction implements FieldAction {
         progress.reset();
         audit = null;
         failures = settling = 0;
-        paused = false;
+        pauseReport = null;
         code = "";
         detail = zhEn("继续采矿", "Resuming mining");
     }
 
     private Status hold(Minecraft mc, String reason, String message) {
-        paused = true;
         stop = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         code = reason;
-        detail = message + " · #resume";
+        String advice = switch (reason) {
+            case "unloaded" -> zhEn("沿安全通道向该坐标靠近几格，区块加载后继续",
+                    "Move a few blocks toward that location along a safe path, then resume.");
+            case "inventory_full" -> zhEn("卸货后回到暂停点附近", "Unload and return near the pause point.");
+            case "tool" -> zhEn("检查工具的耐久和采掘等级", "Check tool durability and harvest level.");
+            case "supplies" -> zhEn("检查火把、封洞方块和放置位置", "Check torches, filler blocks and placement.");
+            case "danger", "unsafe" -> zhEn("先脱离危险，站回安全地面", "Get out of danger and stand on safe ground.");
+            case "falling" -> zhEn("等落沙停下再继续", "Let falling blocks settle before resuming.");
+            case "unlit" -> zhEn("给标出的位置补上火把", "Light the indicated area with a torch.");
+            default -> zhEn("准备好后继续采矿", "Resume mining when ready.");
+        };
+        pauseReport = new TaskReport(reason.equals("paused") ? TaskReport.State.PAUSED : TaskReport.State.HELD,
+                vein() ? zhEn("矿脉采矿", "Vein mining") : zhEn("单点采矿", "Mining"), "",
+                message,advice,zhEn("暂停点 ", "Paused at ") + stop + " · " + progressText());
+        detail = message + " · " + advice + " · #resume";
         pause(mc);
         return Status.FAILED;
     }
@@ -128,7 +152,7 @@ public final class MiningAction implements FieldAction {
 
     @Override public void cancel(Minecraft mc) {
         pause(mc);
-        if (!paused && code.isEmpty()) {
+        if (!paused() && code.isEmpty()) {
             code = "stopped";
             detail = zhEn("采矿已停止", "Mining stopped");
         }
@@ -165,6 +189,7 @@ public final class MiningAction implements FieldAction {
         var player = mc.thePlayer;
         var feet = InputOverrideHandler.getPlayerFeet(player);
         var world = mc.theWorld;
+        if (stock != null) stock.sample(world,lastBreak);
         observeStrike(world);
         if (player.capabilities.isCreativeMode || player.isInWater() || player.isBurning())
             return hold(mc,"unsafe",zhEn("请回到安全的生存模式落脚点", "Return to safe ground in survival mode"));
@@ -190,9 +215,9 @@ public final class MiningAction implements FieldAction {
             return hold(mc,"paused",zhEn("采矿已暂停", "Mining paused"));
         }
         if (full)
-            return hold(mc,"inventory_full",zhEn("背包已满，卸货后回到 ", "Inventory full. Unload and return to ") + feet);
+            return hold(mc,"inventory_full",zhEn("背包已满", "Inventory full"));
         if (FieldCare.emergency(mc))
-            return hold(mc,"danger",zhEn("附近有敌人或生命值过低，请先脱险", "Hostile or low health. Get to safety first"));
+            return hold(mc,"danger",zhEn("附近有敌人或生命值过低", "Hostile nearby or low health"));
         if (lastBreak != null) {
             if (falling.waiting(world,lastBreak)) {
                 if (++settling > 100) return hold(mc,"falling",zhEn("落沙未停 ", "Falling blocks at ") + lastBreak);
@@ -233,26 +258,28 @@ public final class MiningAction implements FieldAction {
             progress.reset();
         }
         if (vein() && layers == null) {
-            if (!MiningSafety.loaded(world,target)) return hold(mc,"unloaded",zhEn("矿点未加载 ", "Mine not loaded ") + target);
-            if (!ObservedVeinAction.ore(world,target)) {
-                code = "not_ore";
-                detail = zhEn("请指定矿石，例如 ore:Coal", "Select an ore such as ore:Coal");
-                return Status.FAILED;
+            if (survey == null) {
+                if (!MiningSafety.loaded(world,target)) return approachChunk(mc,feet,target);
+                endApproach();
+                if (!ObservedVeinAction.ore(world,target)) {
+                    code = "not_ore";
+                    detail = zhEn("请指定矿石，例如 ore:Coal", "Select an ore such as ore:Coal");
+                    return Status.FAILED;
+                }
+                survey = new VeinOutline(target);
             }
-            if (survey == null) survey = new VeinOutline(target);
             detail = zhEn("测量矿脉范围 ", "Measuring vein ") + target;
             if (!survey.scan(world)) {
-                if (survey.missing() != null) {
-                    var p = survey.missing();
-                    if (progress.stalled(feet,p,0) || failedRoute()) return hold(mc,"unloaded",zhEn("矿脉边缘尚未加载 ", "Unloaded edge ") + p);
-                    if (goal == null || !NavigationEngine.get().isBusy()) walk(Goals.xz(p.x,p.z),false);
-                }
+                var edge = survey.missing();
+                if (edge != null) return approachChunk(mc,feet,edge);
+                endApproach();
                 return Status.RUNNING;
             }
-            cancelPath();
+            endApproach();
             predicted = survey.predicted();
             layers = new VeinLayerCursor(survey.area());
             checkedLayer = layers.face().top();
+            stock = new VeinStock(layers.bounds);
             survey = null;
             resetTarget();
         }
@@ -267,8 +294,9 @@ public final class MiningAction implements FieldAction {
                     verifyingLayer = true;
                     return Status.RUNNING;
                 }
-                if (!MiningSafety.loaded(world,p)) return hold(mc,"unloaded",zhEn("采面尚未加载 ", "Unloaded layer ") + p);
                 if (drops.due(layers.row())) return Status.RUNNING;
+                if (!MiningSafety.loaded(world,p)) return approachChunk(mc,feet,p);
+                endApproach();
                 if (empty(world,p) || !layers.rechecking() && struck.containsKey(p)) {
                     layers.advance(false);
                     continue;
@@ -279,7 +307,8 @@ public final class MiningAction implements FieldAction {
             }
             if (target == null) return Status.RUNNING;
         }
-        if (!MiningSafety.loaded(world,target)) return hold(mc,"unloaded",zhEn("目标未加载 ", "Target not loaded ") + target);
+        if (!MiningSafety.loaded(world,target)) return approachChunk(mc,feet,target);
+        endApproach();
         if (empty(world,target) || !vein() && !targets.matches(world,target)) {
             if (vein()) layers.advance(false);
             resetTarget();
@@ -310,6 +339,33 @@ public final class MiningAction implements FieldAction {
                 ? new OreMiningController.GoalMineOre(target.x,target.y,target.z,false,stands)
                 : Goals.block(new BlockPos3(target.x+direction,layers.face().bottom(),target.z));
         walk(layers == null ? approach : layers.face().keepAboveFloor(approach),true);
+        return Status.RUNNING;
+    }
+
+    private void endApproach() {
+        if (loading == null) return;
+        if (goal != null) cancelPath();
+        loading = null;
+        progress.reset();
+    }
+
+    // 服务端视距可能比客户端短。每段只推进一个区块，数据一到就结束探路。
+    private Status approachChunk(Minecraft mc, BlockPos3 feet, BlockPos3 edge) {
+        if (!edge.equals(loading)) {
+            if (goal != null) cancelPath();
+            progress.reset();
+            loading = edge;
+        }
+        detail = zhEn("正在靠近未加载区块 ", "Approaching unloaded chunk ") + edge;
+        if (progress.stalled(feet,edge,0) || failedRoute())
+            return hold(mc,"unloaded",zhEn("无法靠近未加载区块 ", "Cannot reach unloaded chunk ") + edge);
+        if (goal == null || !NavigationEngine.get().isBusy()) {
+            double distance = Math.hypot(edge.x-feet.x,edge.z-feet.z);
+            if (distance > 1) {
+                Goal step = new Goals.GroundNear(edge.x,edge.z,Math.max(1,(int)distance-16));
+                walk(layers == null ? step : layers.face().keepAboveFloor(step),true);
+            }
+        }
         return Status.RUNNING;
     }
 

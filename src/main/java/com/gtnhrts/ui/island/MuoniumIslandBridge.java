@@ -412,8 +412,11 @@ public final class MuoniumIslandBridge {
                         || (crafting && job.isPausedOrSuspended());
                 double progress = crafting && job.totalStages > 0 ? (double) job.completedStages / job.totalStages : 0;
                 String stages = crafting ? job.completedStages + "/" + job.totalStages : "";
-                return new RtsSummarySnapshot(report.heading(), report.subtitle(), idle[0], idle[1],
-                        crafting ? RtsSummarySnapshot.MODE_CRAFTING : RtsSummarySnapshot.MODE_RECENT_NOTICE,
+                boolean minePaused = report == com.gtnhrts.ai.MiningTools.pauseReport();
+                return new RtsSummarySnapshot(minePaused ? report.reason() : report.heading(),
+                        minePaused ? report.advice() : report.subtitle(), idle[0], idle[1],
+                        crafting ? RtsSummarySnapshot.MODE_CRAFTING : minePaused || tasks.mining() != null
+                                ? RtsSummarySnapshot.MODE_MINING : RtsSummarySnapshot.MODE_RECENT_NOTICE,
                         !report.stopped(), paused, progress, report, stages);
             }
 

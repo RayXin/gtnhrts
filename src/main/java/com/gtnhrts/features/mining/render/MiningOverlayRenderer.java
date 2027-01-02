@@ -11,6 +11,7 @@ import com.gtnhrts.features.mining.VeinSurvey.Deposit;
 import com.gtnhrts.features.mining.automation.OreMiningController;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
+import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.world.BlockPos3;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import net.minecraft.client.Minecraft;
@@ -48,7 +49,9 @@ public final class MiningOverlayRenderer {
         var detector = mgr.detector();
         boolean detecting = detector.current(mc.theWorld);
         boolean observed = detecting && !mc.gameSettings.hideGUI && !detector.visible().isEmpty();
-        if (!showOres && !markers && !observed) return;
+        var mine = TaskManager.get().mining();
+        var bounds = mine == null || mc.gameSettings.hideGUI ? null : mine.bounds();
+        if (!showOres && !markers && !observed && bounds == null) return;
 
         EntityLivingBase view = mc.renderViewEntity;
         if (view == null || mc.theWorld == null) return;
@@ -230,8 +233,19 @@ public final class MiningOverlayRenderer {
             t.draw();
         }
 
+        if (bounds != null) {
+            GL11.glLineWidth(2F);
+            t.startDrawing(GL11.GL_LINES);
+            addWireBox(t, bounds.west(), bounds.bottom(), bounds.north(), bounds.east(), bounds.top() + 1,
+                    bounds.south(), 0x44DAAB, .95F);
+            var row = mine.currentRow();
+            if (row != null) addWireBox(t, row.west(), row.bottom(), row.north(), row.east(), row.top() + 1,
+                    row.south(), 0xFFBC50, .78F);
+            t.draw();
+        }
+
         // 4. 当前活跃自动挖矿目标高亮框（亮金色描边）
-        BlockPos3 mineTarget = miner.getMiningTarget();
+        BlockPos3 mineTarget = bounds == null ? miner.getMiningTarget() : mine.focus();
         if (mineTarget == null && miner.getState() == OreMiningController.State.PATHING_TO_ORE) mineTarget = focus;
         if (mineTarget != null
                 && frustum.isBoxInFrustum(mineTarget.x - 0.02D, mineTarget.y - 0.02D, mineTarget.z - 0.02D,
