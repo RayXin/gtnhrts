@@ -424,14 +424,14 @@ public final class AiToolSchema {
                 paramsObj(query,prop("limit","integer",RtsI18n.zhEn("开采数量，省略时挖附近匹配方块", "Block limit, default all nearby matches")),
                         prop("torch","boolean",RtsI18n.zhEn("自动补光，默认关闭","Place torches, default off")),wait),"query"));
         tools.add(fnTool("mine_vein",
-                RtsI18n.zhEn("从西北角起用匠魂大锤分层清空整条矿脉，自动寻路、换开掘铲、封洞、补光和拾取。选矿种或矿石坐标，省略时取最近矿脉。",
-                        "Clear a vein in layers from its northwest corner. Use a hammer and excavator, seal openings, light and collect drops."),
+                RtsI18n.zhEn("从西北角起用匠魂大锤分层清空整条矿脉，自动寻路、换开掘铲、封洞、补光，到行尾回捡，忽略地狱岩、圆石和石头。选矿种或矿石坐标，省略时取最近矿脉。",
+                        "Clear a vein in layers from its northwest corner. Use a hammer and excavator, seal openings, light and collect at row ends, skipping netherrack, cobblestone and stone."),
                 paramsObj(prop("x", "integer", "X"), prop("y", "integer", "Y"), prop("z", "integer", "Z"),
                         query,prop("limit","integer",RtsI18n.zhEn("矿石数上限，1 至 4096，省略时清完整脉",
                                 "Ore limit 1–4096, default entire vein")),wait)));
-        tools.add(fnTool("mining_status",RtsI18n.zhEn("查询最近一次采矿的边界、数量、掉落物、跳过位置和暂停原因。",
-                "Get mining bounds, progress, drops, skipped cells and reason for pause."),paramsObj(wait)));
-        tools.add(fnTool("mining_resume",RtsI18n.zhEn("卸货补给后回到原矿点，接着上次的采面、拾取和照明检查继续。",
+        tools.add(fnTool("mining_status",RtsI18n.zhEn("查询最近一次采矿的边界、进度、跳过位置和暂停原因。",
+                "Get mining bounds, progress, skipped cells and reason for pause."),paramsObj(wait)));
+        tools.add(fnTool("mining_resume",RtsI18n.zhEn("卸货补给后回到原矿点，继续开采和回捡。",
                 "Resume at the paused site after unloading or resupplying."),paramsObj(wait)));
 
         tools.add(fnTool("oresim_mine_vein",

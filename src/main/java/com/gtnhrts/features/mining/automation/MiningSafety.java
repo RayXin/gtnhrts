@@ -90,6 +90,12 @@ final class MiningSafety {
         return false;
     }
 
+    // 只包含落锤前经过检查的实心方块，排除原有洞穴。
+    void reserve(List<BlockPos3> face) {
+        passage.addAll(face);
+        holes.removeAll(face);
+    }
+
     void opened(World w, List<BlockPos3> cleared) {
         passage.addAll(cleared);
         floor.addAll(cleared);

@@ -6,6 +6,8 @@ import com.gtnhrts.navigation.NavigationEngine;
 import com.gtnhrts.navigation.api.Rotation;
 import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.production.execution.AreaHarvest;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import net.minecraft.entity.item.EntityItem;
 import com.gtnhrts.production.execution.actions.MineBlockAction;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.block.BlockOre;
@@ -21,7 +23,6 @@ import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.multiplayer.WorldClient;
-import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.entity.player.PlayerCapabilities;
 import net.minecraft.item.Item;
@@ -49,15 +50,7 @@ class MiningActionTest {
         mc.theWorld = mock(WorldClient.class);
     }
 
-    private EntityItem drop(int id, int amount) {
-        var entity = mock(EntityItem.class);
-        entity.posY = 32;
-        when(entity.getEntityId()).thenReturn(id);
-        when(entity.getEntityItem()).thenReturn(new ItemStack(ore,amount));
-        return entity;
-    }
-
-    @Test void usesTheWholeWestFaceAndWaitsForAllNineDropsBeforeFinishing() throws ReflectiveOperationException {
+    @Test void usesTheWholeWestFaceAndFinishesWithoutInventoryReceipts() throws ReflectiveOperationException {
         var player = mc.thePlayer;
         var bounds = net.minecraft.entity.Entity.class.getField("boundingBox");
         bounds.setAccessible(true);
@@ -76,6 +69,9 @@ class MiningActionTest {
         when(world.canBlockSeeTheSky(anyInt(),anyInt(),anyInt())).thenReturn(true);
         var hit = new InputOverrideHandler.AimHit(new Rotation(-90,0),
                 new MovingObjectPosition(2,32,0,4,Vec3.createVectorHelper(2,32.5,.5)));
+        var next = face.offset(1,0,0);
+        var nextHit = new InputOverrideHandler.AimHit(new Rotation(-90,0),
+                new MovingObjectPosition(3,32,0,4,Vec3.createVectorHelper(3,32.5,.5)));
         var access = mock(StorageAccessConfig.class);
         when(access.allowsFieldChange(any())).thenReturn(true);
         var cut = new java.util.HashSet<BlockPos3>();
@@ -89,16 +85,18 @@ class MiningActionTest {
              var area = mockStatic(AreaHarvest.class,CALLS_REAL_METHODS);
              var survey = mockConstruction(VeinOutline.class,(outline,context) -> {
                  when(outline.scan(world)).thenReturn(true);
-                 when(outline.area()).thenReturn(new MiningArea(2,3,-1,2,31,33));
+                 when(outline.area()).thenReturn(new MiningArea(2,4,-1,2,31,33));
              });
              var swings = mockConstruction(MineBlockAction.class,withSettings().defaultAnswer(RETURNS_SELF),
                      (swing,context) -> {
-                         when(swing.getPos()).thenReturn(face);
+                         var center = (BlockPos3)context.arguments().get(0);
+                         when(swing.getPos()).thenReturn(center);
                          when(swing.onVeinFace(any(),eq(ForgeDirection.WEST))).thenAnswer(call -> {
-                             var strike = AreaHarvest.check(mc,face,hit,hammer,call.getArgument(0));
+                             var strike = AreaHarvest.check(mc,center,center.equals(face) ? hit : nextHit,hammer,call.getArgument(0));
                              assertNotNull(strike);
-                             cut.addAll(strike.blocks());
-                             when(swing.clearedArea(world)).thenReturn(strike.blocks());
+                             if (center.equals(face)) cut.add(face);
+                             else cut.addAll(strike.blocks());
+                             when(swing.strike()).thenReturn(strike);
                              when(swing.targets()).thenReturn(strike.targets());
                              return swing;
                          });
@@ -109,23 +107,25 @@ class MiningActionTest {
             loaded.when(() -> GtnhOreSimulator.isSurveyChunkLoaded(eq(world),anyInt(),anyInt())).thenReturn(true);
             input.when(() -> InputOverrideHandler.getPlayerFeet(player)).thenReturn(new BlockPos3(0,31,0));
             input.when(() -> InputOverrideHandler.findReachableBlockSideHit(mc,face,ForgeDirection.WEST,true)).thenReturn(hit);
+            input.when(() -> InputOverrideHandler.findReachableBlockSideHit(mc,next,ForgeDirection.WEST,true)).thenReturn(nextHit);
             area.when(() -> AreaHarvest.kind(hammer)).thenReturn(AreaHarvest.Tool.HAMMER);
             var job = new MiningAction(mc,MiningRequest.parse("#minevein 2 32 0"));
             assertEquals(Status.RUNNING,job.tick(mc),job::getStatusText);
             assertEquals(1,swings.constructed().size(),job::getStatusText);
-            assertEquals(9,job.cleared(),job::getStatusText);
-            assertEquals(9,job.mined());
-            assertEquals(1,job.strikes());
-            job.pickup(drop(2,9));
-            assertEquals(Status.RUNNING,job.tick(mc));
-            assertEquals(9,job.missing());
-            player.inventory.mainInventory[1] = new ItemStack(ore,9);
+            assertEquals(1,job.cleared(),job::getStatusText);
+            assertEquals(Status.RUNNING,job.tick(mc),job::getStatusText);
+            assertEquals(2,swings.constructed().size(),job::getStatusText);
+            verify(swings.constructed().get(0),times(1)).tick(mc);
+            verify(world,never()).getEntitiesWithinAABB(eq(EntityItem.class),any());
+            cut.addAll(swings.constructed().get(0).strike().blocks());
+            assertEquals(2,job.strikes());
             var result = Status.RUNNING;
             for (int i=0; i<25 && result==Status.RUNNING; i++) result=job.tick(mc);
             assertEquals(Status.DONE,result,job::getStatusText);
-            assertEquals(9,job.received());
-            assertEquals(0,job.missing());
-            assertEquals(1,swings.constructed().size());
+            assertEquals(2,swings.constructed().size());
+            assertEquals(18,job.mined());
+            assertEquals(18,job.cleared());
+            assertEquals(0,job.sealed());
         }
     }
 
@@ -156,55 +156,80 @@ class MiningActionTest {
         }
     }
 
-    @Test void pickupBetweenWorldTicksStillRequiresInventoryCredit() {
-        var drops = new MiningDrops();
-        drops.begin(mc,face);
-        drops.pickup(drop(4,3));
-        drops.observe(mc);
-        assertEquals(3,drops.missing());
-        assertEquals(0,drops.received());
-        mc.thePlayer.inventory.mainInventory[14] = new ItemStack(ore,3);
-        drops.observe(mc);
-        assertEquals(0,drops.missing());
-        assertEquals(3,drops.received());
-        assertEquals(Status.RUNNING,drops.sweep(mc,true));
-        for (int i=0; i<10; i++) drops.observe(mc);
-        assertEquals(Status.DONE,drops.sweep(mc,true));
-        assertFalse(drops.pending());
-        assertEquals(3,drops.received());
+    @Test void aClosedMouthDoesNotWaitForAnExactInventoryDebit() throws ReflectiveOperationException {
+        var seal = MineProtection.seal(mc,List.of(face));
+        var block = mock(BlockOre.class);
+        when(block.isNormalCube()).thenReturn(true);
+        when(mc.theWorld.getBlock(face.x,face.y,face.z)).thenReturn(block);
+        var expected = MineProtection.class.getDeclaredField("expected");
+        expected.setAccessible(true);
+        expected.set(seal,block);
+        mc.thePlayer.inventory.mainInventory[0] = new ItemStack(ore,32);
+        try (var navigation = mockStatic(NavigationEngine.class)) {
+            var engine = mock(NavigationEngine.class);
+            when(engine.input()).thenReturn(mock(InputOverrideHandler.class));
+            navigation.when(NavigationEngine::get).thenReturn(engine);
+            assertEquals(Status.DONE,seal.tick(mc));
+            assertEquals(face,seal.lastSealed());
+        }
     }
 
-    @Test void mergesNewDropsAndRetainsShortfallAcrossUnloadAndResume() {
+    @Test void doesNotTurnBackUntilTheRowEndsAndSweepsOnlyThisRow() {
+        var route = new VeinLayerCursor(new MiningArea(2,86,-1,4,28,33));
         var drops = new MiningDrops();
-        mc.thePlayer.inventory.mainInventory[10] = new ItemStack(ore,60);
-        drops.begin(mc,face);
-        var a = drop(1,2);
-        var b = drop(2,3);
-        var far = drop(3,10);
-        far.posX = 11;
-        when(mc.theWorld.getEntitiesWithinAABB(eq(EntityItem.class),any())).thenReturn(List.of(a,b,far));
-        drops.observe(mc);
-        assertEquals(5,drops.missing());
-        var merged = drop(2,5);
-        when(mc.theWorld.getEntitiesWithinAABB(eq(EntityItem.class),any())).thenReturn(List.of(merged));
-        drops.observe(mc);
-        assertEquals(5,drops.missing());
-        when(mc.theWorld.getEntitiesWithinAABB(eq(EntityItem.class),any())).thenReturn(List.of());
-        mc.thePlayer.inventory.mainInventory[10].stackSize = 64;
-        drops.observe(mc);
-        assertEquals(4,drops.received());
-        assertEquals(1,drops.missing());
-        drops.pause(mc);
-        mc.thePlayer.inventory.mainInventory[10] = null;
-        drops.snapshot(mc);
-        drops.observe(mc);
-        assertEquals(1,drops.missing());
-        for (int i=0; i<20; i++) assertEquals(Status.RUNNING,drops.sweep(mc,true));
-        assertEquals(Status.FAILED,drops.sweep(mc,true));
-        mc.thePlayer.inventory.mainInventory[15] = new ItemStack(ore);
-        drops.observe(mc);
-        assertEquals(0,drops.missing());
-        assertEquals(5,drops.received());
+        for (int x = 2; x < 86; x++) {
+            var center = new BlockPos3(x,32,0);
+            assertEquals(center,route.current());
+            drops.broken(center,route.row());
+            for (int i=0; i<9; i++) {
+                assertFalse(drops.due(route.row()));
+                route.advance(true);
+            }
+        }
+        assertTrue(drops.due(route.row()));
+        assertTrue(drops.onPath(new BlockPos3(2,31,-1)));
+        assertTrue(drops.onPath(new BlockPos3(85,32,1)));
+        assertFalse(drops.onPath(new BlockPos3(2,31,2)));
+        assertFalse(drops.onPath(new BlockPos3(2,28,1)));
+        assertTrue(drops.due(null));
+        verifyNoInteractions(mc.theWorld);
+        assertEquals(new MiningArea(2,86,2,4,31,33),route.row());
+    }
+
+    @Test void skipsOnlyTheThreeBulkBlocksOnTheWayBack() {
+        var drop = mock(EntityItem.class);
+        when(drop.getEntityItem()).thenReturn(new ItemStack(ore,32));
+        try (var items = mockStatic(ItemKeyAdapter.class)) {
+            for (String id : List.of("minecraft:netherrack","minecraft:cobblestone","minecraft:stone")) {
+                items.when(() -> ItemKeyAdapter.getCachedRegistryId(ore)).thenReturn(id);
+                assertFalse(MiningDrops.wanted(drop),id);
+            }
+            for (String id : List.of("gregtech:gt.blockores","minecraft:gravel","minecraft:quartz","mod:stone")) {
+                items.when(() -> ItemKeyAdapter.getCachedRegistryId(ore)).thenReturn(id);
+                assertTrue(MiningDrops.wanted(drop),id);
+            }
+        }
+    }
+
+    @Test void aRowWithNoRemainingItemsDoesNotWaitOrRequireAReceipt() {
+        var drops = new MiningDrops();
+        drops.broken(face,new MiningArea(2,86,-1,2,31,33));
+        try (var navigation = mockStatic(NavigationEngine.class)) {
+            navigation.when(NavigationEngine::get).thenReturn(mock(NavigationEngine.class));
+            assertEquals(Status.DONE,drops.sweep(mc));
+            assertFalse(drops.pending());
+        }
+    }
+
+    @Test void movingToTheNextBandAlsoFinishesTheLastShortRow() {
+        var route = new VeinLayerCursor(new MiningArea(-3,2,-2,2,28,33));
+        for (int i=0; i<45; i++) route.advance(false);
+        assertEquals(new MiningArea(-3,2,1,2,31,33),route.row());
+        var drops = new MiningDrops();
+        drops.broken(route.current(),route.row());
+        for (int i=0; i<15; i++) route.advance(false);
+        assertTrue(drops.due(route.row()));
+        assertEquals(new MiningArea(-3,2,-2,1,28,30),route.row());
     }
 
     @Test void keepsWallsCurrentTargetLowerLayersAndSpawnerRangeOutOfAccessPaths() {

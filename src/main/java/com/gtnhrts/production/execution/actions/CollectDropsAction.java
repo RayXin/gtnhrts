@@ -15,19 +15,15 @@ import net.minecraft.util.AxisAlignedBB;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.BiPredicate;
 
 /** 追到掉落物的实际拾取范围，重新检查邻近掉落物。绝不为拾取挖墙、跳坑或下水。 */
 public final class CollectDropsAction implements IExecutionStep {
-    private final BlockPos3 source;
-    private final int radius;
+    private final AxisAlignedBB bounds;
     private final boolean mine;
     private final Set<Integer> ignored = new HashSet<>();
-    private Set<Integer> tracked;
-    public CollectDropsAction only(Set<Integer> tracked) {
-        this.tracked = tracked;
-        return this;
-    }
-    private BlockPos3 walking;
+    private final BiPredicate<EntityItem,BlockPos3> onPath;
+    private BlockPos3 walking, lastFeet;
     private int elapsed, emptyTicks, pickupWait, centering;
     private final ArrayList<EntityItem> blocked = new ArrayList<>();
     private EntityItem approaching;
@@ -40,10 +36,19 @@ public final class CollectDropsAction implements IExecutionStep {
         return new CollectDropsAction(source, radius, true);
     }
 
+    public static CollectDropsAction onPath(AxisAlignedBB bounds, BiPredicate<EntityItem,BlockPos3> filter) {
+        return new CollectDropsAction(bounds, true, filter);
+    }
+
     private CollectDropsAction(BlockPos3 source, int radius, boolean mine) {
-        this.source = source;
-        this.radius = radius;
+        this(AxisAlignedBB.getBoundingBox(source.x - radius, source.y - (mine ? 4 : 1.5), source.z - radius,
+                source.x + radius + 1, source.y + (mine ? 4.5 : 2.5), source.z + radius + 1), mine, null);
+    }
+
+    private CollectDropsAction(AxisAlignedBB bounds, boolean mine, BiPredicate<EntityItem,BlockPos3> onPath) {
+        this.bounds = bounds;
         this.mine = mine;
+        this.onPath = onPath;
     }
 
     public java.util.List<BlockPos3> blockedDrops() {
@@ -60,18 +65,27 @@ public final class CollectDropsAction implements IExecutionStep {
         var engine = NavigationEngine.get();
         var feet = InputOverrideHandler.getPlayerFeet(player);
         if (centering > 0) engine.input().stopAll(mc);
-        if (++elapsed > 120 || ProductionInventory.freeSlots(mc) == 0) {
+        // 长巷允许一直走。某一处走不通时跳过那一堆，继续找其余掉落物。
+        if (onPath != null) {
+            if (!feet.equals(lastFeet)) {
+                lastFeet = feet;
+                elapsed = 0;
+            } else if (elapsed >= 30 && approaching != null) {
+                ignored.add(approaching.getEntityId());
+                cancel(mc);
+                elapsed = 0;
+            }
+        }
+        if ((++elapsed > 120 && onPath == null) || ProductionInventory.freeSlots(mc) == 0) {
             if (mine && approaching != null && elapsed > 120) blocked.add(approaching);
             cancel(mc);
             return Status.DONE;
         }
-        var bounds = AxisAlignedBB.getBoundingBox(source.x - radius, source.y - (mine ? 4 : 1.5), source.z - radius,
-                source.x + radius + 1, source.y + (mine ? 4.5 : 2.5), source.z + radius + 1);
         EntityItem closest = null;
         double best = Double.MAX_VALUE;
         for (Object obj : mc.theWorld.getEntitiesWithinAABB(EntityItem.class, bounds)) {
             var drop = (EntityItem) obj;
-            if (drop.isDead || tracked != null && !tracked.contains(drop.getEntityId())
+            if (drop.isDead || onPath != null && !onPath.test(drop,position(drop))
                     || ignored.contains(drop.getEntityId()) || drop.delayBeforeCanPickup > 40
                     || drop.posY < feet.y - (mine ? 1 : 3) || drop.posY > feet.y + (mine ? 4.5 : 2.5)
                     || drop.isInWater() || drop.isBurning()) continue;
@@ -82,6 +96,7 @@ public final class CollectDropsAction implements IExecutionStep {
         }
         if (closest == null) {
             if (walking != null) cancel(mc);
+            if (onPath != null) return Status.DONE;
             if (elapsed >= 10 && ++emptyTicks >= 4) return Status.DONE;
             return Status.RUNNING;
         }
@@ -89,7 +104,7 @@ public final class CollectDropsAction implements IExecutionStep {
         if (player.boundingBox.expand(1, .5, 1).intersectsWith(closest.boundingBox)) {
             if (walking != null) cancel(mc);
             centering = 0;
-            if (++pickupWait >= 28) {
+            if (++pickupWait >= (onPath == null ? 28 : 12)) {
                 ignored.add(closest.getEntityId());
                 pickupWait = 0;
             }
@@ -114,7 +129,7 @@ public final class CollectDropsAction implements IExecutionStep {
         if (!at.equals(walking)) {
             if (mc.theWorld.getBlock(at.x, at.y, at.z).getMaterial().isLiquid()
                     || !mc.theWorld.getBlock(at.x, at.y - 1, at.z).getMaterial().blocksMovement()) {
-                if (elapsed > 20) ignored.add(closest.getEntityId());
+                if (elapsed > (onPath == null ? 20 : 6)) ignored.add(closest.getEntityId());
                 return Status.RUNNING;
             }
             // 低顶或台阶上方的掉落物也可从旁边拾取。使用玩家实际碰撞箱计算拾取范围。

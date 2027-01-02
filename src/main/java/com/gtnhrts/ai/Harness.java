@@ -305,7 +305,7 @@ public final class Harness {
             var report = MiningTools.report(mine);
             for (var entry : report.entrySet()) tasks.current().add(entry.getKey(),entry.getValue());
             if (mine.paused()) tasks.defer(mine,mine.getStatusText(),report.get("next").getAsString());
-            else tasks.finish(mine,state == IExecutionStep.Status.DONE,mine.received(),mine.getStatusText());
+            else tasks.finish(mine,state == IExecutionStep.Status.DONE,-1,mine.getStatusText());
             return;
         }
         int count = action instanceof DirectFetchAction f ? Math.toIntExact(f.received())

@@ -29,12 +29,13 @@ import java.util.Set;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
-/** 一次采矿作业独占导航。暂停保留采面、封墙和实收记录，卸货期间完全交还角色。 */
+/** 一次采矿作业独占导航。暂停保留采面、封墙和回捡路线，卸货期间完全交还角色。 */
 public final class MiningAction implements FieldAction {
     private final MiningRequest request;
     private final MiningTargets targets;
     private final MiningSafety safety;
     private final MiningDrops drops = new MiningDrops();
+    private final Map<BlockPos3,Boolean> struck = new LinkedHashMap<>();
     private final FallingBlockWait falling = new FallingBlockWait();
     private final TargetProgress progress = new TargetProgress();
     private final Map<BlockPos3,String> skipped = new LinkedHashMap<>();
@@ -74,10 +75,6 @@ public final class MiningAction implements FieldAction {
     public int mined() { return mined; }
     public int cleared() { return cleared; }
     public int strikes() { return strikes; }
-    public void pickup(net.minecraft.entity.item.EntityItem item) { drops.pickup(item); }
-    public int received() { return drops.received(); }
-    public BlockPos3 pendingDrop() { return drops.missing() > 0 ? drops.first() : null; }
-    public int missing() { return drops.missing(); }
     public int torches() { return safety.torches; }
     public int sealed() { return safety.sealed; }
     public BlockPos3 stopPosition() { return stop; }
@@ -101,7 +98,6 @@ public final class MiningAction implements FieldAction {
                 || stop.distSq(InputOverrideHandler.getPlayerFeet(mc.thePlayer)) > 32*32)
             throw new IllegalArgumentException(zhEn("请先回到暂停的矿点 ", "Return to the paused mine ") + stop);
         if (ProductionInventory.freeSlots(mc) == 0) throw new IllegalArgumentException(zhEn("请先腾出背包空间", "Free inventory space first"));
-        drops.snapshot(mc);
         safety.retry();
         progress.reset();
         audit = null;
@@ -169,12 +165,14 @@ public final class MiningAction implements FieldAction {
         var player = mc.thePlayer;
         var feet = InputOverrideHandler.getPlayerFeet(player);
         var world = mc.theWorld;
-        drops.observe(mc);
+        observeStrike(world);
         if (player.capabilities.isCreativeMode || player.isInWater() || player.isBurning())
             return hold(mc,"unsafe",zhEn("请回到安全的生存模式落脚点", "Return to safe ground in survival mode"));
         if (protection != null) return protect(mc);
-        if (breaking != null && world.isAirBlock(breaking.getPos().x,breaking.getPos().y,breaking.getPos().z))
-            return dig(mc);
+        if (breaking != null && world.isAirBlock(breaking.getPos().x,breaking.getPos().y,breaking.getPos().z)) {
+            var state = dig(mc);
+            if (state != Status.RUNNING || breaking != null) return state;
+        }
         boolean full = ProductionInventory.freeSlots(mc) == 0;
         if (breaking != null && !pauseRequested && !full) return dig(mc);
         if (!player.onGround && !pauseRequested && !full) return Status.RUNNING;
@@ -203,15 +201,10 @@ public final class MiningAction implements FieldAction {
             lastBreak = null;
             settling = 0;
         }
-        BlockPos3 next = obstacle != null ? obstacle : goal != null ? feet :
-                target != null ? target : layers != null ? layers.current() : feet;
-        if (drops.due(finishing || verifyingLayer ? null : next)) {
-            if (goal != null && drops.missing() > 0) { cancelPath(); obstacle = null; }
-            detail = zhEn("核对掉落物 ", "Checking drops ") + drops.first();
-            var state = drops.sweep(mc,finishing);
-            if (state == Status.FAILED)
-                return hold(mc,"drops_unconfirmed",zhEn("掉落物尚未收齐，请检查 ", "Uncollected drops. Check ") + drops.first());
-            if (state == Status.RUNNING) return state;
+        if (target == null && drops.due(finishing || verifyingLayer || layers == null ? null : layers.row())) {
+            detail = zhEn("回捡掉落物", "Collecting drops");
+            if (drops.sweep(mc) == Status.RUNNING) return Status.RUNNING;
+            struck.clear();
         }
         if (finishing || verifyingLayer) return finish(mc,feet);
         if (obstacle != null) {
@@ -275,7 +268,8 @@ public final class MiningAction implements FieldAction {
                     return Status.RUNNING;
                 }
                 if (!MiningSafety.loaded(world,p)) return hold(mc,"unloaded",zhEn("采面尚未加载 ", "Unloaded layer ") + p);
-                if (empty(world,p)) {
+                if (drops.due(layers.row())) return Status.RUNNING;
+                if (empty(world,p) || !layers.rechecking() && struck.containsKey(p)) {
                     layers.advance(false);
                     continue;
                 }
@@ -292,7 +286,6 @@ public final class MiningAction implements FieldAction {
             return Status.RUNNING;
         }
         if (!validTarget(world,target) || safety.protectedAt(world,target)) return skip(mc,"protected");
-        if (goal == null && drops.due(target)) return Status.RUNNING;
         if (progress.stalled(feet,target,0)) return skip(mc,"no_path");
         if (failedRoute()) {
             goal = null;
@@ -302,7 +295,7 @@ public final class MiningAction implements FieldAction {
         var aim = direction == 0 ? InputOverrideHandler.findReachableBlockHit(mc,target)
                 : InputOverrideHandler.findReachableBlockSideHit(mc,target,side(),true);
         if (aim != null && !standingOn(mc,target)) {
-            cancelPath();
+            if (goal != null) cancelPath();
             return begin(mc,target,false);
         }
         var nav = NavigationEngine.get();
@@ -389,7 +382,7 @@ public final class MiningAction implements FieldAction {
             var scope = new AreaHarvest.Scope(kind, q -> layers != null && layers.allowed(q) && q.x == p.x
                     && validTarget(w,q) && !safety.protectedAt(w,q) && !skipped.containsKey(q)
                     && (hammer || soil(w.getBlock(q.x,q.y,q.z))),
-                    q -> ObservedVeinAction.ore(w,q),request.limit()-mined);
+                    q -> ObservedVeinAction.ore(w,q),remaining());
             var aim = !access && direction != 0 ? InputOverrideHandler.findReachableBlockSideHit(mc,p,side(),true) : null;
             for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
                 if (AreaHarvest.kind(stack) != kind || ToolSet1710.isBrokenOrNearBreaking(stack)) continue;
@@ -413,7 +406,6 @@ public final class MiningAction implements FieldAction {
             detail = (hammer ? zhEn("大锤 ", "Hammer ") : zhEn("开掘铲 ", "Excavator ")) + p;
         } else detail = zhEn("开采 ", "Mining ") + p;
         falling.beforeBreak(w,p);
-        drops.begin(mc,p);
         breaking = action;
         return dig(mc);
     }
@@ -426,7 +418,10 @@ public final class MiningAction implements FieldAction {
         if (!w.isAirBlock(p.x,p.y,p.z) && (safety.protectedAt(w,p) || original != w.getBlock(p.x,p.y,p.z)
                 || meta != w.getBlockMetadata(p.x,p.y,p.z))) return reject(mc,p,access,"changed");
         var state = breaking.tick(mc);
-        if (state == Status.RUNNING) return state;
+        if (state == Status.RUNNING) {
+            if (!access && direction != 0 && breaking.strike() != null) followFace(mc,p);
+            return state;
+        }
         if (state == Status.FAILED) {
             if (breaking.unreachable()) return reject(mc,p,access,"no_path");
             return hold(mc,"tool",breaking.getFailureReason());
@@ -436,21 +431,21 @@ public final class MiningAction implements FieldAction {
                 breaking = null;
                 return Status.RUNNING;
             }
-            if (++settling <= 10) return Status.RUNNING;
-            return reject(mc,p,access,"unconfirmed");
+            return reject(mc,p,access,"changed");
         }
-        var opened = breaking.clearedArea(w);
-        // 服务端的相邻方块更新可能迟于落锤中心。只在断面尚未同步时短等，剩余格由游标逐个补挖。
-        if (opened.size() < breaking.strikeSize() && ++settling < 4) return Status.RUNNING;
-        if (opened.isEmpty()) opened = List.of(p);
-        if (opened.size() > 1) strikes++;
-        cleared += opened.size();
-        if (!access) {
+        var strike = breaking.strike();
+        if (strike != null && strike.blocks().size() > 1) {
+            strikes++;
+            safety.reserve(strike.blocks());
+            for (var cell : strike.blocks()) struck.put(cell,strike.targets().contains(cell));
+            observeStrike(w);
+        } else {
+            struck.remove(p);
+            cleared++;
             if (counted) mined++;
-            for (var ore : breaking.targets()) if (!p.equals(ore) && opened.contains(ore)) mined++;
+            safety.opened(w,List.of(p));
         }
-        drops.broken();
-        safety.opened(w,opened);
+        drops.broken(p,layers == null ? null : layers.row());
         lastBreak = p;
         settling = refills = 0;
         breaking = null;
@@ -458,8 +453,48 @@ public final class MiningAction implements FieldAction {
             if (layers != null) layers.advance(true);
             resetTarget();
         }
-        if (mined >= request.limit()) finishing = true;
+        if (remaining() <= 0) finishing = true;
         return Status.RUNNING;
+    }
+
+    private int remaining() {
+        if (request.limit() == Integer.MAX_VALUE) return Integer.MAX_VALUE;
+        int remaining = request.limit() - mined;
+        for (boolean ore : struck.values()) if (ore) remaining--;
+        return remaining;
+    }
+
+    // 相邻格可能晚于锤心消失。直接瞄下一锤，留在原地的方块由本层回查补挖。
+    private void observeStrike(World world) {
+        if (struck.isEmpty()) return;
+        var opened = new java.util.ArrayList<BlockPos3>();
+        var it = struck.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            var p = entry.getKey();
+            if (!world.isAirBlock(p.x,p.y,p.z)) continue;
+            opened.add(p);
+            cleared++;
+            if (entry.getValue()) mined++;
+            it.remove();
+        }
+        if (!opened.isEmpty()) safety.opened(world,opened);
+        if (mined >= request.limit()) finishing = true;
+    }
+
+    // 直巷内沿已打通的中心线边走边挖。转角、落差和障碍仍交给寻路器。
+    private void followFace(Minecraft mc, BlockPos3 p) {
+        var player = mc.thePlayer;
+        var feet = InputOverrideHandler.getPlayerFeet(player);
+        var input = NavigationEngine.get().input();
+        int dx = -direction;
+        var step = feet.offset(dx,0,0);
+        if (player.onGround && feet.z == p.z && feet.y == layers.face().bottom()
+                && (p.x + .5 - player.posX) * dx > 2 && !safety.breached()
+                && InputOverrideHandler.isStandableTile(mc.theWorld,step.x,step.y,step.z)) {
+            float yaw = (float)Math.toDegrees(Math.atan2(-dx,p.z+.5-player.posZ));
+            input.setGroundMovement(yaw,1,false);
+        } else input.setInput(InputOverrideHandler.Input.MOVE_FORWARD,false);
     }
 
     private Status reject(Minecraft mc, BlockPos3 p, boolean access, String reason) {
@@ -509,11 +544,11 @@ public final class MiningAction implements FieldAction {
             return Status.RUNNING;
         }
         if (cleared == 0 || !vein() && (mined == 0 || request.limit() != Integer.MAX_VALUE && mined < request.limit())) {
-            detail = zhEn("可采目标不足，已核对现有掉落物", "Insufficient accessible targets. Drops checked");
+            detail = zhEn("可采目标不足", "Insufficient accessible targets");
             code = "insufficient_targets";
             return Status.FAILED;
         }
-        detail = zhEn("采矿结束，掉落物已核对", "Mining finished. Drops checked");
+        detail = zhEn("采矿结束", "Mining finished");
         code = "completed";
         return Status.DONE;
     }

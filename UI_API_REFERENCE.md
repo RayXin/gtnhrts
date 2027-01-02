@@ -407,11 +407,11 @@ plan = ore(action="plan", ores=[{"raw": raw, "product": product, "count": 16}])
 ./gtnh act mining_resume '{}' coal-resume 3600
 ```
 
-前两行任选一种启动。客户端负责找矿、寻路、选工具、封洞、拾取和核对，整脉模式始终补光。命令行末尾的秒数用于本地等待。直接调 MCP 时，把 `waitSeconds` 放在参数里，可等 0 到 3600 秒。超时不会取消作业。需要继续等时，命令行用 `./gtnh wait 任务号 3600`，MCP 用 `mining_status` 并传 `waitSeconds`。等待和执行都无需模型逐步调度。
+前两行任选一种启动。客户端负责找矿、寻路、选工具、封洞和拾取。整脉模式始终补光，挖到行尾后回捡本行，单点模式在换目标前拾取。回捡忽略原版地狱岩、圆石和石头。命令行末尾的秒数用于本地等待。直接调 MCP 时，把 `waitSeconds` 放在参数里，可等 0 到 3600 秒。超时不会取消作业。需要继续等时，命令行用 `./gtnh wait 任务号 3600`，MCP 用 `mining_status` 并传 `waitSeconds`。等待和执行都无需模型逐步调度。
 
-`bounds` 的东、南边界不含端点，高度含两端。`predicted=true` 表示通过种子核对到生成范围，否则使用实测同矿带外接矩形。`cleared` 包括通道和夹石，`mined` 只记目标，`areaStrikes` 记一次挖开多格的次数。`skippedBlocks` 最多列 24 个跳过位置和原因。`received` 是背包实收件数，`missing` 是已观察但尚未收齐的件数，`pendingDrop` 指向待收位置。
+`bounds` 的东、南边界不含端点，高度含两端。`predicted=true` 表示通过种子核对到生成范围，否则使用实测同矿带外接矩形。`cleared` 包括通道和夹石，`mined` 只记目标，`areaStrikes` 记一次挖开多格的次数。`skippedBlocks` 最多列 24 个跳过位置和原因。
 
-背包满时回执为 `phase=deferred`、`code=inventory_full`，交还角色并给出 `returnTo`。卸货补给后回到该处，用新任务号调用 `mining_resume`。若 `code=drops_unconfirmed`，先检查地面、背包和拾取路径。方块变为空气或掉落实体消失都不能单独作为收货依据。
+背包满时回执为 `phase=deferred`、`code=inventory_full`，交还角色并给出 `returnTo`。卸货补给后回到该处，用新任务号调用 `mining_resume`。
 
 #### 连续任务
 

@@ -40,6 +40,13 @@ final class VeinLayerCursor {
     BlockPos3 current() { return pending.peekFirst(); }
     BlockPos3 blocked() { return blocked; }
     MiningArea face() { return face; }
+    boolean rechecking() { return retrying; }
+    MiningArea row() {
+        var p = current();
+        if (p == null) return null;
+        int north = face.north() + (p.z - face.north()) / 3 * 3;
+        return new MiningArea(face.west(),face.east(),north,Math.min(north+3,face.south()),face.bottom(),face.top());
+    }
 
     boolean allowed(BlockPos3 p) {
         return face.contains(p.x, p.y, p.z);

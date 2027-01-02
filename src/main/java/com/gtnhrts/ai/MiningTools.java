@@ -91,11 +91,10 @@ public final class MiningTools {
                 "mode",action.vein() ? "mine_vein" : "mine","torch",action.torch(),
                 "phase",active ? "running" : action.paused() ? "deferred" : action.code().equals("completed") ? "completed" : "failed",
                 "detail",action.getStatusText(),"mined",action.mined(),"cleared",action.cleared(),"areaStrikes",action.strikes(),
-                "received",action.received(),"missing",action.missing(),"torches",action.torches(),"sealed",action.sealed(),
+                "torches",action.torches(),"sealed",action.sealed(),
                 "skipped",action.skipped().size());
         if (!active) result.addProperty("code",action.code());
         if (action.focus()!=null) add(result,"target",action.focus());
-        if (action.pendingDrop()!=null) add(result,"pendingDrop",action.pendingDrop());
         if (action.bounds()!=null) add(result,"bounds",action.bounds(),"predicted",action.predicted());
         if (action.paused()) add(result,"returnTo",action.stopPosition(),"next","回到矿点后用 mining_resume 继续");
         if (!action.skipped().isEmpty()) add(result,"skippedBlocks",action.skipped().entrySet().stream().limit(24)

@@ -136,7 +136,7 @@ public final class MineBlockAction implements IExecutionStep {
         return this;
     }
 
-    public int strikeSize() { return strike == null ? 0 : strike.blocks().size(); }
+    public AreaHarvest.Strike strike() { return strike; }
 
     public java.util.List<BlockPos3> clearedArea(net.minecraft.world.World world) {
         if (strike == null) return java.util.List.of();

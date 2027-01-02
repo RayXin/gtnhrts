@@ -10,9 +10,6 @@ import com.gtnhrts.interaction.window.InventoryReturnSync;
 import com.gtnhrts.interaction.click.PortClickReceipt;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.client.Minecraft;
-import com.gtnhrts.production.execution.TaskManager;
-import net.minecraft.entity.item.EntityItem;
-import net.minecraft.network.play.server.S0DPacketCollectItem;
 import net.minecraft.network.play.server.S23PacketBlockChange;
 import net.minecraft.network.play.server.S2FPacketSetSlot;
 import net.minecraft.network.play.server.S30PacketWindowItems;
@@ -47,16 +44,6 @@ public abstract class MixinNasaClickReceipt {
                     click.func_149543_e(), click.func_149542_h(), click.func_149547_f());
         }
         if (PortClickReceipt.active()) PortClickReceipt.sent(this, click.func_149548_c(), click.func_149547_f());
-    }
-
-    // 原版处理完这条包就移除实体，届时无法再核对物品和数量。
-    @Inject(method = "handleCollectItem", at = @At("HEAD"))
-    private void gtnhrts$minePickup(S0DPacketCollectItem packet, CallbackInfo ci) {
-        var mc = Minecraft.getMinecraft();
-        var mine = TaskManager.get().mining();
-        if (mine != null && mc.thePlayer != null && mc.theWorld != null && (Object) mc.getNetHandler() == this
-                && packet.func_149353_d() == mc.thePlayer.getEntityId()
-                && mc.theWorld.getEntityByID(packet.func_149354_c()) instanceof EntityItem item) mine.pickup(item);
     }
 
     @Inject(method = "handleWindowItems", at = @At("RETURN"), require = 0)

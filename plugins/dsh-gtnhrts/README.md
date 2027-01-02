@@ -47,7 +47,7 @@ DSH="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
 
 普通动作和[命令行](../../UI_API_REFERENCE.md#minecraft-harness)共用同一份回执。用 `id` 标识一次下单，`waitSeconds` 在本地等待。查询可传 `select`、`until`。断线或超时先查原任务号。位置和物品从准星、工位和现场扫描中取。
 
-- 采矿用 `gtnh_act` 调 `mine` 或 `mine_vein`，例如 `{"name":"mine_vein","arguments":{"query":"ore:Coal"},"id":"coal-1","waitSeconds":3600}`。客户端自己寻路、封洞和拾取。背包满时按回执卸货并返回矿点，调用 `mining_resume`。用 `gtnh_query` 调 `mining_status` 看实收和待收位置。
+- 采矿用 `gtnh_act` 调 `mine` 或 `mine_vein`，例如 `{"name":"mine_vein","arguments":{"query":"ore:Coal"},"id":"coal-1","waitSeconds":3600}`。客户端自己寻路、封洞和拾取。背包满时按回执卸货并返回矿点，调用 `mining_resume`。整脉模式到行尾回捡，忽略地狱岩、圆石和石头。用 `gtnh_query` 调 `mining_status` 看开采进度和暂停原因。
 - `gtnh_ore` 用 `inspect` 查蒸汽矿处，`layout` 复用或投影设备，`pipes` 规划水和蒸汽，`plan` 分矿种备料，`cast` 匠魂直接熔铸，`trial` 试产，`finish` 按实收续单，`store` 按生产任务号入库。
 - `gtnh_storage` 用 `survey` 巡查、`inspect` 估算、`craft` 制作、`preview` 投影、`sort` 整理。选定范围时每步都带 `positions`。允许使用空单格抽屉时，盘点与整理均传 `option=drawer`。已有抽屉按模板匹配。带额外数据的物品和不可堆叠物品只在原箱整理。不拆除旧箱或覆盖既有筛选。
 - `gtnh_quest` 用 `chapters` 查章节、`read` 查单个任务的进度和奖励、`search` 查进度，`plan` 比路线，`supplies` 展开备料，`start` 按任务书推进。通配耐久或材料单独核实。无需导入任务文件。配方索引对应 GTNH 2.9.3，实际能否执行还需核对游戏配方和设备。

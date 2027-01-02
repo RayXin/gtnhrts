@@ -25,7 +25,7 @@ import java.util.Set;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
-/** 在原地照明或封洞。不能确认放置结果时，不继续往前挖。 */
+/** 在原地照明或封洞。背包可能同时拾取同种方块，直接看落点是否已封住。 */
 public final class MineProtection implements IExecutionStep {
     private static final ForgeDirection[] FACES = {ForgeDirection.UP, ForgeDirection.NORTH, ForgeDirection.SOUTH,
             ForgeDirection.EAST, ForgeDirection.WEST, ForgeDirection.DOWN};
@@ -33,7 +33,7 @@ public final class MineProtection implements IExecutionStep {
     private final Deque<BlockPos3> cells;
     private final int dimension, original;
     private Block expected;
-    private int wait, countBefore, slot, unsupported;
+    private int wait, slot, unsupported;
     private String problem = "";
     private BlockPos3 sealed;
     BlockPos3 lastSealed() { return sealed; }
@@ -156,13 +156,8 @@ public final class MineProtection implements IExecutionStep {
             return fail(zhEn("没有安全的放置位置", "No safe placement available"));
         }
         var pos = cells.peek();
-        if (expected != null) {
-            if (++wait < 6) return Status.RUNNING;
-            var held = inv.mainInventory[slot];
-            if (world.getBlock(pos.x, pos.y, pos.z) != expected || (held == null ? 0 : held.stackSize) != countBefore - 1) {
-                if (wait < 20) return Status.RUNNING;
-                return fail(zhEn("服务器未确认放置 ", "Placement unconfirmed at ") + pos);
-            }
+        var block = world.getBlock(pos.x,pos.y,pos.z);
+        if ((expected != null && block == expected) || (!lighting && block.isNormalCube())) {
             expected = null;
             unsupported = 0;
             if (!lighting) sealed = pos;
@@ -170,6 +165,13 @@ public final class MineProtection implements IExecutionStep {
             if (!cells.isEmpty()) return Status.RUNNING;
             cancel(mc);
             return Status.DONE;
+        }
+        if (expected != null) {
+            if (++wait < 4) return Status.RUNNING;
+            expected = null;
+            if (++unsupported >= cells.size()) return fail(zhEn("无法放置，请检查落点 ", "Check placement at ") + pos);
+            cells.addLast(cells.removeFirst());
+            return Status.RUNNING;
         }
         if (!world.isAirBlock(pos.x, pos.y, pos.z) || !StorageAccessConfig.get().allowsFieldChange(pos))
             return fail(zhEn("洞口已变化或受保护 ", "Passage changed or protected at ") + pos);
@@ -191,7 +193,6 @@ public final class MineProtection implements IExecutionStep {
                     || !placing.canPlaceBlockOnSide(world, pos.x, pos.y, pos.z, face.ordinal())) continue;
             var hit = InputOverrideHandler.findReachableBlockSideHit(mc, support, face, false);
             if (hit == null) continue;
-            countBefore = held.stackSize;
             if (!input.rightClickBlockNow(mc, hit)) continue;
             expected = placing;
             wait = 0;
