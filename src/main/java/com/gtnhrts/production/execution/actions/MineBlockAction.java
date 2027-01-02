@@ -434,6 +434,10 @@ public final class MineBlockAction implements IExecutionStep {
         MixinPlayerControllerMP accessor =
                 (MixinPlayerControllerMP) mc.playerController;
         if (++mineTicks > 400) {
+            if (mining) {
+                unreachable = true;
+                return unsafe(mc);
+            }
             boolean wasHitting = accessor != null && accessor.gtnhrts$isHittingBlock();
             float lastDmg = accessor != null ? accessor.gtnhrts$getBlockDamage() : 0.0F;
             stopBreaking(mc);
@@ -461,6 +465,10 @@ public final class MineBlockAction implements IExecutionStep {
                 : aimAtTarget(mc);
         if (aim == null || aim.hit == null
                 || aim.hit.blockX != pos.x || aim.hit.blockY != pos.y || aim.hit.blockZ != pos.z) {
+            if (mining) {
+                unreachable = true;
+                return unsafe(mc);
+            }
             stopBreaking(mc);
             pathStarted = false;
             phase = Phase.WALKING;

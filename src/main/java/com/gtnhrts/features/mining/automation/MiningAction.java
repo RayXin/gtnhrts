@@ -194,7 +194,7 @@ public final class MiningAction implements FieldAction {
         observeStrike(world);
         if (player.capabilities.isCreativeMode || player.isInWater() || player.isBurning())
             return hold(mc,"unsafe",zhEn("请回到安全的生存模式落脚点", "Return to safe ground in survival mode"));
-        if (protection != null) return protect(mc);
+        if (protection != null) return player.onGround ? protect(mc) : Status.RUNNING;
         if (breaking != null && world.isAirBlock(breaking.getPos().x,breaking.getPos().y,breaking.getPos().z)) {
             var state = dig(mc);
             if (state != Status.RUNNING || breaking != null) return state;
@@ -324,7 +324,7 @@ public final class MiningAction implements FieldAction {
             if (++failures > 2) return skip(mc,"no_path");
             direction = 0;
         }
-        var aim = direction == 0 ? InputOverrideHandler.findReachableBlockHit(mc,target)
+        var aim = stands.contains(feet) ? null : direction == 0 ? InputOverrideHandler.findReachableBlockHit(mc,target)
                 : InputOverrideHandler.findReachableBlockSideHit(mc,target,side(),true);
         if (aim != null && !standingOn(mc,target)) {
             if (goal != null) cancelPath();
@@ -377,11 +377,13 @@ public final class MiningAction implements FieldAction {
         var state = protection.tick(mc);
         if (protection.lastSealed() != null) safety.sealed(protection.lastSealed());
         if (state == Status.FAILED) {
-            var mouth = protection.unsupportedMouth();
-            if (mouth == null) return hold(mc,"supplies",protection.getFailureReason());
-            if (!safety.insetSeal(mc.theWorld,mouth)) {
-                safety.bypassOpening(mouth);
-                skipped.put(mouth,"unsealed_opening");
+            var site = protection.unsupportedSite();
+            if (site == null) return hold(mc,"supplies",protection.getFailureReason());
+            if (protection.lighting()) {
+                safety.moveLight(site);
+            } else if (!safety.insetSeal(mc.theWorld,site)) {
+                safety.bypassOpening(site);
+                skipped.put(site,"unsealed_opening");
             }
             protection.cancel(mc);
             protection = null;
@@ -486,6 +488,15 @@ public final class MiningAction implements FieldAction {
             return state;
         }
         if (state == Status.FAILED) {
+            if (breaking.unreachable() && !access && failures < 2) {
+                // 走动或潜行改变视线时，换个落脚点再挖同一格，避免在整排中间留柱子。
+                breaking.cancel(mc);
+                breaking = null;
+                stands.add(InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+                failures++;
+                direction = 0;
+                return Status.RUNNING;
+            }
             if (breaking.unreachable()) return reject(mc,p,access,"no_path");
             return hold(mc,"tool",breaking.getFailureReason());
         }

@@ -193,6 +193,30 @@ class MiningActionTest {
         }
     }
 
+    @Test void aChangedLightSiteCanMoveButMissingTorchesMustPause() {
+        var block = mock(BlockOre.class);
+        var world = mc.theWorld;
+        when(world.getBlock(face.x,face.y,face.z)).thenReturn(block);
+        var access = mock(StorageAccessConfig.class);
+        when(access.allowsFieldChange(face)).thenReturn(true);
+        try (var nav = mockStatic(NavigationEngine.class);
+             var permissions = mockStatic(StorageAccessConfig.class)) {
+            var engine = mock(NavigationEngine.class);
+            when(engine.input()).thenReturn(mock(InputOverrideHandler.class));
+            nav.when(NavigationEngine::get).thenReturn(engine);
+            permissions.when(StorageAccessConfig::get).thenReturn(access);
+            var occupied = MineProtection.light(mc,face);
+            assertEquals(Status.FAILED,occupied.tick(mc));
+            assertEquals(face,occupied.unsupportedSite());
+            assertTrue(occupied.lighting());
+            when(world.isAirBlock(face.x,face.y,face.z)).thenReturn(true);
+            var missing = MineProtection.light(mc,face);
+            assertEquals(Status.FAILED,missing.tick(mc));
+            assertNull(missing.unsupportedSite());
+            assertNotEquals(occupied.getFailureReason(),missing.getFailureReason());
+        }
+    }
+
     @Test void aClosedMouthDoesNotWaitForAnExactInventoryDebit() throws ReflectiveOperationException {
         var seal = MineProtection.seal(mc,List.of(face));
         var block = mock(BlockOre.class);

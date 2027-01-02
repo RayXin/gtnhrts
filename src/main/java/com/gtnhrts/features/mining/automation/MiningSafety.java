@@ -32,6 +32,7 @@ final class MiningSafety {
     private boolean changed;
     private final boolean light;
     private BlockPos3 lamp;
+    private final Set<BlockPos3> missedLights = new HashSet<>();
     int torches, sealed;
 
     MiningSafety(boolean light) { this.light = light; }
@@ -70,6 +71,7 @@ final class MiningSafety {
 
     void observe(World world, BlockPos3 feet) {
         if (feet.equals(lastFeet)) return;
+        missedLights.clear();
         changed = true;
         lastFeet = feet;
         walked.add(feet);
@@ -163,7 +165,8 @@ final class MiningSafety {
 
     private boolean canLight(Minecraft mc, BlockPos3 p) {
         var w = mc.theWorld;
-        return !holes.contains(p) && w.isAirBlock(p.x,p.y,p.z) && w.getBlock(p.x,p.y-1,p.z).isNormalCube()
+        return !missedLights.contains(p) && !holes.contains(p) && !bypass.contains(p)
+                && w.isAirBlock(p.x,p.y,p.z) && w.getBlock(p.x,p.y-1,p.z).isNormalCube()
                 && w.getTileEntity(p.x,p.y-1,p.z) == null && StorageAccessConfig.get().allowsFieldChange(p)
                 && InputOverrideHandler.findReachableBlockSideHit(mc,p.down(),ForgeDirection.UP,true) != null;
     }
@@ -200,6 +203,12 @@ final class MiningSafety {
             return MineProtection.light(mc,site);
         }
         return null;
+    }
+
+    void moveLight(BlockPos3 failed) {
+        missedLights.add(failed);
+        lamp = null;
+        changed = true;
     }
 
     void placed() {

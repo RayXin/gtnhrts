@@ -37,9 +37,10 @@ public final class MineProtection implements IExecutionStep {
     private String problem = "";
     private BlockPos3 sealed;
     BlockPos3 lastSealed() { return sealed; }
-    BlockPos3 unsupportedMouth() {
-        return !lighting && expected == null && unsupported > 0 && unsupported >= cells.size() ? cells.peek() : null;
+    BlockPos3 unsupportedSite() {
+        return expected == null && unsupported > 0 && unsupported >= cells.size() ? cells.peek() : null;
     }
+    boolean lighting() { return lighting; }
 
     private record Tunnel(World world, Set<BlockPos3> trail, net.minecraft.util.AxisAlignedBB player) implements TunnelSafety.Terrain {
         public boolean passage(BlockPos3 p) {
@@ -173,10 +174,13 @@ public final class MineProtection implements IExecutionStep {
             cells.addLast(cells.removeFirst());
             return Status.RUNNING;
         }
-        if (!world.isAirBlock(pos.x, pos.y, pos.z) || !StorageAccessConfig.get().allowsFieldChange(pos))
+        if (!world.isAirBlock(pos.x, pos.y, pos.z) || !StorageAccessConfig.get().allowsFieldChange(pos)) {
+            if (lighting) unsupported = 1;
             return fail(zhEn("洞口已变化或受保护 ", "Passage changed or protected at ") + pos);
+        }
         slot = WorkSupplies.find(inv.mainInventory, lighting ? WorkSupplies::torch : WorkSupplies::filler);
-        if (slot < 0) return fail(zhEn("缺少火把或封洞方块", "Missing torch or sealing blocks"));
+        if (slot < 0) return fail(lighting ? zhEn("火把已用完", "Out of torches")
+                : zhEn("缺少封洞方块", "Out of sealing blocks"));
         if (slot >= 9) {
             if (!HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, 8))
                 return fail(zhEn("切换物品失败", "Could not equip supplies"));
@@ -198,7 +202,7 @@ public final class MineProtection implements IExecutionStep {
             wait = 0;
             return Status.RUNNING;
         }
-        if (!lighting && ++unsupported < cells.size()) {
+        if (++unsupported < cells.size()) {
             // 坑口下方没有支撑时，先从洞顶或侧墙补起。
             cells.addLast(cells.removeFirst());
             return Status.RUNNING;
