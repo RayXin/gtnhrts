@@ -129,6 +129,60 @@ class MiningActionTest {
         }
     }
 
+    @Test void missingPickPausesButLowerTierPickBypassesJustThisOre() throws ReflectiveOperationException {
+        var player = mc.thePlayer;
+        var bounds = net.minecraft.entity.Entity.class.getField("boundingBox");
+        bounds.setAccessible(true);
+        bounds.set(player,AxisAlignedBB.getBoundingBox(0,32,0,.6,33.8,.6));
+        var world = mc.theWorld;
+        world.loadedTileEntityList = new java.util.ArrayList<>();
+        var block = mock(BlockOre.class);
+        when(block.getMaterial()).thenReturn(Material.rock);
+        when(block.getHarvestTool(0)).thenReturn("pickaxe");
+        when(block.getHarvestLevel(0)).thenReturn(6);
+        when(world.blockExists(anyInt(),anyInt(),anyInt())).thenReturn(true);
+        when(world.getBlock(anyInt(),anyInt(),anyInt())).thenReturn(block);
+        when(world.canBlockSeeTheSky(anyInt(),anyInt(),anyInt())).thenReturn(true);
+        var hit = new InputOverrideHandler.AimHit(new Rotation(-90,0),
+                new MovingObjectPosition(2,32,0,4,Vec3.createVectorHelper(2,32.5,.5)));
+        var feet = new BlockPos3(0,32,0);
+        var access = mock(StorageAccessConfig.class);
+        when(access.allowsFieldChange(any())).thenReturn(true);
+        try (var navigation = mockStatic(NavigationEngine.class);
+             var care = mockStatic(FieldCare.class);
+             var loaded = mockStatic(GtnhOreSimulator.class);
+             var permissions = mockStatic(StorageAccessConfig.class);
+             var input = mockStatic(InputOverrideHandler.class);
+             var survey = mockConstruction(VeinOutline.class,(outline,context) -> {
+                 when(outline.scan(world)).thenReturn(true);
+                 when(outline.area()).thenReturn(new MiningArea(2,4,0,1,32,32));
+             })) {
+            var engine = mock(NavigationEngine.class);
+            when(engine.input()).thenReturn(mock(InputOverrideHandler.class));
+            navigation.when(NavigationEngine::get).thenReturn(engine);
+            permissions.when(StorageAccessConfig::get).thenReturn(access);
+            loaded.when(() -> GtnhOreSimulator.isSurveyChunkLoaded(eq(world),anyInt(),anyInt())).thenReturn(true);
+            input.when(() -> InputOverrideHandler.getPlayerFeet(player)).thenReturn(feet);
+            input.when(() -> InputOverrideHandler.findReachableBlockSideHit(mc,face,ForgeDirection.WEST,true)).thenReturn(hit);
+            var job = new MiningAction(mc,MiningRequest.parse("#minevein 2 32 0"));
+            assertEquals(Status.FAILED,job.tick(mc),job::getStatusText);
+            assertEquals("tool",job.code());
+            assertTrue(job.skipped().isEmpty());
+            var pick = new Item();
+            pick.setHarvestLevel("pickaxe",5);
+            player.inventory.mainInventory[0] = new ItemStack(pick);
+            job.resume(mc);
+            assertEquals(Status.RUNNING,job.tick(mc),job::getStatusText);
+            assertFalse(job.paused());
+            assertEquals("harvest_level",job.skipped().get(face));
+            assertFalse(job.access(feet).permits(block,0,2,32,0));
+            assertEquals(0,job.mined());
+            assertEquals(0,job.cleared());
+            assertEquals(Status.RUNNING,job.tick(mc),job::getStatusText);
+            assertEquals(face.offset(1,0,0),job.focus());
+        }
+    }
+
     @Test void fullBagReleasesControlAndResumeRequiresFreeSpaceAtTheOriginalMine() {
         try (var navigation = mockStatic(NavigationEngine.class)) {
             var engine = mock(NavigationEngine.class);

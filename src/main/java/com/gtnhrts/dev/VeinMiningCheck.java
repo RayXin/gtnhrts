@@ -39,6 +39,8 @@ final class VeinMiningCheck {
     private volatile Sample sample;
     private volatile String error, result;
     private MiningAction action;
+    private MiningAction single;
+    private final List<BlockPos3> hardOres = new ArrayList<>();
     private final Set<String> used = new HashSet<>();
     private final List<ItemStack> tools = new ArrayList<>();
     private BlockPos3 last, mouth;
@@ -60,14 +62,15 @@ final class VeinMiningCheck {
         if (!preparing) {
             if (!mc.isSingleplayer() || !mc.getIntegratedServer().getFolderName().startsWith("gtnhrts-ui-"))
                 throw new IllegalStateException("Expected new dev world");
-            if (tools.isEmpty()) {
-                for (String id : List.of("hammer","pickaxe","excavator","shovel")) {
-                    var spec = TinkersRecipeBridge.getAvailableTools().stream()
-                            .filter(t -> ("TConstruct:"+id).equalsIgnoreCase(t.registryId)).findFirst().orElseThrow();
-                    var stack = TinkersRecipeBridge.buildToolStack(spec,10,10,10,10);
-                    if (stack == null) throw new IllegalStateException("Missing " + id);
-                    tools.add(stack);
-                }
+            tools.clear();
+            hardOres.clear();
+            int material = trial==1 ? 16 : 10;
+            for (String id : List.of("hammer","pickaxe","excavator","shovel")) {
+                var spec = TinkersRecipeBridge.getAvailableTools().stream()
+                        .filter(t -> ("TConstruct:"+id).equalsIgnoreCase(t.registryId)).findFirst().orElseThrow();
+                var stack = TinkersRecipeBridge.buildToolStack(spec,material,material,material,material);
+                if (stack == null) throw new IllegalStateException("Missing " + id);
+                tools.add(stack);
             }
             preparing = true;
             started = tick;
@@ -84,11 +87,26 @@ final class VeinMiningCheck {
         var row = sample.row;
         var p = sample.ore;
         if (action == null) {
-            if (!mc.thePlayer.onGround || mc.thePlayer.inventory.mainInventory[3] == null
+            if (trial==1 && single!=null) {
+                if (TaskManager.get().mining()==single) return false;
+                var hard = new BlockPos3(row.west()-7,row.bottom()+1,row.north()+1);
+                if (!"completed".equals(single.code()) || single.mined()!=1
+                        || !"harvest_level".equals(single.skipped().get(hard))
+                        || mc.theWorld.isAirBlock(hard.x,hard.y,hard.z)
+                        || !mc.theWorld.isAirBlock(hard.x+3,hard.y,hard.z))
+                    throw new IllegalStateException(single.getStatusText()+" skipped="+single.skipped());
+                check.accept(true,"#mine skipped="+single.skipped()+" mined="+single.mined());
+            } else if (!mc.thePlayer.onGround || mc.thePlayer.inventory.mainInventory[3] == null
                     || feet.x != row.west()-6 || !mc.theWorld.blockExists(p.x,p.y,p.z) || ++stable < 15) return false;
             if (mc.thePlayer.capabilities.isCreativeMode) throw new IllegalStateException("Expected survival");
             MiningManager.get().tryAutoDetectSingleplayerSeed();
             mc.displayGuiScreen(null);
+            if (trial==1 && single==null) {
+                MiningTools.command(mc,"#mine 1 TConstruct:SearedBrick@2 minecraft:soul_sand");
+                single = TaskManager.get().mining();
+                if (single==null) throw new IllegalStateException("Single mining did not start");
+                return false;
+            }
             MiningTools.command(mc,"#minevein " + p.x + " " + p.y + " " + p.z);
             action = TaskManager.get().mining();
             if (action == null) throw new IllegalStateException("Mining did not start");
@@ -120,11 +138,18 @@ final class VeinMiningCheck {
                 var world = MinecraftServer.getServer().worldServerForDimension(sample.dim);
                 var left = new ArrayList<String>();
                 var barriers = new ArrayList<BlockPos3>();
+                for (var hard : hardOres) {
+                    if (!"harvest_level".equals(action.skipped().get(hard))
+                            || world.getBlock(hard.x,hard.y,hard.z)!=Block.getBlockFromName("TConstruct:SearedBrick")
+                            || world.getBlockMetadata(hard.x,hard.y,hard.z)!=hardOres.indexOf(hard)+1)
+                        throw new IllegalStateException(stats + " expected to bypass " + hard);
+                }
                 for (int x=row.west(); x<row.east(); x++) for (int z=row.north(); z<row.south(); z++)
                     for (int y=row.bottom(); y<=row.top(); y++) {
                         var b = world.getBlock(x,y,z);
                         if (b==Blocks.air || b==Blocks.torch) continue;
                         var cell = new BlockPos3(x,y,z);
+                        if (hardOres.contains(cell)) continue;
                         boolean liquid = false;
                         for (var d : ForgeDirection.VALID_DIRECTIONS)
                             liquid |= world.getBlock(x+d.offsetX,y+d.offsetY,z+d.offsetZ).getMaterial().isLiquid();
@@ -159,6 +184,21 @@ final class VeinMiningCheck {
             if (chosen==null) continue;
             var row = chosen.row;
             int x = row.west()-6, y=row.bottom(), z=row.north()+1;
+            if (trial==1) {
+                // 只替换围岩，保留天然 GT 矿石。钴在行进中心线上，阿迪特在侧边。
+                var hard = Block.getBlockFromName("TConstruct:SearedBrick");
+                hardOres.clear();
+                for (int at=row.west()+3;at<row.east()-3 && hardOres.size()<2;at++) {
+                    int side=z+hardOres.size();
+                    if (world.getBlock(at,y+1,side)!=Blocks.netherrack) continue;
+                    hardOres.add(new BlockPos3(at,y+1,side));
+                    at+=2;
+                }
+                if (hardOres.size()!=2) continue;
+                for (var cell : hardOres) world.setBlock(cell.x,cell.y,cell.z,hard,hardOres.indexOf(cell)+1,3);
+                world.setBlock(x-1,y+1,z,hard,2,3);
+                world.setBlock(x+2,y+1,z,Blocks.soul_sand,0,3);
+            }
             if (trial==2) {
                 world.setBlock(x+1,y+1,z,Blocks.soul_sand,0,3);
                 Block[] blocks = {Blocks.soul_sand,Block.getBlockFromName("BiomesOPlenty:ash"),

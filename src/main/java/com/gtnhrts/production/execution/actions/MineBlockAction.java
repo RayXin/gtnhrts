@@ -60,8 +60,10 @@ public final class MineBlockAction implements IExecutionStep {
     private Phase phase = Phase.WALKING;
     private boolean pathStarted;
     private boolean unreachable;
+    private boolean missingTool;
 
     public boolean unreachable() { return unreachable; }
+    public boolean missingTool() { return missingTool; }
     private boolean repositionExcludeCurrent;
     private int repositionAttempts;
     private BlockPos3 walkVantage;
@@ -604,6 +606,7 @@ public final class MineBlockAction implements IExecutionStep {
             int slot = GtnhToolMatcher.preferredToolSlot(player.inventory.mainInventory,
                     tool -> selectedKind.test(tool) && !GtnhToolMatcher.isAreaOfEffectTool(tool));
             if (slot >= 0) return equip(mc, slot);
+            missingTool = true;
             failureReason = RtsI18n.zhEn("缺少可用工具 ", "Missing usable tool ") + toolLabel;
             return Status.FAILED;
         }
@@ -611,6 +614,7 @@ public final class MineBlockAction implements IExecutionStep {
                 player, mc.theWorld, pos, enforceExactToolAndNoAoE);
         this.lastToolMatch = match;
         if (requireMatchedTool && (match.slot < 0 || !match.matchedExactToolAndLevel)) {
+            missingTool = true;
             failureReason = RtsI18n.zhEn("缺少能安全采收此方块的工具 ", "Missing a suitable harvesting tool at ") + pos;
             return Status.FAILED;
         }

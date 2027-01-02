@@ -309,12 +309,20 @@ public final class MiningAction implements FieldAction {
                 if (!MiningSafety.loaded(world,p)) return approachChunk(mc,feet,p);
                 endApproach();
                 safety.restoreRow(world,row);
+                if ("harvest_level".equals(skipped.get(p))) {
+                    layers.skip();
+                    continue;
+                }
                 if (empty(world,p) || !layers.rechecking() && struck.containsKey(p)) {
                     layers.advance(false);
                     continue;
                 }
                 target = p;
                 direction = layers.approachSide();
+                if (direction != 0) {
+                    var stand = new BlockPos3(p.x+direction,layers.face().bottom(),p.z);
+                    if (forbidden.contains(stand) || forbidden.contains(stand.up())) direction = 0;
+                }
                 break;
             }
             if (target == null) return Status.RUNNING;
@@ -512,6 +520,14 @@ public final class MiningAction implements FieldAction {
                 return Status.RUNNING;
             }
             if (breaking.unreachable()) return reject(mc,p,access,"no_path");
+            // 选具已试过全背包。还有能工作的单格镐时，只绕过这块采不了的矿。
+            if (breaking.missingTool() && ObservedVeinAction.ore(original,meta)
+                    && GtnhToolMatcher.preferredToolSlot(mc.thePlayer.inventory.mainInventory,
+                    stack -> !GtnhToolMatcher.isAreaOfEffectTool(stack)
+                            && GtnhToolMatcher.collectToolClasses(stack).contains("pickaxe")) >= 0) {
+                if (access) skipped.put(p,"harvest_level");
+                return reject(mc,p,access,"harvest_level");
+            }
             return hold(mc,"tool",breaking.getFailureReason());
         }
         if (!w.isAirBlock(p.x,p.y,p.z)) {
