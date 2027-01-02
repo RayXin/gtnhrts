@@ -6,8 +6,10 @@ import com.gtnhrts.features.mining.VeinSurvey;
 import com.gtnhrts.features.mining.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.world.BlockPos3;
 import gregtech.common.ores.OreManager;
+import net.minecraft.block.Block;
 import net.minecraft.world.World;
 
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Set;
@@ -21,6 +23,9 @@ final class VeinOutline {
     private final ArrayDeque<VeinSurvey.Cell> queue = new ArrayDeque<>();
     private int west, east, north, south, bottom, top;
     private MiningArea generated;
+    private MiningArea measured;
+    private Path directory;
+    private String ore;
     private BlockPos3 missing;
 
     VeinOutline(BlockPos3 start) {
@@ -62,9 +67,16 @@ final class VeinOutline {
         if (family == null) {
             generated = prediction(world,start);
             if (generated != null) return true;
+            directory = MiningManager.get().veinMeasurements(world.provider.dimensionId);
+            var block = world.getBlock(start.x,start.y,start.z);
+            ore = Block.blockRegistry.getNameForObject(block) + "@" + world.getBlockMetadata(start.x,start.y,start.z);
+            measured = VeinMeasurement.read(directory,start,ore);
+            if (measured != null) return true;
             family = VeinSurvey.family(world,start);
         }
-        return scan(cell -> GtnhOreSimulator.isSurveyChunkLoaded(world,cell.x() << 4,cell.z() << 4),family);
+        if (!scan(cell -> GtnhOreSimulator.isSurveyChunkLoaded(world,cell.x() << 4,cell.z() << 4),family)) return false;
+        new VeinMeasurement(start,ore,area()).save(directory);
+        return true;
     }
 
     // 一次只读一个区块里可能与起点同属九层矿带的高度。
@@ -98,6 +110,7 @@ final class VeinOutline {
     boolean predicted() { return generated != null; }
     MiningArea area() {
         if (generated != null) return generated;
+        if (measured != null) return measured;
         if (!queue.isEmpty()) throw new IllegalStateException("survey incomplete");
         return new MiningArea(west,east+1,north,south+1,Math.max(1,top - (top-bottom)/3*3 - 2),top);
     }

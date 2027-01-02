@@ -29,12 +29,15 @@ import net.minecraft.world.World;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -122,6 +125,14 @@ public final class MiningManager {
 
     public MinedOreTracker getTracker() {
         return tracker;
+    }
+
+    public Path veinMeasurements(int dimension) {
+        var directory = MiningConfig.scanDirectory();
+        if (directory == null || currentWorldKey.isBlank() || SurveyServer.UNKNOWN.equals(currentWorldKey)
+                || "sp:default".equals(currentWorldKey) || currentDimId != dimension) return null;
+        var id = UUID.nameUUIDFromBytes(currentWorldKey.getBytes(StandardCharsets.UTF_8));
+        return directory.resolve("veins").resolve(id + "_d" + dimension);
     }
 
     public GtnhSeedCracker getSeedCracker() {

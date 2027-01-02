@@ -1,6 +1,8 @@
 package com.gtnhrts.features.mining.automation;
 
 import com.gtnhrts.world.BlockPos3;
+import java.nio.file.Path;
+import org.junit.jupiter.api.io.TempDir;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -9,6 +11,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class VeinLayerCursorTest {
     private final BlockPos3 start = new BlockPos3(-4, 42, 0);
+
+    @Test void completeMeasurementsSurviveReconnectOnlyForTheSameMineAndOre(@TempDir Path root) {
+        var here = root.resolve("server_d-1");
+        var box = new MiningArea(-32,10,-17,15,37,45);
+        var ore = "gregtech:gt.blockores2@9840";
+        assertNull(VeinMeasurement.read(here,start,ore));
+        new VeinMeasurement(start,ore,box).save(here);
+        assertEquals(box,VeinMeasurement.read(here,start,ore));
+        assertNull(VeinMeasurement.read(root.resolve("server_d0"),start,ore));
+        assertNull(VeinMeasurement.read(here,start,"gregtech:gt.blockores2@9035"));
+        assertNull(VeinMeasurement.read(here,start.up(),ore));
+        new VeinMeasurement(start,ore,new MiningArea(-1,10,-17,15,37,45)).save(here);
+        assertNull(VeinMeasurement.read(here,start,ore));
+    }
 
     @Test void unreachableOreStaysSkippedDuringGravelCheckAndNextBandStillOpens() {
         var bounds = new MiningArea(-4, -3, 0, 1, 37, 42);
