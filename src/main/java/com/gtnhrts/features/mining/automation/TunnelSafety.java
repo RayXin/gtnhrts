@@ -46,6 +46,21 @@ final class TunnelSafety {
         return passage;
     }
 
+    // 天然空洞内没有可挖的方块，仍要沿同一断面检查地面、顶板和两侧。
+    static List<BlockPos3> includeOpenCells(Terrain world, MiningArea row, List<BlockPos3> cleared) {
+        var face = new ArrayList<>(cleared);
+        for (int i=0; i<face.size(); i++) {
+            var p = face.get(i);
+            if (!row.contains(p.x,p.y,p.z)) continue;
+            for (var d : DIRECTIONS) {
+                if (d[0] != 0) continue;
+                var next = p.offset(0,d[1],d[2]);
+                if (row.contains(next.x,next.y,next.z) && !face.contains(next) && world.air(next)) face.add(next);
+            }
+        }
+        return face;
+    }
+
     // 检查整个锤面新露出的侧壁、地板和顶板。已有道路和同一锤挖开的空间不封。
     static List<BlockPos3> openings(Terrain world, List<BlockPos3> cleared) {
         var holes = new java.util.LinkedHashSet<BlockPos3>();

@@ -107,21 +107,10 @@ public final class MineBlockAction implements IExecutionStep {
         return this;
     }
 
-    private AreaHarvest.Tool preciseTool;
-
-    /** 只从这一面开采，不能因为站位变化切到别的断面或单格镐。 */
+    /** 仅在指定采面能同时挖掉多格时使用范围工具。 */
     public MineBlockAction onVeinFace(AreaHarvest.Scope area, ForgeDirection side) {
         scope = area;
         requiredSide = side;
-        requireMatchedTool = true;
-        return this;
-    }
-
-    /** 边角、混合断面和通往采面的台阶仍用原工具。匠魂潜行时只破坏准星所指方块。 */
-    public MineBlockAction trimWith(AreaHarvest.Tool tool) {
-        if (tool != AreaHarvest.Tool.HAMMER && tool != AreaHarvest.Tool.EXCAVATOR)
-            throw new IllegalArgumentException("tool");
-        preciseTool = tool;
         requireMatchedTool = true;
         return this;
     }
@@ -180,11 +169,15 @@ public final class MineBlockAction implements IExecutionStep {
         var held = mc.thePlayer.getCurrentEquippedItem();
         if (strike != null) {
             if (!strike.equals(AreaHarvest.check(mc, pos, aim, held, scope))) return false;
-        } else if (preciseTool != null) {
-            if (!mc.thePlayer.isSneaking() || AreaHarvest.kind(held) != preciseTool) return false;
         } else if ((enforceExactToolAndNoAoE || (original != null && RtsConfig.avoidAoEToolsForDemolition))
                 && GtnhToolMatcher.isAreaOfEffectTool(held)) return false;
         if (selectedTool == null) return held == null;
+        // 匠魂的经验和耐久会随每次命中更新。采矿只关心当前工具仍能安全完成这一击。
+        if (mining && held != null && held.getItem() == selectedTool.getItem()
+                && GtnhToolMatcher.isTinkersTool(held) && GtnhToolMatcher.readyForWork(held)) {
+            if (strike != null) return true;
+            if (selectedKind != null) return selectedKind.test(held);
+        }
         return held != null && held.getItem() == selectedTool.getItem()
                 && (!held.getHasSubtypes() || held.getItemDamage() == selectedTool.getItemDamage())
                 && net.minecraft.item.ItemStack.areItemStackTagsEqual(selectedTool, held)
@@ -199,8 +192,12 @@ public final class MineBlockAction implements IExecutionStep {
 
     private Status changedHand(Minecraft mc) {
         var held = mc.thePlayer.getCurrentEquippedItem();
+        if (mining && toolSyncRetries++ < 2) {
+            stopBreaking(mc);
+            return prepareToolAndStartMining(mc);
+        }
         // 匠魂经验、耐久的同步可能先于方块更新。等方块同步，再从头匹配一次工具。
-        if (original == null && selectedTool != null && held != null && held.getItem() == selectedTool.getItem()
+        if (!mining && original == null && selectedTool != null && held != null && held.getItem() == selectedTool.getItem()
                 && held.hasTagCompound() && held.getTagCompound().hasKey("InfiTool")
                 && selectedTool.hasTagCompound() && selectedTool.getTagCompound().hasKey("InfiTool")
                 && GtnhToolMatcher.isToolStackUsable(held) && toolSyncRetries++ < 2) {
@@ -475,10 +472,6 @@ public final class MineBlockAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        if (preciseTool != null) {
-            NavigationEngine.get().input().setInput(InputOverrideHandler.Input.SNEAK, true);
-            if (!mc.thePlayer.isSneaking()) return Status.RUNNING;
-        }
         if (!targetStillValid(mc)) return unsafe(mc);
         if (!handStillSafe(mc, aim)) return changedHand(mc);
         // 实时超速 / 秒破风险分级处理：
@@ -596,26 +589,16 @@ public final class MineBlockAction implements IExecutionStep {
             for (int i = 0; i < com.gtnhrts.production.execution.ProductionInventory.limit(bag); i++) {
                 if (AreaHarvest.kind(bag[i]) != scope.tool() || selectedKind != null && !selectedKind.test(bag[i])) continue;
                 strike = AreaHarvest.check(mc, pos, aim, bag[i], scope);
-                if (strike != null) {
+                if (strike != null && (requiredSide == null || strike.blocks().size() > 1)) {
                     GtnhRtsMod.LOG.debug("[MineBlock] {} @{} face={} checked={}", scope.tool(), pos, strike.side(), strike.blocks());
                     return equip(mc, i);
                 }
             }
         }
-        if (requiredSide != null) return unsafe(mc);
-        if (preciseTool != null) {
-            var bag = player.inventory.mainInventory;
-            for (int i = 0; i < com.gtnhrts.production.execution.ProductionInventory.limit(bag); i++) {
-                var tool = bag[i];
-                if (AreaHarvest.kind(tool) == preciseTool && !ToolSet1710.isBrokenOrNearBreaking(tool)
-                        && tool.hasTagCompound() && tool.getTagCompound().getInteger("DigAOE") == 0
-                        && ToolSet1710.canStackHarvestBlock(mc.theWorld.getBlock(pos.x,pos.y,pos.z),
-                            mc.theWorld.getBlockMetadata(pos.x,pos.y,pos.z),tool)) return equip(mc,i);
-            }
-            failureReason = preciseTool == AreaHarvest.Tool.HAMMER
-                    ? RtsI18n.zhEn("请补充采掘等级足够的匠魂大锤", "A usable Tinkers' hammer is required")
-                    : RtsI18n.zhEn("请补充匠魂开掘铲", "A usable Tinkers' excavator is required");
-            return Status.FAILED;
+        if (requiredSide != null) {
+            strike = null;
+            scope = null;
+            requiredSide = null;
         }
         if (selectedKind != null) {
             int slot = GtnhToolMatcher.preferredToolSlot(player.inventory.mainInventory,
@@ -745,7 +728,6 @@ public final class MineBlockAction implements IExecutionStep {
         NavigationInputBridge.setBreakingBlock(false);
         InputOverrideHandler input = NavigationEngine.get().input();
         input.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
-        if (preciseTool != null) input.setInput(InputOverrideHandler.Input.SNEAK, false);
         input.clearLookTarget();
         if (mc != null && mc.playerController != null) {
             mc.playerController.resetBlockRemoving();

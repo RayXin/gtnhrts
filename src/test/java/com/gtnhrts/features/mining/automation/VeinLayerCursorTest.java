@@ -89,6 +89,28 @@ class VeinLayerCursorTest {
         assertEquals(19 * 8 * 6, visited.size());
     }
 
+    @Test void repairsOnlyResidueOnceOnTheReturnTripBeforeTheNextRow() {
+        var route = new VeinLayerCursor(new MiningArea(8,38,-81,-75,15,17));
+        var row = route.row();
+        var near = new BlockPos3(17,16,-81);
+        var far = new BlockPos3(16,15,-79);
+        var protectedCell = new BlockPos3(14,15,-81);
+        while (row.equals(route.row())) {
+            if (route.current().equals(protectedCell)) route.skip();
+            else route.advance(true);
+        }
+        var next = route.current();
+        route.finishRow(row,Set.of(near,far,protectedCell)::contains);
+        assertEquals(near,route.current());
+        assertEquals(0,route.approachSide());
+        route.advance(true);
+        assertEquals(far,route.current());
+        route.advance(true);
+        route.finishRow(row,p -> fail("Already repaired this row"));
+        assertEquals(next,route.current());
+        assertEquals(1,route.approachSide());
+    }
+
     @Test void aRefilledOrBlockedBlockPreventsTheNextBand() {
         var bounds = new MiningArea(-4, -3, 0, 1, 37, 42);
         var route = new VeinLayerCursor(bounds);

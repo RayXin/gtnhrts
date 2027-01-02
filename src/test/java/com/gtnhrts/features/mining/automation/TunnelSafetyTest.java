@@ -40,6 +40,17 @@ class TunnelSafetyTest implements TunnelSafety.Terrain {
         assertEquals(List.of(cave),TunnelSafety.openings(this,List.of(corner)));
     }
 
+    @Test void sealsAcrossTheOutsideOfASectionWithoutFillingTheRoad() {
+        var row = new MiningArea(here.x-3,here.x+3,here.z-1,here.z+2,here.y,here.y+2);
+        for (int z=0;z<=3;z++) carve(0,z);
+        var inside = here.offset(0,0,1);
+        var mouth = inside.offset(0,0,1);
+        var exposed = TunnelSafety.includeOpenCells(this,row,List.of(here));
+        assertEquals(java.util.Set.of(here,here.up(),inside,inside.up()),java.util.Set.copyOf(exposed));
+        path.addAll(exposed);
+        assertEquals(java.util.Set.of(mouth,mouth.up()),java.util.Set.copyOf(TunnelSafety.openings(this,exposed)));
+    }
+
     @Test void inspectsCeilingPitAndMineshaftAcrossTheWholeHammerFace() {
         var face = List.of(here,here.up(),here.up(2));
         open.addAll(face);

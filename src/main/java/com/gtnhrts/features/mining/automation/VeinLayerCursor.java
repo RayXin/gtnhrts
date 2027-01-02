@@ -19,8 +19,23 @@ final class VeinLayerCursor {
     private final Set<BlockPos3> centers = new HashSet<>();
     int approachSide() {
         var p = current();
-        if (retrying || !centers.contains(p)) return 0;
+        if (retrying || !centers.contains(p) || returning != null && returning.contains(p.x,p.y,p.z)) return 0;
         return ((p.z - bounds.north()) / 3 & 1) == 0 ? -1 : 1;
+    }
+
+    // 在行尾把仍有方块的格子按回程顺序插到下一排前面，每排最多一次。
+    private MiningArea returning;
+    void finishRow(MiningArea row, java.util.function.Predicate<BlockPos3> remaining) {
+        if (retrying || row.equals(returning) || row.top() != face.top()) return;
+        returning = row;
+        boolean eastward = ((row.north() - face.north()) / 3 & 1) == 0;
+        for (int i=0; i<row.east()-row.west(); i++) {
+            int x = eastward ? row.west()+i : row.east()-1-i;
+            for (int y=row.bottom(); y<=row.top(); y++) for (int z=row.north(); z<row.south(); z++) {
+                var p = new BlockPos3(x,y,z);
+                if (!skipped.contains(p) && remaining.test(p)) pending.addFirst(p);
+            }
+        }
     }
 
     private final Set<BlockPos3> skipped = new HashSet<>();

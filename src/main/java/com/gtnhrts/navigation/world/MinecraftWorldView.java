@@ -507,7 +507,7 @@ public final class MinecraftWorldView implements IWorldView {
 
     @Override
     public boolean permitsPathBreak(int x, int y, int z) {
-        if (miningAccess != null) return miningAccess.permits(getBlock(x,y,z),x,y,z);
+        if (miningAccess != null) return miningAccess.permits(getBlock(x,y,z),getMeta(x,y,z),x,y,z);
         return miningBounds == null || miningBounds.contains(x, y, z);
     }
 

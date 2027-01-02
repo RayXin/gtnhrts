@@ -154,6 +154,7 @@ public final class RtsDevE2EHarness {
     private SteamRecoveryE2E steamRecovery;
     private ParallelMachineE2E parallelMachines;
     private HammerDemolitionCheck hammerDemolition;
+    private VeinMiningCheck veinMining;
     private OrderStorageE2E orderStorage;
     private InventoryOverflowCheck overflow;
     private StorageControlsE2E storageControls;
@@ -297,6 +298,7 @@ public final class RtsDevE2EHarness {
         boolean refillSteam = false;
         boolean checkParallelMachines = false;
         boolean checkHammerDemolition = false;
+        boolean checkVeinMining = false;
         boolean checkOrderStorage = false;
         boolean checkOverflow = false;
         boolean checkStorageControls = false;
@@ -345,6 +347,9 @@ public final class RtsDevE2EHarness {
                     refillAssembler = "assembler_refill_e2e".equalsIgnoreCase(content);
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkMachineRefill = true;
+                } else if ("vein_mining_e2e".equalsIgnoreCase(content)) {
+                    enableCkpts = false;
+                    commanderUi = checkWorkbench = checkVeinMining = true;
                 } else if ("hammer_demolition_e2e".equalsIgnoreCase(content)) {
                     enableCkpts = false;
                     commanderUi = checkWorkbench = checkHammerDemolition = true;
@@ -461,6 +466,7 @@ public final class RtsDevE2EHarness {
         if (checkSteamMachines) harness.steamMachines = new SteamMachineE2E(refillSteam);
         if (checkSteamRecovery) harness.steamRecovery = new SteamRecoveryE2E();
         if (checkParallelMachines) harness.parallelMachines = new ParallelMachineE2E();
+        if (checkVeinMining) harness.veinMining = new VeinMiningCheck();
         if (checkHammerDemolition) harness.hammerDemolition = new HammerDemolitionCheck();
         if (checkOverflow) harness.overflow = new InventoryOverflowCheck();
         if (checkOrderStorage) harness.orderStorage = new OrderStorageE2E();
@@ -500,7 +506,7 @@ public final class RtsDevE2EHarness {
         // 为包含 250 个阶段的 HV 产线造 IV 主机（含高炉/大化反/超净间）预留充裕的全局超时（约 40 分钟）
         // One world now runs three inventory trials and two GT assembler trials. Each
         // trial still has its own timeout using stageTicks.
-        int globalLimit = machineRefill != null && machineRefill.inCursorSuite() ? 12000
+        int globalLimit = veinMining != null ? 18000 : machineRefill != null && machineRefill.inCursorSuite() ? 12000
                 : enderIo != null ? 7200 : steamMachines != null || steelRod != null ? 4800 : commanderUi ? 3600 : 48000;
         if (tickCounter > globalLimit && stage != Stage.DONE) {
             fail("Global E2E timeout reached in stage " + stage + ", screen="
@@ -559,7 +565,7 @@ public final class RtsDevE2EHarness {
                 if (!commanderUi && !drawerSandboxMode) {
                     deleteOldCheckpoints(savesDir);
                 }
-                WorldSettings ws = oresimTestMode
+                WorldSettings ws = oresimTestMode || veinMining != null
                         ? new WorldSettings(20261127001L, WorldSettings.GameType.SURVIVAL, true, false, WorldType.DEFAULT)
                         : new WorldSettings(new java.util.Random().nextLong(), WorldSettings.GameType.SURVIVAL, false, false, WorldType.FLAT);
                 ws.enableCommands();
@@ -1522,6 +1528,8 @@ public final class RtsDevE2EHarness {
                             stageTicks = 0;
                         }
                     }
+                } else if (veinMining != null) {
+                    if (veinMining.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (hammerDemolition != null) {
                     if (hammerDemolition.tick(mc, stageTicks, serverTasks, this::assertCheck)) writeReportAndShutdown(mc);
                 } else if (storageScope != null) {

@@ -37,8 +37,11 @@ final class MiningSafety {
 
     MiningSafety(boolean light) { this.light = light; }
 
-    private record Tunnel(World world, Set<BlockPos3> path) implements TunnelSafety.Terrain {
-        public boolean passage(BlockPos3 p) { return path.contains(p); }
+    private record Tunnel(World world, Set<BlockPos3> path, MiningArea row) implements TunnelSafety.Terrain {
+        // 洞穿过本排时封外壁。把洞口堵在断面内会挡住下一锤和回捡路线。
+        public boolean passage(BlockPos3 p) {
+            return path.contains(p) || row != null && row.contains(p.x,p.y,p.z);
+        }
         public boolean air(BlockPos3 p) {
             return loaded(world,p) && world.isAirBlock(p.x,p.y,p.z) && !world.canBlockSeeTheSky(p.x,p.y,p.z);
         }
@@ -57,7 +60,7 @@ final class MiningSafety {
     void restoreRow(World world, MiningArea row) {
         if (row.equals(knownRow)) return;
         knownRow = row;
-        passage.addAll(TunnelSafety.litPassage(new Tunnel(world,passage),row));
+        passage.addAll(TunnelSafety.litPassage(new Tunnel(world,passage,row),row));
     }
 
     static boolean loaded(World w, BlockPos3 p) {
@@ -79,6 +82,8 @@ final class MiningSafety {
         passage.add(feet);
         passage.add(feet.up());
         if (world.isAirBlock(feet.x,feet.y+2,feet.z)) passage.add(feet.up(2));
+        if (knownRow != null && knownRow.contains(feet.x,feet.y,feet.z) && !floor.contains(feet))
+            opened(world,List.of(feet));
         // 刷怪笼能隔墙刷怪。提前保留笼子周围的岩层，同时让寻路绕行。
         for (Object tile : world.loadedTileEntityList) {
             if (tile instanceof TileEntityMobSpawner cage && !cage.isInvalid())
@@ -111,6 +116,8 @@ final class MiningSafety {
     }
 
     void opened(World w, List<BlockPos3> cleared) {
+        var terrain = new Tunnel(w,passage,knownRow);
+        if (knownRow != null) cleared = TunnelSafety.includeOpenCells(terrain,knownRow,cleared);
         passage.addAll(cleared);
         floor.addAll(cleared);
         for (var p : cleared) {
@@ -119,7 +126,7 @@ final class MiningSafety {
                 if (walked.contains(neighbor)) floor.add(neighbor);
             }
         }
-        holes.addAll(TunnelSafety.openings(new Tunnel(w,passage),cleared));
+        holes.addAll(TunnelSafety.openings(terrain,cleared));
         changed = true;
     }
 
@@ -175,13 +182,13 @@ final class MiningSafety {
         if (!changed || floor.isEmpty()) return null;
         changed = false;
         var w = mc.theWorld;
-        var terrain = new Tunnel(w,passage);
+        var terrain = new Tunnel(w,passage,knownRow);
         if ((floor.contains(feet) || floor.contains(feet.up())) && !w.canBlockSeeTheSky(feet.x,feet.y,feet.z)) {
             holes.addAll(TunnelSafety.breach(terrain,feet,next));
             for (var dir : ForgeDirection.VALID_DIRECTIONS) {
                 if (dir.offsetY != 0) continue;
                 var mouth = feet.offset(dir.offsetX,0,dir.offsetZ);
-                if (passage.contains(mouth) || !terrain.open(mouth)) continue;
+                if (terrain.passage(mouth) || !terrain.open(mouth)) continue;
                 for (int i = 2; i <= 5; i++) {
                     var at = feet.offset(i*dir.offsetX,0,i*dir.offsetZ);
                     if (terrain.structure(at) || terrain.structure(at.up()) || terrain.structure(at.down())) {

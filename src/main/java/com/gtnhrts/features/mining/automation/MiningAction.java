@@ -12,6 +12,7 @@ import com.gtnhrts.navigation.control.InputOverrideHandler;
 import com.gtnhrts.navigation.world.FallingBlockWait;
 import com.gtnhrts.navigation.world.ToolSet1710;
 import com.gtnhrts.production.execution.AreaHarvest;
+import com.gtnhrts.production.execution.GtnhToolMatcher;
 import com.gtnhrts.production.execution.ProductionInventory;
 import com.gtnhrts.production.execution.TaskReport;
 import com.gtnhrts.production.execution.actions.MineBlockAction;
@@ -164,15 +165,15 @@ public final class MiningAction implements FieldAction {
     }
 
     /** 传给后台寻路的是当次快照。避开已有封墙、危险格和下一层，入口只允许清理天然地形。 */
-    public record Access(Set<BlockPos3> blocked, Set<BlockPos3> spawners, BlockPos3 target, int bottom) {
+    public record Access(Set<BlockPos3> blocked, Set<BlockPos3> spawners, BlockPos3 target, int bottom, MiningArea face) {
         public boolean dangerous(int x, int y, int z) {
             return !blocked.isEmpty() && blocked.contains(new BlockPos3(x,y,z))
                     || MiningSafety.nearSpawner(spawners,x,y,z);
         }
 
-        public boolean permits(Block b, int x, int y, int z) {
+        public boolean permits(Block b, int meta, int x, int y, int z) {
             if (y < bottom || dangerous(x,y,z) || target != null && x == target.x && y == target.y && z == target.z) return false;
-            return soil(b) || b == Blocks.stone || b == Blocks.netherrack || b == Blocks.end_stone;
+            return terrain(b,meta) || face != null && face.contains(x,y,z) && ObservedVeinAction.ore(b,meta);
         }
     }
 
@@ -181,7 +182,7 @@ public final class MiningAction implements FieldAction {
         blocked.addAll(safety.bypass);
         blocked.addAll(forbidden);
         int floor = layers == null ? 1 : Math.min(feet.y,layers.face().bottom());
-        return new Access(blocked,Set.copyOf(safety.spawners),target,floor);
+        return new Access(blocked,Set.copyOf(safety.spawners),target,floor,layers == null ? null : layers.face());
     }
 
     public void obstacle(BlockPos3 p) { obstacle = p; }
@@ -229,14 +230,22 @@ public final class MiningAction implements FieldAction {
         }
         if (target == null && drops.due(finishing || verifyingLayer || layers == null ? null : layers.row())) {
             detail = zhEn("回捡掉落物", "Collecting drops");
-            if (drops.sweep(mc) == Status.RUNNING) return Status.RUNNING;
+            if (drops.approachingEnd(mc)) return Status.RUNNING;
             struck.clear();
+            if (layers != null && drops.row() != null && !finishing && !verifyingLayer) {
+                layers.finishRow(drops.row(),p -> MiningSafety.loaded(world,p) && !empty(world,p)
+                        && validTarget(world,p) && !safety.protectedAt(world,p));
+                if (drops.row().equals(layers.row())) return Status.RUNNING;
+            }
+            if (drops.sweep(mc) == Status.RUNNING) return Status.RUNNING;
         }
         if (finishing || verifyingLayer) return finish(mc,feet);
         if (obstacle != null) {
             var p = obstacle;
             obstacle = null;
-            if (!access(feet).permits(world.getBlock(p.x,p.y,p.z),p.x,p.y,p.z) || unsafe(mc,p)) {
+            if (empty(world,p)) return Status.RUNNING;
+            if (!access(feet).permits(world.getBlock(p.x,p.y,p.z),world.getBlockMetadata(p.x,p.y,p.z),p.x,p.y,p.z)
+                    || unsafe(mc,p)) {
                 forbidden.add(p);
                 cancelPath();
                 return Status.RUNNING;
@@ -326,7 +335,9 @@ public final class MiningAction implements FieldAction {
         }
         var aim = stands.contains(feet) ? null : direction == 0 ? InputOverrideHandler.findReachableBlockHit(mc,target)
                 : InputOverrideHandler.findReachableBlockSideHit(mc,target,side(),true);
-        if (aim != null && !standingOn(mc,target)) {
+        // 匠魂按整面处理范围采掘。边走边挖时给最远的角格也留足触及距离。
+        boolean distantFace = direction != 0 && Math.abs(target.x + .5 - player.posX) > 3.5;
+        if (aim != null && !distantFace && !standingOn(mc,target)) {
             if (goal != null) cancelPath();
             return begin(mc,target,false);
         }
@@ -414,8 +425,23 @@ public final class MiningAction implements FieldAction {
     }
 
     private static boolean soil(Block b) {
-        return b == Blocks.gravel || b == Blocks.sand || b == Blocks.dirt || b == Blocks.grass
-                || b == Blocks.clay || b == Blocks.soul_sand;
+        if (b == Blocks.gravel || b == Blocks.sand || b == Blocks.dirt || b == Blocks.grass
+                || b == Blocks.clay || b == Blocks.soul_sand) return true;
+        var id = Block.blockRegistry.getNameForObject(b);
+        return "BiomesOPlenty:ash".equals(id) || "BiomesOPlenty:flesh".equals(id);
+    }
+
+    private static boolean terrain(Block block, int meta) {
+        return soil(block) || ObservedVeinAction.hostRock(block,meta);
+    }
+
+    private static AreaHarvest.Tool areaTool(Block block, int meta) {
+        // BOP 肉块使用海绵材质，未声明采掘工具时匠魂只会破坏中心格。
+        if ("BiomesOPlenty:flesh".equals(Block.blockRegistry.getNameForObject(block))) {
+            if ("pickaxe".equals(block.getHarvestTool(meta))) return AreaHarvest.Tool.HAMMER;
+            if (!"shovel".equals(block.getHarvestTool(meta))) return null;
+        }
+        return soil(block) ? AreaHarvest.Tool.EXCAVATOR : AreaHarvest.Tool.HAMMER;
     }
 
     private static boolean empty(World w, BlockPos3 p) {
@@ -427,7 +453,7 @@ public final class MiningAction implements FieldAction {
     private boolean validTarget(World world, BlockPos3 p) {
         var block = world.getBlock(p.x,p.y,p.z);
         if (block.getBlockHardness(world,p.x,p.y,p.z) < 0 || block.getMaterial().isLiquid()) return false;
-        return !vein() ? targets.matches(world,p) : soil(block) || ObservedVeinAction.hostRock(world,p)
+        return !vein() ? targets.matches(world,p) : terrain(block,world.getBlockMetadata(p.x,p.y,p.z))
                 || ObservedVeinAction.ore(world,p);
     }
 
@@ -437,39 +463,27 @@ public final class MiningAction implements FieldAction {
         var w = mc.theWorld;
         original = w.getBlock(p.x,p.y,p.z);
         meta = w.getBlockMetadata(p.x,p.y,p.z);
-        counted = !access && (!vein() || ObservedVeinAction.ore(w,p));
+        counted = vein() ? ObservedVeinAction.ore(w,p) : !access;
         var action = new MineBlockAction(p,false,true).forMining();
-        if (vein() || soil(original) && ProductionInventory.slots(mc.thePlayer.inventory.mainInventory).stream()
-                .anyMatch(t -> AreaHarvest.kind(t) == AreaHarvest.Tool.EXCAVATOR && !ToolSet1710.isBrokenOrNearBreaking(t))) {
-            var kind = soil(original) ? AreaHarvest.Tool.EXCAVATOR : AreaHarvest.Tool.HAMMER;
-            boolean hammer = kind == AreaHarvest.Tool.HAMMER;
-            boolean available = false, capable = false, area = false;
-            var scope = new AreaHarvest.Scope(kind, q -> layers != null && layers.allowed(q) && q.x == p.x
-                    && validTarget(w,q) && !safety.protectedAt(w,q) && !skipped.containsKey(q)
-                    && (hammer || soil(w.getBlock(q.x,q.y,q.z))),
-                    q -> ObservedVeinAction.ore(w,q),remaining());
-            var aim = !access && direction != 0 ? InputOverrideHandler.findReachableBlockSideHit(mc,p,side(),true) : null;
-            for (var stack : ProductionInventory.slots(mc.thePlayer.inventory.mainInventory)) {
-                if (AreaHarvest.kind(stack) != kind || ToolSet1710.isBrokenOrNearBreaking(stack)) continue;
-                available = true;
-                if (!ToolSet1710.canStackHarvestBlock(original,meta,stack)) continue;
-                capable = true;
-                if (aim != null && AreaHarvest.check(mc,p,aim,stack,scope) != null) {
-                    area = true;
-                    break;
-                }
-            }
-            if (!available && hammer) return hold(mc,"tool",zhEn("请补充可用的匠魂大锤", "Supply a Tinkers' hammer"));
-            if (!capable) {
-                if (!access) return skip(mc,available ? "harvest_level" : "excavator_missing");
-                forbidden.add(p);
-                cancelPath();
-                return Status.RUNNING;
-            }
-            if (area) action.onVeinFace(scope,side());
-            else action.trimWith(kind);
-            detail = (hammer ? zhEn("大锤 ", "Hammer ") : zhEn("开掘铲 ", "Excavator ")) + p;
-        } else detail = zhEn("开采 ", "Mining ") + p;
+        var kind = areaTool(original,meta);
+        boolean soft = kind != AreaHarvest.Tool.HAMMER;
+        if (vein() || access || soft || ObservedVeinAction.ore(w,p) || ObservedVeinAction.hostRock(w,p)) {
+            String toolClass = soft ? "shovel" : "pickaxe";
+            Block block = original;
+            int damage = meta;
+            action.withTool(stack -> GtnhToolMatcher.collectToolClasses(stack).contains(toolClass)
+                            && ToolSet1710.canStackHarvestBlock(block,damage,stack),
+                    soft ? zhEn("铲子", "Shovel") : zhEn("镐子", "Pickaxe"));
+        }
+        if (!access && direction != 0 && kind != null) {
+            var row = layers.row();
+            var scope = new AreaHarvest.Scope(kind, q -> q.x == p.x && row.contains(q.x,q.y,q.z)
+                    && validTarget(w,q) && !safety.protectedAt(w,q) && !skipped.containsKey(q),
+                    q -> ObservedVeinAction.ore(w,q),remaining(),
+                    q -> areaTool(w.getBlock(q.x,q.y,q.z),w.getBlockMetadata(q.x,q.y,q.z)) == kind);
+            action.onVeinFace(scope,side());
+        }
+        detail = zhEn("开采 ", "Mining ") + p;
         falling.beforeBreak(w,p);
         breaking = action;
         return dig(mc);
@@ -484,7 +498,7 @@ public final class MiningAction implements FieldAction {
                 || meta != w.getBlockMetadata(p.x,p.y,p.z))) return reject(mc,p,access,"changed");
         var state = breaking.tick(mc);
         if (state == Status.RUNNING) {
-            if (!access && direction != 0 && breaking.strike() != null) followFace(mc,p);
+            if (!access && direction != 0) followFace(mc,p);
             return state;
         }
         if (state == Status.FAILED) {
@@ -516,6 +530,7 @@ public final class MiningAction implements FieldAction {
         } else {
             struck.remove(p);
             cleared++;
+            skipped.remove(p);
             if (counted) mined++;
             safety.opened(w,List.of(p));
         }
@@ -538,7 +553,7 @@ public final class MiningAction implements FieldAction {
         return remaining;
     }
 
-    // 相邻格可能晚于锤心消失。直接瞄下一锤，留在原地的方块由本层回查补挖。
+    // 相邻格可能晚于锤心消失。直接瞄下一锤，留在原地的方块在行尾回程时补挖。
     private void observeStrike(World world) {
         if (struck.isEmpty()) return;
         var opened = new java.util.ArrayList<BlockPos3>();
@@ -564,11 +579,10 @@ public final class MiningAction implements FieldAction {
         int dx = -direction;
         var step = feet.offset(dx,0,0);
         if (player.onGround && feet.z == p.z && feet.y == layers.face().bottom()
-                && (p.x + .5 - player.posX) * dx > 2 && !safety.breached()
+                && (p.x + .5 - player.posX) * dx > 1.5 && !safety.breached()
                 && !safety.bypass.contains(step) && !safety.bypass.contains(step.up())
                 && InputOverrideHandler.isStandableTile(mc.theWorld,step.x,step.y,step.z)) {
-            float yaw = (float)Math.toDegrees(Math.atan2(-dx,p.z+.5-player.posZ));
-            input.setGroundMovement(yaw,1,false);
+            input.setInput(InputOverrideHandler.Input.MOVE_FORWARD,true);
         } else input.setInput(InputOverrideHandler.Input.MOVE_FORWARD,false);
     }
 
@@ -582,9 +596,15 @@ public final class MiningAction implements FieldAction {
     }
 
     private Status skip(Minecraft mc, String why) {
-        skipped.put(target,why);
-        forbidden.add(target);
-        if (layers != null) layers.skip();
+        boolean route = why.equals("no_path") || why.equals("no_stand");
+        if (route && layers != null && !layers.rechecking()) {
+            // 隔墙暂时看不到的方块仍可作为下一段开路目标，打通相邻断面后再补挖。
+            layers.defer();
+        } else {
+            skipped.put(target,why);
+            if (!route) forbidden.add(target);
+            if (layers != null) layers.skip();
+        }
         resetTarget();
         return Status.RUNNING;
     }

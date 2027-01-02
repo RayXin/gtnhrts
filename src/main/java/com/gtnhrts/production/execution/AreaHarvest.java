@@ -34,7 +34,12 @@ public final class AreaHarvest {
         };
     }
 
-    public record Scope(Tool tool, Predicate<BlockPos3> allowed, Predicate<BlockPos3> counts, int limit) {
+    public record Scope(Tool tool, Predicate<BlockPos3> allowed, Predicate<BlockPos3> counts, int limit,
+                        Predicate<BlockPos3> affected) {
+        public Scope(Tool tool, Predicate<BlockPos3> allowed, Predicate<BlockPos3> counts, int limit) {
+            this(tool, allowed, counts, limit, p -> true);
+        }
+
         public Scope(Tool tool, Predicate<BlockPos3> allowed) {
             this(tool, allowed, p -> true, Integer.MAX_VALUE);
         }
@@ -79,7 +84,10 @@ public final class AreaHarvest {
         for (var p : cells) {
             if (!world.blockExists(p.x, p.y, p.z)) return null;
             if (world.isAirBlock(p.x, p.y, p.z)) continue;
-            if (!scope.allowed.test(p) || !safe(mc, p, stack, cells) || blocks.size() >= remaining) return null;
+            if (!scope.allowed.test(p)) return null;
+            // 同一断面里匠魂不会连带挖掉的异质方块留给下一件工具。
+            if (!scope.affected.test(p)) continue;
+            if (!safe(mc, p, stack, cells) || blocks.size() >= remaining) return null;
             blocks.add(p);
             if (scope.counts.test(p)) targets.add(p);
         }

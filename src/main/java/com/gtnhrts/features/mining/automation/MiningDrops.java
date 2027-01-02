@@ -22,6 +22,7 @@ final class MiningDrops {
     private final Set<BlockPos3> approach = new HashSet<>();
     private CollectDropsAction collect;
 
+    MiningArea row() { return row; }
     boolean pending() { return row != null || !approach.isEmpty(); }
     boolean collecting() { return collect != null || walkingToEnd; }
 
@@ -50,19 +51,23 @@ final class MiningDrops {
         };
     }
 
-    Status sweep(Minecraft mc) {
-        // 最后一锤往往还隔着几格。走到行尾的过程中自然吸取刚掉下来的物品。
+    // 最后一锤往往还隔着几格。走到行尾的过程中自然吸取刚掉下来的物品。
+    boolean approachingEnd(Minecraft mc) {
         if (end != null) {
             var at = end;
             end = null;
-            if (at.distSq(InputOverrideHandler.getPlayerFeet(mc.thePlayer)) > 1
+            if (!at.equals(InputOverrideHandler.getPlayerFeet(mc.thePlayer))
                     && InputOverrideHandler.isStandableTile(mc.theWorld,at.x,at.y,at.z)) {
                 NavigationEngine.get().setGoalAndPath(Goals.block(at),false,false,false);
                 walkingToEnd = true;
             }
         }
-        if (walkingToEnd && NavigationEngine.get().isBusy()) return Status.RUNNING;
+        if (walkingToEnd && NavigationEngine.get().isBusy()) return true;
         walkingToEnd = false;
+        return false;
+    }
+
+    Status sweep(Minecraft mc) {
         if (collect == null) {
             var bounds = row == null ? null : AxisAlignedBB.getBoundingBox(
                     row.west(),row.bottom(),row.north(),row.east(),row.top()+1,row.south());

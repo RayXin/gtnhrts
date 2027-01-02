@@ -296,7 +296,7 @@ class MiningActionTest {
     @Test void anUnsupportedMouthKeepsBothTheHammerAndTheRouteOutOfTheOpening() {
         var safety = new MiningSafety(true);
         safety.bypassOpening(face);
-        var access = new MiningAction.Access(safety.bypass,Set.of(),null,30);
+        var access = new MiningAction.Access(safety.bypass,Set.of(),null,30,null);
         for (var pos : List.of(face,face.up(),face.down(),face.offset(1,0,0))) {
             assertTrue(safety.protectedAt(mc.theWorld,pos));
             assertTrue(access.dangerous(pos.x,pos.y,pos.z));
@@ -305,14 +305,25 @@ class MiningActionTest {
         assertEquals(0,safety.sealed);
     }
 
+    @Test void pathCanOpenNaturalOreInsideTheCurrentLayerOnly() {
+        var layer = new MiningArea(-3,8,0,3,31,33);
+        var access = new MiningAction.Access(Set.of(),Set.of(),face,31,layer);
+        var rock = mock(BlockOre.class);
+        when(rock.getMaterial()).thenReturn(Material.ground);
+        assertTrue(access.permits(rock,0,3,32,0));
+        assertFalse(access.permits(rock,0,3,30,0));
+        assertFalse(access.permits(rock,0,3,32,3));
+        assertFalse(access.permits(rock,0,2,32,0));
+    }
+
     @Test void keepsWallsCurrentTargetLowerLayersAndSpawnerRangeOutOfAccessPaths() {
         var cage = face.offset(11,0,0);
-        var access = new MiningAction.Access(Set.of(face.down()),Set.of(cage),face,31);
+        var access = new MiningAction.Access(Set.of(face.down()),Set.of(cage),face,31,null);
         assertTrue(access.dangerous(cage.x-5,32,0));
         assertFalse(access.dangerous(cage.x-6,32,0));
-        assertFalse(access.permits(null,2,31,0));
-        assertFalse(access.permits(null,2,32,0));
-        assertFalse(access.permits(null,0,30,0));
-        assertFalse(access.permits(null,cage.x+2,32,0));
+        assertFalse(access.permits(null,0,2,31,0));
+        assertFalse(access.permits(null,0,2,32,0));
+        assertFalse(access.permits(null,0,0,30,0));
+        assertFalse(access.permits(null,0,cage.x+2,32,0));
     }
 }

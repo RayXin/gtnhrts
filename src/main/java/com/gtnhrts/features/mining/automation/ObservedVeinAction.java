@@ -1,6 +1,7 @@
 package com.gtnhrts.features.mining.automation;
 
 import com.gtnhrts.production.execution.AreaHarvest;
+import gregtech.api.enums.StoneType;
 import gregtech.common.ores.OreManager;
 import com.gtnhrts.features.survival.FieldAction;
 import com.gtnhrts.features.survival.WorkSupplies;
@@ -13,6 +14,7 @@ import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockOre;
+import net.minecraft.block.material.Material;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
 import net.minecraft.world.World;
@@ -60,10 +62,13 @@ public final class ObservedVeinAction implements FieldAction {
 
     static boolean ore(World world, BlockPos3 pos) {
         if (!world.blockExists(pos.x, pos.y, pos.z)) return false;
-        var block = world.getBlock(pos.x, pos.y, pos.z);
+        return ore(world.getBlock(pos.x,pos.y,pos.z), world.getBlockMetadata(pos.x,pos.y,pos.z));
+    }
+
+    static boolean ore(Block block, int meta) {
         if (block instanceof BlockOre || block == Blocks.redstone_ore || block == Blocks.lit_redstone_ore
                 || block == Blocks.quartz_ore) return true;
-        try (var info = OreManager.getOreInfo(world, pos.x, pos.y, pos.z)) {
+        try (var info = OreManager.getOreInfo(block,meta)) {
             return info != null && info.material != null && info.isNatural;
         }
     }
@@ -128,10 +133,13 @@ public final class ObservedVeinAction implements FieldAction {
     static boolean hostRock(World w, BlockPos3 p) {
         var b = w.getBlock(p.x, p.y, p.z);
         if (w.getTileEntity(p.x, p.y, p.z) != null) return false;
+        return hostRock(b, w.getBlockMetadata(p.x, p.y, p.z));
+    }
+
+    static boolean hostRock(Block b, int meta) {
         if (b == Blocks.stone || b == Blocks.netherrack || b == Blocks.end_stone) return true;
-        String id = Block.blockRegistry.getNameForObject(b);
-        return w.getBlockMetadata(p.x, p.y, p.z) == 0
-                && ("etfuturum:deepslate".equals(id) || "etfuturum:tuff".equals(id));
+        if (meta == 0 && "BiomesOPlenty:ashStone".equals(Block.blockRegistry.getNameForObject(b))) return true;
+        return !(b instanceof BlockOre) && b.getMaterial() == Material.rock && StoneType.findStoneType(b,meta) != null;
     }
 
     private BlockPos3 sideWall(Minecraft mc, BlockPos3 feet, BlockPos3 ore) {
