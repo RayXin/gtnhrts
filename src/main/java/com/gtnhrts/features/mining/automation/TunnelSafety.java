@@ -11,8 +11,39 @@ final class TunnelSafety {
         boolean air(BlockPos3 pos);
         boolean solid(BlockPos3 pos);
         default boolean structure(BlockPos3 pos) { return false; }
+        default boolean torch(BlockPos3 pos) { return false; }
         default boolean passage(BlockPos3 pos) { return false; }
         default boolean open(BlockPos3 pos) { return air(pos) && air(pos.up()); }
+    }
+
+    /** 重进矿区时，沿已有火把找回同一排的平底直巷。只认三格宽内的空位，不跨过断崖或实墙。 */
+    static List<BlockPos3> litPassage(Terrain world, MiningArea row) {
+        if (row.top() <= row.bottom()) return List.of();
+        int z = (row.north() + row.south()) >> 1;
+        var passage = new ArrayList<BlockPos3>();
+        var segment = new ArrayList<BlockPos3>();
+        boolean lit = false;
+        for (int x = row.west(); x < row.east(); x++) {
+            var center = new BlockPos3(x,row.bottom(),z);
+            if (!world.solid(center.down()) || !world.solid(new BlockPos3(x,row.top()+1,z))
+                    || !(world.air(center) || world.torch(center)) || !world.air(center.up())) {
+                if (lit) passage.addAll(segment);
+                segment.clear();
+                lit = false;
+                continue;
+            }
+            for (int side = row.north(); side < row.south(); side++) {
+                if (!world.solid(new BlockPos3(x,row.bottom()-1,side))
+                        || !world.solid(new BlockPos3(x,row.top()+1,side))) continue;
+                for (int y = row.bottom(); y <= row.top(); y++) {
+                    var cell = new BlockPos3(x,y,side);
+                    if (world.torch(cell)) lit = true;
+                    else if (world.air(cell)) segment.add(cell);
+                }
+            }
+        }
+        if (lit) passage.addAll(segment);
+        return passage;
     }
 
     // 检查整个锤面新露出的侧壁、地板和顶板。已有道路和同一锤挖开的空间不封。

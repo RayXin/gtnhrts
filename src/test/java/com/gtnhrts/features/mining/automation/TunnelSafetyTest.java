@@ -10,12 +10,34 @@ class TunnelSafetyTest implements TunnelSafety.Terrain {
     private final BlockPos3 here = new BlockPos3(2, 44, -1);
     private final HashSet<BlockPos3> open = new HashSet<>();
     private final HashSet<BlockPos3> path = new HashSet<>();
+    private final HashSet<BlockPos3> torches = new HashSet<>();
+    @Override public boolean torch(BlockPos3 pos) { return torches.contains(pos); }
     @Override public boolean passage(BlockPos3 pos) { return path.contains(pos); }
     @Override public boolean air(BlockPos3 pos) { return open.contains(pos); }
     @Override public boolean solid(BlockPos3 pos) { return !air(pos); }
     private void carve(int x, int z) {
         open.add(here.offset(x, 0, z));
         open.add(here.offset(x, 1, z));
+    }
+
+    @Test void rejoiningTheLitHammerRowKeepsItsCornersOpenButStopsAtPitsAndOutsideCaves() {
+        var row = new MiningArea(-899,-815,-1619,-1616,92,94);
+        for (int x = -899; x <= -866; x++) for (int y = 92; y <= 94; y++)
+            for (int z = -1619; z <= -1617; z++) open.add(new BlockPos3(x,y,z));
+        assertTrue(TunnelSafety.litPassage(this,row).isEmpty());
+        var lamp = new BlockPos3(-874,92,-1618);
+        torches.add(lamp);
+        open.remove(lamp);
+        var corner = new BlockPos3(-868,93,-1617);
+        var cave = corner.offset(0,0,1);
+        open.add(cave);
+        open.add(cave.up());
+        open.add(new BlockPos3(-878,91,-1618));
+        path.addAll(TunnelSafety.litPassage(this,row));
+        assertTrue(path.contains(corner));
+        assertFalse(path.contains(cave));
+        assertFalse(path.contains(new BlockPos3(-879,93,-1618)));
+        assertEquals(List.of(cave),TunnelSafety.openings(this,List.of(corner)));
     }
 
     @Test void inspectsCeilingPitAndMineshaftAcrossTheWholeHammerFace() {

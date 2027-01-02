@@ -269,6 +269,18 @@ class MiningActionTest {
         assertEquals(new MiningArea(-3,2,-2,1,28,30),route.row());
     }
 
+    @Test void anUnsupportedMouthKeepsBothTheHammerAndTheRouteOutOfTheOpening() {
+        var safety = new MiningSafety(true);
+        safety.bypassOpening(face);
+        var access = new MiningAction.Access(safety.bypass,Set.of(),null,30);
+        for (var pos : List.of(face,face.up(),face.down(),face.offset(1,0,0))) {
+            assertTrue(safety.protectedAt(mc.theWorld,pos));
+            assertTrue(access.dangerous(pos.x,pos.y,pos.z));
+        }
+        assertFalse(access.dangerous(face.x+2,face.y,face.z));
+        assertEquals(0,safety.sealed);
+    }
+
     @Test void keepsWallsCurrentTargetLowerLayersAndSpawnerRangeOutOfAccessPaths() {
         var cage = face.offset(11,0,0);
         var access = new MiningAction.Access(Set.of(face.down()),Set.of(cage),face,31);

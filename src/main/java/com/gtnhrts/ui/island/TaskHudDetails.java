@@ -16,6 +16,7 @@ import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static com.gtnhrts.client.RtsI18n.zhEn;
 
@@ -27,7 +28,13 @@ record TaskHudDetails(String action, List<Line> lines, Inspection inspection) {
 
     static TaskHudDetails mining(VeinStock.Snapshot stock) {
         var rows = new ArrayList<Line>();
-        stock.ores().forEach((name, count) -> rows.add(new Line(Field.ORE, name + "  × " + count)));
+        var ores = stock.ores().entrySet().stream()
+                .sorted(Map.Entry.<String,Integer>comparingByValue().reversed().thenComparing(Map.Entry::getKey))
+                .map(e -> e.getKey() + " × " + e.getValue()).toList();
+        for (int i = 0; i < ores.size(); i += 2) {
+            var pair = i + 1 < ores.size() ? ores.get(i) + "     ·     " + ores.get(i + 1) : ores.get(i);
+            rows.add(new Line(Field.ORE, pair));
+        }
         String coverage = stock.partial() ? zhEn("已探区块 ", "Chunks surveyed ") + stock.sampled() + "/" + stock.total()
                 : zhEn("不含贫瘠矿", "Excludes small ores");
         if (stock.cached()) coverage += zhEn(" · 含视距外上次读数", " · Includes last known counts");

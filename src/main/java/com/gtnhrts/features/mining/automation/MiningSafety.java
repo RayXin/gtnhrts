@@ -20,6 +20,7 @@ import java.util.Set;
 /** 记录本次实际打开的空间。放置、封口及照明均在下一次挥锤或走动之前处理。 */
 final class MiningSafety {
     final Set<BlockPos3> walls = new HashSet<>();
+    final Set<BlockPos3> bypass = new HashSet<>();
     private final Set<BlockPos3> passage = new HashSet<>();
     private final Set<BlockPos3> floor = new LinkedHashSet<>();
     private final Set<BlockPos3> holes = new LinkedHashSet<>();
@@ -27,6 +28,7 @@ final class MiningSafety {
     private final Set<BlockPos3> inset = new HashSet<>();
     private final Set<BlockPos3> walked = new HashSet<>();
     private BlockPos3 lastFeet;
+    private MiningArea knownRow;
     private boolean changed;
     private final boolean light;
     private BlockPos3 lamp;
@@ -45,6 +47,16 @@ final class MiningSafety {
         public boolean structure(BlockPos3 p) {
             return structureBlock(world.getBlock(p.x,p.y,p.z));
         }
+        public boolean torch(BlockPos3 p) {
+            var b = world.getBlock(p.x,p.y,p.z);
+            return b == Blocks.torch || "TConstruct:decoration.stonetorch".equals(Block.blockRegistry.getNameForObject(b));
+        }
+    }
+
+    void restoreRow(World world, MiningArea row) {
+        if (row.equals(knownRow)) return;
+        knownRow = row;
+        passage.addAll(TunnelSafety.litPassage(new Tunnel(world,passage),row));
     }
 
     static boolean loaded(World w, BlockPos3 p) {
@@ -79,7 +91,7 @@ final class MiningSafety {
     }
 
     boolean protectedAt(World w, BlockPos3 p) {
-        if (walls.contains(p) || !loaded(w,p) || !StorageAccessConfig.get().allowsFieldChange(p)
+        if (walls.contains(p) || bypass.contains(p) || !loaded(w,p) || !StorageAccessConfig.get().allowsFieldChange(p)
                 || w.getTileEntity(p.x,p.y,p.z) != null || MineProtection.liquidRisk(w,p)
                 || w.getTileEntity(p.x,p.y+1,p.z) != null) return true;
         if (nearSpawner(spawners,p.x,p.y,p.z)) return true;
@@ -110,6 +122,15 @@ final class MiningSafety {
     }
 
     boolean breached() { return !holes.isEmpty(); }
+
+    // 洞口和内侧都无支撑时留出一格隔离带，寻路和范围锤都不能进入。
+    void bypassOpening(BlockPos3 mouth) {
+        holes.remove(mouth);
+        bypass.add(mouth);
+        for (var side : ForgeDirection.VALID_DIRECTIONS)
+            bypass.add(mouth.offset(side.offsetX,side.offsetY,side.offsetZ));
+        changed = true;
+    }
 
     // 外侧没有可点击的支撑面时，只回填紧贴洞口、本次新挖且没走过的方块。
     boolean insetSeal(World world, BlockPos3 mouth) {
@@ -169,7 +190,7 @@ final class MiningSafety {
                 }
             }
         }
-        holes.removeIf(p -> passage.contains(p) || !w.isAirBlock(p.x,p.y,p.z));
+        holes.removeIf(p -> passage.contains(p) || bypass.contains(p) || !w.isAirBlock(p.x,p.y,p.z));
         if (!holes.isEmpty()) return MineProtection.seal(mc,List.copyOf(holes));
         if (!light) return null;
         var view = floor(w);

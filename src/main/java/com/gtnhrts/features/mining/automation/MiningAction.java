@@ -166,18 +166,19 @@ public final class MiningAction implements FieldAction {
     /** 传给后台寻路的是当次快照。避开已有封墙、危险格和下一层，入口只允许清理天然地形。 */
     public record Access(Set<BlockPos3> blocked, Set<BlockPos3> spawners, BlockPos3 target, int bottom) {
         public boolean dangerous(int x, int y, int z) {
-            return MiningSafety.nearSpawner(spawners,x,y,z);
+            return !blocked.isEmpty() && blocked.contains(new BlockPos3(x,y,z))
+                    || MiningSafety.nearSpawner(spawners,x,y,z);
         }
 
         public boolean permits(Block b, int x, int y, int z) {
-            if (y < bottom || dangerous(x,y,z) || target != null && x == target.x && y == target.y && z == target.z
-                    || blocked.contains(new BlockPos3(x,y,z))) return false;
+            if (y < bottom || dangerous(x,y,z) || target != null && x == target.x && y == target.y && z == target.z) return false;
             return soil(b) || b == Blocks.stone || b == Blocks.netherrack || b == Blocks.end_stone;
         }
     }
 
     public Access access(BlockPos3 feet) {
         var blocked = new HashSet<>(safety.walls);
+        blocked.addAll(safety.bypass);
         blocked.addAll(forbidden);
         int floor = layers == null ? 1 : Math.min(feet.y,layers.face().bottom());
         return new Access(blocked,Set.copyOf(safety.spawners),target,floor);
@@ -294,9 +295,11 @@ public final class MiningAction implements FieldAction {
                     verifyingLayer = true;
                     return Status.RUNNING;
                 }
-                if (drops.due(layers.row())) return Status.RUNNING;
+                var row = layers.row();
+                if (drops.due(row)) return Status.RUNNING;
                 if (!MiningSafety.loaded(world,p)) return approachChunk(mc,feet,p);
                 endApproach();
+                safety.restoreRow(world,row);
                 if (empty(world,p) || !layers.rechecking() && struck.containsKey(p)) {
                     layers.advance(false);
                     continue;
@@ -374,8 +377,12 @@ public final class MiningAction implements FieldAction {
         var state = protection.tick(mc);
         if (protection.lastSealed() != null) safety.sealed(protection.lastSealed());
         if (state == Status.FAILED) {
-            if (!safety.insetSeal(mc.theWorld,protection.unsupportedMouth()))
-                return hold(mc,"supplies",protection.getFailureReason());
+            var mouth = protection.unsupportedMouth();
+            if (mouth == null) return hold(mc,"supplies",protection.getFailureReason());
+            if (!safety.insetSeal(mc.theWorld,mouth)) {
+                safety.bypassOpening(mouth);
+                skipped.put(mouth,"unsealed_opening");
+            }
             protection.cancel(mc);
             protection = null;
         }
@@ -547,6 +554,7 @@ public final class MiningAction implements FieldAction {
         var step = feet.offset(dx,0,0);
         if (player.onGround && feet.z == p.z && feet.y == layers.face().bottom()
                 && (p.x + .5 - player.posX) * dx > 2 && !safety.breached()
+                && !safety.bypass.contains(step) && !safety.bypass.contains(step.up())
                 && InputOverrideHandler.isStandableTile(mc.theWorld,step.x,step.y,step.z)) {
             float yaw = (float)Math.toDegrees(Math.atan2(-dx,p.z+.5-player.posZ));
             input.setGroundMovement(yaw,1,false);

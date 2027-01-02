@@ -409,7 +409,7 @@ plan = ore(action="plan", ores=[{"raw": raw, "product": product, "count": 16}])
 
 前两行任选一种启动。客户端负责找矿、寻路、选工具、封洞和拾取。整脉模式始终补光，挖到行尾后回捡本行，单点模式在换目标前拾取。回捡忽略原版地狱岩、圆石和石头。命令行末尾的秒数用于本地等待。直接调 MCP 时，把 `waitSeconds` 放在参数里，可等 0 到 3600 秒。超时不会取消作业。需要继续等时，命令行用 `./gtnh wait 任务号 3600`，MCP 用 `mining_status` 并传 `waitSeconds`。等待和执行都无需模型逐步调度。
 
-`bounds` 的东、南边界不含端点，高度含两端。`predicted=true` 表示通过种子核对到生成范围，否则使用实测同矿带外接矩形。`cleared` 包括通道和夹石，`mined` 只记目标，`areaStrikes` 记一次挖开多格的次数。`skippedBlocks` 最多列 24 个跳过位置和原因。
+`bounds` 的东、南边界不含端点，高度含两端。`predicted=true` 表示通过种子核对到生成范围，否则使用实测同矿带外接矩形。`cleared` 包括通道和夹石，`mined` 只记目标，`areaStrikes` 记一次挖开多格的次数。`skippedBlocks` 最多列 24 个跳过位置和原因。`unsealed_opening` 表示洞口和内侧均无法封堵，已留出一格绕行，未计入 `sealed`。
 
 确定矿脉范围后，`remainingOres.ores` 按本地化矿种名返回剩余方块数，只统计范围内天然 GT 大矿。`sampled` 和 `total` 分别是已采样和全部区块数。未采样的区块不计入数量，`cached=true` 表示部分区块在视距外，沿用上次读数。
 

@@ -266,12 +266,13 @@ public final class RtsDynamicIsland {
                     : computeStableCollapsedWidth(style, hasNotice);
             targetW = clampIslandWidth(targetW, sw);
             boolean production = cachedSummary.production != null;
-            boolean showInventory = taskCard && (production || style != STYLE_COMPACT
+            boolean showInventory = taskCard && (production || style != STYLE_COMPACT && taskDetails.oreRows() == 0
                     && (cachedSummary.modeId == MuoniumIslandBridge.RtsSummarySnapshot.MODE_CRAFTING
                     || TaskManager.get().hasActiveWorkspaceOperation()));
             double minHeight = production ? cachedSummary.production.textHeight(style == STYLE_COMPACT, Math.min(targetW, sw / 2 - 36))
                     : taskCard ? TaskIslandPanel.MIN_HEIGHT : collapsedHeightForStyle(style);
-            if (taskCard && taskDetails.oreRows() > 0) minHeight += (taskDetails.oreRows() + 1) * 17;
+            // 小窗口优先保留小地图下的右侧位置，矿种过多时在原处翻页。
+            if (taskCard && taskDetails.oreRows() > 0) minHeight += 17;
             if (showInventory) minHeight += TaskInventory.MIN_HEIGHT + (production ? TaskInventory.KEYS : 17);
             // A narrower card can sit beside the crosshair instead of losing half the screen.
             if (production && sw >= 372) targetW = Math.min(targetW, sw / 2 - 36);
